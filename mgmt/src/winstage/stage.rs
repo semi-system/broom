@@ -24,7 +24,7 @@ fn stage_hook() -> &'static str {
 /// into stage.log (busybox-initramfs has none). head: busybox-initramfs has none either (stage.sh needs it for the
 /// client config, the disk's ID and the UEFI boot entry); a build machine with more initramfs hooks (GitHub's runner)
 /// happens to bring coreutils' own, a plain Ubuntu does not → "Broom Windows entry not found" on the client.
-const STAGE_TOOLS: &str = "sfdisk blkid mkfs.fat mkntfs ntfsfix efibootmgr wget sha256sum tee tar gzip od dd awk dmesg head";
+const STAGE_TOOLS: &str = "sfdisk blkid mkfs.fat mkntfs ntfsfix efibootmgr wget sha256sum tee tar gzip od dd awk dmesg head ip";
 
 /// Stage init-premount script — runs on the client, does NOT mount root; reboots into Windows when done.
 fn stage_script() -> &'static str {
@@ -109,13 +109,14 @@ fn build_stage(kernel: Option<&str>, sd: &str) -> Result<String, String> {
         "tee",
         "dmesg",
         "head",
+        "ip",
     ]
     .into_iter()
     .filter(|b| !list.lines().any(|l| l.ends_with(&format!("broom/bin/{b}"))))
     .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "stage initrd is missing {} — install fdisk ntfs-3g dosfstools efibootmgr wget mawk on the machine that builds the bundle",
+            "stage initrd is missing {} — install fdisk ntfs-3g dosfstools efibootmgr wget mawk iproute2 on the machine that builds the bundle",
             missing.join(", ")
         ));
     }

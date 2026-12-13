@@ -52,6 +52,8 @@ if [ "$CAPTURE" = 1 ]; then
   [ -n "$SRV" ] || die "missing broom.srv on cmdline"
   udevadm settle 2>/dev/null
   configure_networking
+  # The tool talks to the server through a listener on 127.0.0.1 (its HTTPS pinning); the initramfs leaves lo down.
+  ip link set lo up 2>/dev/null
   if getfile -O /broom/bootrom-mgmt "http://$SRV/broom-capture" && chmod +x /broom/bootrom-mgmt; then
     echo 1 > /proc/sys/kernel/printk   # kernel messages off the console: they would cut into the questions
     /broom/bootrom-mgmt capture "$SRV" < /dev/console > /dev/console 2>&1
