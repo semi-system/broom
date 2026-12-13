@@ -2,7 +2,7 @@
 title: Broom user guide — set up and run a diskless room, step by step
 description: "The Broom user guide: install the server, network boot, server disks, build and publish goldens, register PCs, versions and rollback, games disks, drivers, remote control, monitoring, backup and troubleshooting."
 date: 2026-10-29T10:00:00+07:00
-last_modified_at: 2026-10-29
+last_modified_at: 2026-12-13
 ---
 
 [← Broom](index.md)
@@ -30,7 +30,9 @@ model and how to build from source.
   versions share the data they have in common and each one costs only what changed. On ext4 every version takes its
   full size (see [Server disks](#server-disks)).
 - **Clients:** x86_64 PCs, UEFI or legacy BIOS (CSM), with network boot (PXE) first in the boot order. Windows
-  images need a local SSD in each PC; Linux images also run without one (writes in RAM).
+  images need a local SSD in each PC, or run with no disk at all in the diskless mode (the disk comes from the server over
+  iSCSI; UEFI PCs, see the [manual](https://github.com/morningstar-sudo/broom#diskless-machines-no-ssd)); Linux images also
+  run without an SSD (writes in RAM).
 - **Network:** 1 GbE to the PCs, PortFast / edge port on the PC switch ports. Keep the boot LAN for the room only: the
   goldens and iSCSI are readable by any host on it.
 

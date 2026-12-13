@@ -3,12 +3,12 @@ title: Free diskless boot for internet cafés with Broom — Windows 11 without 
 description: "Free, open-source diskless boot for internet cafés and gaming centers: a one-file Linux server, Windows 11 clients booting over the network, clean after every restart."
 date: 2026-10-18T10:00:00+07:00
 redirect_from: [/bootrom-quan-net.html]
-last_modified_at: 2026-10-29
+last_modified_at: 2026-12-13
 faq:
   - q: Is Broom free?
     a: Yes. It is licensed Apache-2.0, can be used in a commercial café, and has no per-PC fee.
   - q: Do the client PCs need a disk?
-    a: A Windows image needs an SSD in each PC (the image is cached and runs there). A Linux image also runs on PCs without a disk.
+    a: Not necessarily. In the default mode a Windows image is cached on an SSD in each PC and runs there. In the diskless mode the PC has no disk at all and boots Windows from the server over iSCSI (tested on a room of 34 PCs). A Linux image can also run without a disk.
   - q: How many PCs?
     a: "Up to about 100 PCs per server; Broom itself sets no limit. The server's network and disks decide: up to 30 PCs on 1 Gbps; 30–60 PCs on 10 Gbps with an NVMe disk; 60–100 PCs on two bonded 10 Gbps ports (LACP) or 25 Gbps, PCIe 4 NVMe and 64 GB of RAM or more. Client switches at 1 Gbps with a 10 Gbps uplink, PortFast on. The cafés running it today are all small rooms — add PCs gradually and watch the Server page. Details: [Sizing](https://github.com/morningstar-sudo/broom#sizing)."
   - q: Do games with anti-cheat run?
@@ -17,8 +17,6 @@ faq:
     a: Yes. The Remote page shows every Windows client's screen at once; click one to control it (mouse, keyboard, Ctrl+Alt+Del, clipboard paste). The client shows no notice while it is watched — if your café's rules require it, tell your customers.
   - q: Can it clone a PC's disk, like Ghost?
     a: "Yes. Boot menu → [C] Capture / deploy: Capture sends a PC's disk to the server as an image (only what Windows uses), Deploy writes an image onto a PC's disk so it boots that Windows natively."
-  - q: How does it compare with CCBoot?
-    a: See [Broom vs CCBoot](broom-vs-ccboot.html).
 ---
 
 [← Broom](index.md)
@@ -32,7 +30,8 @@ installed or deleted is gone.
 
 ## What you get
 
-- **Clean after every boot**: everything a customer writes lands on the client's SSD and is wiped at the next boot.
+- **Clean after every boot**: everything a customer writes is wiped at the next boot. It lands on the client's SSD,
+  or, for PCs with no disk, in the machine's own layer on the server.
 - **A one-file server** on any Linux (tested on Debian/Ubuntu and Rocky Linux 10), with DHCP, TFTP and iSCSI built in.
 - **As fast as a local install**: Windows runs from the image kept on each PC's SSD; the network is only used for a
   new image, so the server stays light even when the whole room boots at once.
@@ -54,8 +53,9 @@ installed or deleted is gone.
 ## What you need
 
 - **Server:** an x86_64 machine running Linux, disk space for the images, Gigabit LAN to the clients.
-- **Clients:** UEFI or legacy BIOS PCs with network boot (PXE) first, and **an SSD in each** (the Windows image is
-  cached and runs there).
+- **Clients:** UEFI or legacy BIOS PCs with network boot (PXE) first, and either **an SSD in each** (the Windows image
+  is cached and runs there) or **no disk at all** (diskless mode: Windows boots from the server over iSCSI, UEFI only,
+  see the [manual](https://github.com/morningstar-sudo/broom#diskless-machines-no-ssd)).
 - **Image:** Windows 11 Pro or Enterprise installed in a virtual machine (e.g. VMware), or on one of the room's PCs
   and captured.
 

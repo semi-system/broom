@@ -2,7 +2,7 @@
 title: Diskless boot Windows 11 over PXE and iSCSI with Broom
 description: "Network-boot Windows 11 Pro or Enterprise on a room of PCs from one golden image with Broom: how it works, what clients need, and setup from an empty Linux server."
 date: 2026-10-11T23:07:00+07:00
-last_modified_at: 2026-10-29
+last_modified_at: 2026-12-13
 ---
 
 [← Broom](index.md)
@@ -31,8 +31,8 @@ base: a new or updated one is installed once (one extra restart) and needs no ne
 
 - **Server:** any x86_64 Linux (tested on Debian/Ubuntu and Rocky Linux 10), with disk space for the goldens and a
   Gigabit LAN to the clients. Broom is one binary; nothing else to install.
-- **Clients:** x86_64 PCs (UEFI or legacy BIOS), network boot (PXE) first in the boot order, and a local SSD —
-  Windows images are cached and run there.
+- **Clients:** x86_64 PCs (UEFI or legacy BIOS), network boot (PXE) first in the boot order, and either a local SSD (Windows images are
+  cached and run there) or no disk at all, in the diskless mode ([manual](https://github.com/morningstar-sudo/broom#diskless-machines-no-ssd)).
 - **Golden:** Windows 11 Pro or Enterprise, installed in a VM (e.g. VMware) or on a real PC and captured.
 
 ## Steps

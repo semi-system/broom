@@ -58,13 +58,6 @@ labs, up to ~100 PCs per server (see [Sizing](#sizing)).
 Each Windows PC specializes the golden once (name, license) and keeps that as its **base**; driver packages go into
 their own layer over it. Every boot resets to `base ← drivers ← fresh child`.
 
-| | Broom | Commercial suites (e.g. CCBoot) | LTSP | FOG Project |
-|---|---|---|---|---|
-| Open source | yes (Apache-2.0) | no | yes | yes |
-| Server | any x86_64 Linux, one binary | Windows | Linux | Linux |
-| Windows / Linux clients | yes / yes | yes / — | no / yes | yes / yes |
-| Model | diskless (reset every boot) + imaging (capture / deploy a PC's disk) | diskless | thin/fat clients | imaging |
-
 ## Requirements
 
 - **Server:** x86_64 Linux (tested on Debian/Ubuntu and Rocky Linux 10), run as root, disk space for the goldens.
