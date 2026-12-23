@@ -40,7 +40,7 @@ pub(super) fn boot_storage_done(vol: &mut Vol) -> Result<String, String> {
     match vol.read("broom/boot-storage.ok")? {
         Some(s) => Ok(String::from_utf8_lossy(&s).trim().to_string()),
         None => Err("this golden was prepared by an older version (C:\\broom\\boot-storage.ok missing) — boot the VM, \
-                       run the Windows prep command again (Images page), let it power off, then upload"
+                       run the Windows prep command again (Hybrid page), let it power off, then upload"
             .into()),
     }
 }
@@ -54,7 +54,7 @@ fn xml(s: &str) -> String {
 }
 
 /// Script run INSIDE the golden Windows VM (PowerShell Admin, preferably in Audit Mode: Ctrl+Shift+F3 at OOBE).
-/// Usage: irm http://<server>/broom-prep-win | iex (Images page).
+/// Usage: irm http://<server>/broom-prep-win | iex (Hybrid page).
 /// Diskless tweaks → EFI bundle C:\broom\efi → unattend (guest user + autologon + skip OOBE) +
 /// stubs broom-done.ps1 / broom-bootorder.ps1 → sysprep /generalize /quit → boot-start disk drivers (Start=0) →
 /// power off the VM.

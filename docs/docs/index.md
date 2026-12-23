@@ -13,7 +13,7 @@ reference, grouped like the web admin's menu.
 |---|---|
 | [Server](server.md) | install, fixed server address, server disks, live load, alerts, RAM cache, logs, benchmark |
 | [Network](network.md) | DHCP, PXE, Secure Boot, strict reset, DNS for healthy machines |
-| [Images, iSCSI disks and drivers](images.md) | goldens, upload, capture, versions, shared disks, driver packages |
+| [Hybrid images, iSCSI disks and drivers](images.md) | goldens, upload, capture, versions, shared disks, driver packages |
 | [Diskless and maintenance](diskless.md) | PCs without a disk, maintenance sessions, the VM, adding a network card |
 | [Machines, groups and remote](machines.md) | the machine list, power, display, groups, screens, diagnostics |
 | [Windows](windows.md) | guest user, SSD room, golden downloads, base mode |

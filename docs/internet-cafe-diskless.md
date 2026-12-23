@@ -108,7 +108,7 @@ Pick one:
 
 ### 4. Upload the image
 
-On the **Images** page, upload the whole VM folder (OS = Windows). Broom extracts the disk and publishes the image.
+On the **Hybrid** page, upload the whole VM folder (OS = Windows). Broom extracts the disk and publishes the image.
 
 **No VM? Capture a client directly.** Do step 3 on one of the room's PCs (it shuts down after sysprep), then
 network-boot that PC and pick **[C] Capture / deploy** at the bottom of the boot menu, then **Capture**. Choose the disk

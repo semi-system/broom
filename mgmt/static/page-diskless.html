@@ -28,6 +28,20 @@
       <span id="dl_fmsg" class="msg align-self-center"></span>
     </div>
   </div>
+  <div class="card card-body mb-3" data-owner>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="new_golden_from_a_disk_image_vm_folder_v">New golden from a disk image (VM folder / .vmdk / .img / .zip)</h2>
+    <p class="small text-body-secondary mb-2" data-i18n="windows_in_the_vm_run_broom_diskless_ps1">Windows in the VM: run broom-diskless.ps1 (not broom-prep-win), shut it down, then upload its disk. It always makes a new golden. A PC can send its own disk too: boot menu [C] Capture / deploy → 3.</p>
+    <div class="d-flex flex-wrap gap-2 align-items-end">
+      <div><label class="form-label small mb-1" for="dlu_name" data-i18n="name">Name</label><input class="form-control form-control-sm" id="dlu_name" size="12" placeholder="win11"></div>
+      <div><label class="form-label small mb-1" for="dlu_os">OS</label><select class="form-select form-select-sm" id="dlu_os"><option value="windows" selected data-i18n="windows">Windows</option><option value="linux" data-i18n="linux">Linux</option></select></div>
+      <div><label class="form-label small mb-1" for="dlu_dir" data-i18n="vm_folder">VM folder</label><input class="form-control form-control-sm" type="file" id="dlu_dir" webkitdirectory></div>
+      <div><label class="form-label small mb-1" for="dlu_file" data-i18n="or_file">or file</label><input class="form-control form-control-sm" type="file" id="dlu_file" accept=".vmdk,.img,.raw,.zip"></div>
+      <div><span class="form-label small mb-1 d-block" id="dlu_groups_l" data-i18n="groups_their_machines_boot_it">Groups (their machines boot it)</span><div id="dlu_groups" class="d-flex flex-wrap gap-3 small py-1" role="group" aria-labelledby="dlu_groups_l"></div></div>
+      <button class="btn btn-sm btn-primary" data-click="dlUploadGolden" data-i18n="create_upload">Create + Upload</button>
+      <div class="progress align-self-center" id="dlu_prog" style="width:160px;display:none" role="progressbar" aria-label="upload" data-i18n-aria-label="upload_2"><div class="progress-bar"></div></div>
+      <span id="dlu_msg" class="msg align-self-center"></span>
+    </div>
+  </div>
   <div class="row g-3 mb-3">
   <div class="col-lg-6" data-owner><div class="card card-body h-100">
     <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="run_once_on_a_windows_golden_powershell">Run once on a Windows golden (PowerShell Admin)</h2>

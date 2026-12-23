@@ -1,9 +1,11 @@
 // capture.rs — `bootrom-mgmt capture <server>`: runs on a client PC (boot menu [C] → the Windows stage in capture mode
 // downloads this binary from /broom-capture), signed in with an owner account typed on the screen, through the web's
-// own API. Two ways:
-// - Capture: the PC's Windows disk → an image's new golden (upload API). The disk is only read. Sent: the partition
-//   tables (first + last MiB), the clusters in use of each NTFS partition ($Bitmap), every other partition whole.
-//   Everything else stays a hole in the server's upload, which converts + publishes like an .img.
+// own API. Three ways:
+// - Capture: the PC's Windows disk → a Hybrid image's new golden (upload API). The disk is only read. Sent: the
+//   partition tables (first + last MiB), the clusters in use of each NTFS partition ($Bitmap), every other partition
+//   whole. Everything else stays a hole in the server's upload, which converts + publishes like an .img.
+// - Capture for Diskless: the same reads, sent to a NEW diskless golden (diskless.rs: its own upload API) — never one
+//   that exists, machines may run on it. Windows on it should have run broom-diskless.ps1, not the Hybrid prep.
 // - Deploy: an image's whole disk (export.rs: the golden with its boot partitions) → this PC's disk, as real data
 //   (no VHDX): Windows boots natively from it — edit it, run the prep again, Capture it back.
 use parking_lot::Mutex;
@@ -46,16 +48,39 @@ fn tool(srv: &str) -> Result<(), String> {
     let api = login(srv)?;
     loop {
         let a = ask(
-            "\n  1) Capture: this PC's disk -> an image on the server (the disk is only read)\n  \
-             2) Deploy: an image on the server -> this PC's disk (the disk is ERASED)\nChoose [1-2]: ",
+            "\n  1) Capture: this PC's disk -> a Hybrid image on the server (the disk is only read)\n  \
+             2) Deploy: a Hybrid image on the server -> this PC's disk (the disk is ERASED)\n  \
+             3) Capture for Diskless: this PC's disk -> a new diskless golden (the disk is only read)\n\
+             Choose [1-3]: ",
         )?;
         match a.as_str() {
-            "1" => return capture(&api),
+            "1" => return capture(&api, &HYBRID),
             "2" => return deploy(&api),
+            "3" => return capture(&api, &DISKLESS),
             _ => {}
         }
     }
 }
+
+/// Where a Capture goes on the server: the same upload protocol (start, chunk × N, done, job) at its own API.
+struct Dest {
+    /// API prefix: <base>/upload-start, /upload-chunk, /upload-done, /job.
+    base: &'static str,
+    /// The web page that shows it.
+    page: &'static str,
+    /// What it makes.
+    what: &'static str,
+}
+const HYBRID: Dest = Dest {
+    base: "/api/images",
+    page: "Hybrid",
+    what: "image",
+};
+const DISKLESS: Dest = Dest {
+    base: "/api/diskless/golden",
+    page: "Diskless",
+    what: "diskless golden",
+};
 
 /// Sign in with an owner account typed here (asked again after a wrong password or a staff account).
 fn login(srv: &str) -> Result<Api, String> {
@@ -110,7 +135,7 @@ fn show_disks(disks: &[Disk]) {
     }
 }
 
-fn capture(api: &Api) -> Result<(), String> {
+fn capture(api: &Api, to: &Dest) -> Result<(), String> {
     let disks = disks();
     if disks.is_empty() {
         return Err("no internal disk found".into());
@@ -118,8 +143,9 @@ fn capture(api: &Api) -> Result<(), String> {
     show_disks(&disks);
     let disk = &disks[pick("Disk with Windows", disks.len())?];
 
+    let diskless = to.base == DISKLESS.base;
     println!("\nReading the partitions of {} ...", disk.dev);
-    let plan = plan(&disk.dev)?;
+    let plan = plan(&disk.dev, diskless)?;
     for l in &plan.lines {
         println!("  {l}");
     }
@@ -136,6 +162,9 @@ fn capture(api: &Api) -> Result<(), String> {
         }
     }
 
+    if diskless {
+        return capture_diskless(api, disk, &plan);
+    }
     let name = loop {
         let n = ask("\nImage name on the server (letters, digits, _ or -): ")?;
         if crate::images::valid_name(&n) {
@@ -168,10 +197,64 @@ fn capture(api: &Api) -> Result<(), String> {
     }
     let b = json!({"name": name}).to_string();
     api.req("POST", "/api/images/upload-start", b.as_bytes())?;
-    send(api, &disk.dev, &name, plan.size, &plan.ranges)?;
+    send(api, &HYBRID, &disk.dev, &name, plan.size, &plan.ranges)?;
     api.req("POST", "/api/images/upload-done", b.as_bytes())?;
     println!("\nAll sent. The server now converts + publishes the image (a few minutes):");
-    wait_job(api, &name)
+    wait_job(api, &HYBRID, &name)
+}
+
+/// Capture for Diskless: the disk becomes a NEW diskless golden (never one that exists: machines may run on it).
+fn capture_diskless(api: &Api, disk: &Disk, plan: &Plan) -> Result<(), String> {
+    let st: Value = parse(&api.req("GET", "/api/diskless", b"")?)?;
+    let taken: Vec<String> = st["goldens"]
+        .as_array()
+        .map(|v| {
+            v.iter()
+                .filter_map(|g| g["golden"]["name"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let name = loop {
+        let n =
+            ask("\nNew golden name (1-24 lower-case letters, digits or -): ")?.to_ascii_lowercase();
+        if !crate::diskless::valid_name(&n) {
+            println!("  1-24 lower-case letters, digits or - (not first)");
+        } else if taken.contains(&n) {
+            println!("  golden {n} exists: pick another name (a capture never replaces a golden)");
+        } else {
+            break n;
+        }
+    };
+    // Checked here as the server will (machines.rs): a wrong name found only after the whole disk was sent costs the
+    // whole capture.
+    let groups = loop {
+        let a = ask(
+            "Groups whose machines boot it (comma-separated, Enter = none for now; the Diskless page can set them later): ",
+        )?;
+        match crate::machines::clean_groups(&[a]) {
+            Ok(g) => break g,
+            Err(e) => println!("  {e}"),
+        }
+    };
+    let b = json!({"name": name}).to_string();
+    api.req(
+        "POST",
+        &format!("{}/upload-start", DISKLESS.base),
+        b.as_bytes(),
+    )?;
+    send(api, &DISKLESS, &disk.dev, &name, plan.size, &plan.ranges)?;
+    let done = json!({"name": name, "os": "windows", "groups": groups}).to_string();
+    api.req(
+        "POST",
+        &format!("{}/upload-done", DISKLESS.base),
+        done.as_bytes(),
+    )?;
+    println!("\nAll sent. The server now turns it into the golden's disk (a few minutes):");
+    wait_job(api, &DISKLESS, &name)?;
+    println!(
+        "A PC whose network card the golden has not seen yet needs Add hardware on the Diskless page first."
+    );
+    Ok(())
 }
 
 fn deploy(api: &Api) -> Result<(), String> {
@@ -435,7 +518,31 @@ struct Plan {
     warn: Vec<String>,
 }
 
-fn plan(dev: &str) -> Result<Plan, String> {
+/// For a diskless golden (`diskless`), what Windows on an NTFS partition says about how it was prepared: a line to
+/// confirm, or None. A diskless golden runs broom-diskless.ps1 and is not generalized; a Hybrid golden's prep
+/// (broom-prep-win) leaves its broom-done.ps1 stub and syspreps it.
+fn diskless_ready(v: &mut crate::ntfsread::Vol, name: &str) -> Option<String> {
+    if !v.exists("Windows/System32") {
+        return None; // not the Windows partition
+    }
+    if v.exists("Windows/Setup/Scripts/broom-done.ps1") {
+        return Some(format!(
+            "{name}: this Windows was prepared for Hybrid (broom-prep-win: generalized by Sysprep). A diskless \
+             golden is not generalized: install it again, run broom-diskless.ps1 instead, then capture."
+        ));
+    }
+    if !v.exists("Windows/Setup/Scripts/broom-diskless.ps1") {
+        return Some(format!(
+            "{name}: broom-diskless.ps1 has not run on this Windows (PowerShell as Administrator: irm \
+             http://<server>/broom-diskless.ps1 | iex). Without it the machines do not set themselves up (name, \
+             Remote agent, games drives). Run it, shut down, then capture."
+        ));
+    }
+    None
+}
+
+/// What to read of disk `dev`; `diskless` = for a diskless golden (its own checks, no SSD size warning).
+fn plan(dev: &str, diskless: bool) -> Result<Plan, String> {
     let f = File::open(dev).map_err(|e| format!("{dev}: {e}"))?;
     let size = crate::disk::size(&f).map_err(|e| format!("{dev}: {e}"))?;
     if size > crate::images::MAX_UPLOAD {
@@ -485,7 +592,9 @@ fn plan(dev: &str) -> Result<Plan, String> {
                     size_str(p.size),
                     size_str(n)
                 ));
-                if p.size > BIG_PART {
+                if diskless {
+                    warn.extend(diskless_ready(&mut v, &name));
+                } else if p.size > BIG_PART {
                     warn.push(format!(
                         "{name} is {}: every client gets a C: that big (it needs room for its changes on the \
                          client SSD). Shrink C: in Disk Management first if that is too much.",
@@ -547,7 +656,14 @@ pub(crate) fn pieces(r: &[(u64, u64)], max: u64) -> Vec<(u64, u64)> {
 }
 
 /// Read every range of `dev` and upload it at its own offset of the server's disk.img (`size` bytes, the rest holes).
-fn send(api: &Api, dev: &str, name: &str, size: u64, ranges: &[(u64, u64)]) -> Result<(), String> {
+fn send(
+    api: &Api,
+    to: &Dest,
+    dev: &str,
+    name: &str,
+    size: u64,
+    ranges: &[(u64, u64)],
+) -> Result<(), String> {
     let f = File::open(dev).map_err(|e| format!("{dev}: {e}"))?;
     let list = pieces(ranges, CHUNK);
     let t0 = Instant::now();
@@ -558,8 +674,10 @@ fn send(api: &Api, dev: &str, name: &str, size: u64, ranges: &[(u64, u64)]) -> R
         if b.iter().all(|&x| x == 0) {
             return Ok(false);
         }
-        let path =
-            format!("/api/images/upload-chunk?name={name}&file=disk.img&offset={off}&total={size}");
+        let path = format!(
+            "{}/upload-chunk?name={name}&file=disk.img&offset={off}&total={size}",
+            to.base
+        );
         retry(|| api.call("PUT", &path, b))?;
         Ok(true)
     })?;
@@ -650,12 +768,13 @@ fn retry<T>(f: impl Fn() -> Result<T, (u16, String)>) -> Result<T, String> {
     Err(last)
 }
 
-/// Follow the server's convert + publish job to its end.
-fn wait_job(api: &Api, name: &str) -> Result<(), String> {
+/// Follow the server's job on the upload (convert, then publish or add the golden) to its end.
+fn wait_job(api: &Api, to: &Dest, name: &str) -> Result<(), String> {
     let (mut last, mut errors) = (String::new(), 0);
+    let page = to.page;
     loop {
         std::thread::sleep(Duration::from_secs(3));
-        let s = match api.req("GET", &format!("/api/images/job?name={name}"), b"") {
+        let s = match api.req("GET", &format!("{}/job?name={name}", to.base), b"") {
             Ok(t) => {
                 errors = 0;
                 parse(&t)?["status"].as_str().unwrap_or("").to_string()
@@ -666,7 +785,7 @@ fn wait_job(api: &Api, name: &str) -> Result<(), String> {
                 continue;
             }
             Err(e) => {
-                return Err(format!("{e} - the server keeps going: see the Images page"));
+                return Err(format!("{e} - the server keeps going: see the {page} page"));
             }
         };
         if s != last {
@@ -674,12 +793,12 @@ fn wait_job(api: &Api, name: &str) -> Result<(), String> {
             last = s.clone();
         }
         if s.starts_with('✓') {
-            println!("\nImage {name} is ready.");
+            println!("\nThe {} {name} is ready.", to.what);
             return Ok(());
         }
         if s.starts_with('✗') {
             return Err(format!(
-                "the server could not publish {name} (see the Images page)"
+                "the server could not finish {name} (see the {page} page)"
             ));
         }
     }

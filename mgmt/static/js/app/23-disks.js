@@ -1,6 +1,6 @@
 // ---- Disks page: the order in which each kind of data goes to the disks (volumes.rs, priority lists) ----
 // (the page is read after the dictionary is in, so these titles are already in the reader's language)
-const PRIO_KINDS=[['image',_t('images','Images')],['games',_t('iscsi_disks_2','iSCSI disks')],
+const PRIO_KINDS=[['image',_t('images','Hybrid')],['games',_t('iscsi_disks_2','iSCSI disks')],
   ['golden',_t('diskless_goldens','Diskless goldens')],['writeback',_t('machines_writeback',"Machines' writeback")],
   ['iso',_t('iso_library','ISO library')]];
 // A disk's state in a list: not mounted, or what is free on it. (HTML built from escaped parts.)

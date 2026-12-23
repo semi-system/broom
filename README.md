@@ -241,6 +241,11 @@ PC down.
   the OS, then drivers, software and settings; shut down; **Save** makes that work the golden's next version, which
   every machine gets at its next boot (**Discard** throws it away). Windows ISOs ask to press a key to boot from the
   DVD: press one on the maintenance machine.
+- **From a disk made elsewhere:** *New golden from a disk image* takes a VM folder / `.vmdk` / `.img` / `.zip` (the
+  Hybrid page's formats, converted the same way), and a PC can send its own disk (boot menu *[C] Capture / deploy →
+  Capture for Diskless*, only read). Always a new golden: it joins the list once its disk is whole, so nothing is
+  ever swapped under machines running on one. Windows on it runs `broom-diskless.ps1` first, not `broom-prep-win`
+  (that one is for Hybrid and generalizes Windows); a PC's card the golden has not seen still needs *Add hardware*.
 - **Maintenance page — one session, saved in one place:** pick where (a PC, or the VM on the server) and what to open
   for changes: *Windows (C:)* of a golden, games disks, or both. A PC is then the golden's maintenance machine and the
   ticked disks' update machine at once. Broom does nothing to the PC by itself: it asks what should happen — restart
@@ -524,7 +529,7 @@ server sends it there), the tests run by themselves, and the PC restarts into it
 |---|---|
 | Monitor | **Machines** (state, health, license, Wake / Manage / Remote, base mode), **Remote**, **Server** (load, charts, disks, services) |
 | Manage | **Devices** (register, import, per-PC detail and disks), **Groups** |
-| Content | **Images**, **iSCSI Disks**, **Diskless** (goldens), **Maintenance** (update Windows and games: a PC or the VM, Save), **Drivers** |
+| Content | **Hybrid** (images cached on the PCs' SSD), **iSCSI Disks**, **Diskless** (goldens), **Maintenance** (update Windows and games: a PC or the VM, Save), **Drivers** |
 | Config | **Network** (DHCP, Secure Boot, strict reset, DNS), **Windows** (guest user, SSD room, downloads), **Settings** (users, boot menu) |
 | Tools | **Benchmark**, **Diagnostics** (test a PC's hardware), **Logs** |
 

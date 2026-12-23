@@ -49,6 +49,18 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/diskless", get(status))
         .route("/api/diskless/golden", post(upsert))
         .route("/api/diskless/golden/delete", post(delete))
+        .route(
+            "/api/diskless/golden/upload-start",
+            post(golden_upload_start),
+        )
+        .route(
+            "/api/diskless/golden/upload-chunk",
+            put(golden_upload_chunk).layer(axum::extract::DefaultBodyLimit::max(
+                crate::images::CHUNK_MAX,
+            )),
+        )
+        .route("/api/diskless/golden/upload-done", post(golden_upload_done))
+        .route("/api/diskless/golden/job", get(golden_upload_job))
         .route("/api/diskless/maint", post(set_maint))
         .route("/api/diskless/save", post(save))
         .route("/api/diskless/discard", post(discard))
@@ -2046,6 +2058,10 @@ async fn upsert(
         return Err(bad("size: 16 GB to 64 TB"));
     }
     let groups = clean_groups(&b.groups).map_err(bad)?;
+    // An upload of that name is being turned into its golden.img: a blank one would be made under it.
+    if st.job_running(&upload_job(&name)) {
+        return Err(upload_busy(&name));
+    }
     let iso = b.iso.filter(|i| !i.is_empty());
     if let Some(i) = &iso {
         let lib = isos(&st);
@@ -2956,11 +2972,244 @@ async fn iso_delete(
     Ok(ok())
 }
 
+// ---------- a golden from a disk image (an upload, or a PC's Capture) ----------
+//
+// Next to installing onto a blank golden, a golden can start from a whole disk made elsewhere: a VM folder / .vmdk /
+// .img / .zip uploaded from the web (the Hybrid page's format, converted the same way: golden.rs), or a PC's own disk
+// sent by Capture (capture.rs). Always a NEW golden: it joins the list only once golden.img is whole, so the daemon
+// never serves half a disk and no machine's layers sit on a disk swapped underneath them. Windows on it should have
+// run broom-diskless.ps1 before (not broom-prep-win: a diskless golden is not generalized).
+
+/// Key of a golden's upload job in the jobs table (SharedState::jobs): apart from the images', which can't hold ':'.
+fn upload_job(name: &str) -> String {
+    format!("golden:{name}")
+}
+
+/// The upload folder of golden `name`, beside where its golden.img goes.
+fn upload_dir(st: &SharedState, name: &str) -> Result<PathBuf, String> {
+    Ok(golden_img(st, name)?.with_file_name("upload"))
+}
+
+/// A golden of that name can start from an upload now: valid, not on the list, no upload of it being converted.
+fn upload_free(st: &SharedState, name: &str) -> Result<(), ApiError> {
+    if !valid_name(name) {
+        return Err(bad("name: 1-24 lower-case letters / digits / '-'"));
+    }
+    if goldens(st).iter().any(|g| g.name == name) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!(
+                "golden {name} exists: an upload makes a new golden — pick another name, or delete it first"
+            ),
+        ));
+    }
+    if st.job_running(&upload_job(name)) {
+        return Err(upload_busy(name));
+    }
+    Ok(())
+}
+
+fn upload_busy(name: &str) -> ApiError {
+    (
+        StatusCode::CONFLICT,
+        format!("the upload of golden {name} is being converted — wait for it to finish"),
+    )
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct UploadStart {
+    name: String,
+}
+
+/// POST /api/diskless/golden/upload-start {name} — a fresh upload folder for a new golden (drops a half-done one).
+#[utoipa::path(post, path = "/api/diskless/golden/upload-start", tag = "Diskless", request_body = UploadStart, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn golden_upload_start(
+    State(st): State<SharedState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Json(b): Json<UploadStart>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let name = b.name.trim().to_ascii_lowercase();
+    upload_free(&st, &name)?;
+    let img = golden_img(&st, &name).map_err(bad)?;
+    let dir = img
+        .parent()
+        .ok_or_else(|| ise("golden folder"))?
+        .to_path_buf();
+    // A new golden goes to the first disk of its priority list that has room (as a blank one: upsert).
+    if !dir.exists()
+        && let Some(disk) = crate::volumes::choose(&st, "golden", None).map_err(bad)?
+    {
+        let sub = std::path::Path::new("goldens").join(&name);
+        crate::volumes::link(&st, &disk, &dir, &sub).map_err(bad)?;
+    }
+    // Not on the list, so not served: what an earlier upload of that name left is thrown away.
+    let up = dir.join("upload");
+    let _ = tokio::fs::remove_dir_all(&up).await;
+    let _ = tokio::fs::remove_file(&img).await;
+    let _ = tokio::fs::remove_file(img.with_extension("img.new")).await;
+    tokio::fs::create_dir_all(&up).await.map_err(ise)?;
+    crate::activity::touch("upload", &peer.ip().to_string(), &name);
+    tracing::info!("golden {name}: upload started");
+    Ok(ok())
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+struct GoldenChunk {
+    name: String,
+    file: String,
+    offset: u64,
+    total: u64,
+}
+
+/// PUT /api/diskless/golden/upload-chunk?name=&file=&offset=&total= — up to 16 MB of `file` at `offset`, in any order.
+#[utoipa::path(put, path = "/api/diskless/golden/upload-chunk", tag = "Diskless", params(GoldenChunk), request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn golden_upload_chunk(
+    State(st): State<SharedState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Query(q): Query<GoldenChunk>,
+    body: Body,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let _busy = crate::activity::hold("upload", &peer.ip().to_string(), &q.name);
+    if !valid_name(&q.name) {
+        return Err(bad("bad golden name"));
+    }
+    // Its conversion has started: a late chunk would land in a folder that is being read.
+    if st.job_running(&upload_job(&q.name)) {
+        return Err(upload_busy(&q.name));
+    }
+    let dir = upload_dir(&st, &q.name).map_err(bad)?;
+    crate::images::write_chunk(
+        dir,
+        &q.file,
+        q.offset,
+        q.total,
+        crate::images::MAX_UPLOAD,
+        body,
+    )
+    .await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct UploadDone {
+    name: String,
+    #[serde(default = "default_os")]
+    os: String,
+    /// Groups whose machines boot it; empty = none yet.
+    #[serde(default)]
+    groups: Vec<String>,
+}
+
+/// POST /api/diskless/golden/upload-done {name, os=windows, groups} — convert the upload into the golden's disk in the
+/// BACKGROUND, then the golden joins the list; the web follows /api/events "job" (or GET /api/diskless/golden/job).
+#[utoipa::path(post, path = "/api/diskless/golden/upload-done", tag = "Diskless", request_body = UploadDone, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn golden_upload_done(
+    State(st): State<SharedState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Json(b): Json<UploadDone>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let name = b.name.trim().to_ascii_lowercase();
+    upload_free(&st, &name)?;
+    let os = os_ok(&b.os)?;
+    let groups = clean_groups(&b.groups).map_err(bad)?;
+    let up = upload_dir(&st, &name).map_err(bad)?;
+    let files = std::fs::read_dir(&up)
+        .map_err(|_| bad("no upload in progress (upload-start first)"))?
+        .count();
+    if files == 0 {
+        return Err(bad("upload is empty"));
+    }
+    crate::activity::finish("upload", &peer.ip().to_string());
+    let img = golden_img(&st, &name).map_err(bad)?;
+    tracing::info!("golden {name}: upload done ({files} files) → converting");
+    crate::images::spawn_job(
+        &st,
+        upload_job(&name),
+        "golden upload",
+        move |st, _, steps| {
+            steps.go("convert upload→raw");
+            crate::golden::prepare_golden(&up, &img)?;
+            let fail = |e: String| {
+                let _ = std::fs::remove_file(&img);
+                Err(e)
+            };
+            // A golden is a whole disk the machines boot from: its partitions must be there (a single partition's image,
+            // or a disk that is not one, would only fail at their next boot).
+            match crate::disk::read(&img.to_string_lossy()) {
+                Ok(Some(t)) if !t.parts.is_empty() => {}
+                Ok(_) => {
+                    return fail(
+                    "no partition table: upload the whole disk the system boots from (the VM's disk), not a partition"
+                        .into(),
+                );
+                }
+                Err(e) => return fail(e),
+            }
+            let len = std::fs::metadata(&img).map_err(|e| e.to_string())?.len();
+            let size_gb = len.div_ceil(1 << 30);
+            steps.go("add to the list");
+            let added =
+                crate::db::edit_json(&*st.db, "diskless_goldens", |list: &mut Vec<Golden>| {
+                    // Created meanwhile by its name (Create / change): keep that one.
+                    if list.iter().any(|g| g.name == name) {
+                        return Err(format!("golden {name} was created meanwhile"));
+                    }
+                    list.push(Golden {
+                        name: name.clone(),
+                        os: os.clone(),
+                        size_gb,
+                        iso: None,
+                        groups: groups.clone(),
+                        maint: None,
+                        ram: false,
+                        pins: Default::default(),
+                    });
+                    Ok(())
+                })
+                .and_then(|r| r);
+            if let Err(e) = added {
+                return fail(e);
+            }
+            steps.go("serve");
+            // Listed now: served at the next sync anyway (every minute), so a failure here is only reported.
+            let served = match sync(st) {
+                Ok(()) => "served".to_string(),
+                Err(e) => format!("not served yet: {e}"),
+            };
+            Ok(format!(
+                "golden {name} ({os}, {:.1} GB disk) added — {served}",
+                len as f64 / 1e9
+            ))
+        },
+    )?;
+    Ok(Json(serde_json::json!({"ok": true, "async": true})))
+}
+
+/// GET /api/diskless/golden/job?name= — the upload job of golden `name`: "" (none) | "⏳ …" | "✓ …" | "✗ …".
+#[utoipa::path(get, path = "/api/diskless/golden/job", tag = "Diskless", params(("name" = Option<String>, Query)), responses((status = 200, body = serde_json::Value)))]
+async fn golden_upload_job(
+    State(st): State<SharedState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Json<serde_json::Value> {
+    let name = q.get("name").cloned().unwrap_or_default();
+    let s = st
+        .jobs
+        .lock()
+        .get(&upload_job(&name))
+        .cloned()
+        .unwrap_or_default();
+    Json(serde_json::json!({"status": s}))
+}
+
 /// This module's routes for the OpenAPI document (openapi.rs).
 #[derive(utoipa::OpenApi)]
 #[openapi(paths(
     status,
     upsert,
+    golden_upload_start,
+    golden_upload_chunk,
+    golden_upload_done,
+    golden_upload_job,
     delete,
     set_maint,
     save,

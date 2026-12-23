@@ -34,6 +34,7 @@ async function loadDiskless(){
   const noip=d.goldens.filter(x=>x.machines_without_fixed_ip.length).map(x=>x.golden.name+': '+x.machines_without_fixed_ip.join(', ')+' (no fixed IP — not served)');
   document.getElementById('dl_noip').textContent=noip.join(' · ');
   grpBoxes('dl_groups',grpTicked('dl_groups'));
+  grpBoxes('dlu_groups',grpTicked('dlu_groups'));
   dlIsoOptions();
   // ISO library.
   const ib=document.querySelector('#dl_isos tbody');

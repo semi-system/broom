@@ -654,6 +654,7 @@ pub async fn guard(State(st): State<SharedState>, mut req: Request<Body>, next: 
         if m != axum::http::Method::GET
             && m != axum::http::Method::HEAD
             && path != "/api/images/upload-chunk"
+            && path != "/api/diskless/golden/upload-chunk"
         {
             tracing::info!("{}: {m} {path}", w.name);
         }

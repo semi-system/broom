@@ -240,6 +240,17 @@ function editGolden(name){const g=dlData.goldens.find(x=>x.golden.name===name).g
   for(const [k,val] of [['dl_name',g.name],['dl_os',g.os],['dl_size',g.size_gb]])document.getElementById(k).value=val;
   grpBoxes('dl_groups',g.groups);
   dlIsoOptions(g.iso||'');}
+// A new golden from a disk image: the Hybrid page's upload (VM folder or one file), to its own API; converted on the
+// server as a job ("golden:<name>" in the jobs table, pushed over /api/events), then it joins the list.
+async function dlUploadGolden(){
+  const dir=[...document.getElementById('dlu_dir').files].filter(f=>/\.(vmdk|vmx|img|raw)$/i.test(f.name));
+  const one=document.getElementById('dlu_file').files[0],files=dir.length?dir:(one?[one]:[]);
+  const name=v('dlu_name').trim().toLowerCase(),msg=document.getElementById('dlu_msg');
+  if(!files.length||!name){toast(_t('enter_a_name_choose_a_vm_folder_or_a_fil','Enter a name + choose a VM folder or a file'),true);return;}
+  try{await uploadFiles('/api/diskless/golden',name,files,document.getElementById('dlu_prog'),msg,{os:v('dlu_os'),groups:grpTicked('dlu_groups')});}
+  catch(e){say(msg,' ✗ '+e.message);return;}
+  say(msg,' ✓ '+_t('upload_done','upload done'));
+  watchJob('golden:'+name,msg,()=>loadDiskless().catch(()=>{}));}
 // ISO upload: same chunked protocol as goldens / drivers, with the OS chosen (Windows by default).
 async function uploadIso(){const f=document.getElementById('dl_isofile').files[0],msg=document.getElementById('dl_isomsg');
   if(!f){toast(_t('choose_an_installer_iso','Choose an installer .iso'),true);return;}

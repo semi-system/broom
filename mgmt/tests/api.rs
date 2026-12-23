@@ -916,3 +916,115 @@ fn update_api_contract() {
         );
     });
 }
+
+/// A diskless golden from a disk image (diskless.rs: its own upload API, used by the Diskless page and Capture): the
+/// upload becomes a NEW golden once its disk is whole; a name on the list, or a disk without partitions, is refused.
+#[test]
+fn diskless_golden_from_an_upload() {
+    sandbox("diskless_golden_from_an_upload", || {
+        let home = Home::new("dlupload");
+        let _srv = Server::start(&home);
+        let h = admin(&home);
+
+        // A 40 MiB disk with an MBR: one partition from 1 MiB (type 0x07), the rest of it data.
+        let mut disk = vec![0u8; 40 << 20];
+        let e = &mut disk[446..462];
+        e[4] = 0x07;
+        e[8..12].copy_from_slice(&2048u32.to_le_bytes());
+        e[12..16].copy_from_slice(&((38u32 << 20) / 512).to_le_bytes());
+        disk[510] = 0x55;
+        disk[511] = 0xAA;
+        disk[(1 << 20)..(1 << 20) + 9].copy_from_slice(b"broom-it!");
+        let upload = |name: &str, data: &[u8]| {
+            let r = h.post("/api/diskless/golden/upload-start", &json!({"name": name}));
+            if r.status != 200 {
+                return r;
+            }
+            let total = data.len();
+            for (i, chunk) in data.chunks(8 << 20).enumerate() {
+                let path = format!(
+                    "/api/diskless/golden/upload-chunk?name={name}&file=disk.img&offset={}&total={total}",
+                    i * (8 << 20)
+                );
+                let r = h.put(&path, chunk);
+                assert_eq!(r.status, 200, "chunk {i}: {}", r.text());
+            }
+            h.post(
+                "/api/diskless/golden/upload-done",
+                &json!({"name": name, "os": "windows", "groups": []}),
+            )
+        };
+        let job = |name: &str| {
+            let t = std::time::Instant::now();
+            loop {
+                let s = h
+                    .get(&format!("/api/diskless/golden/job?name={name}"))
+                    .json()["status"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if s.starts_with('✓') || s.starts_with('✗') {
+                    return s;
+                }
+                assert!(t.elapsed().as_secs() < 120, "{name}: still {s}");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        };
+        let listed = |name: &str| {
+            h.get("/api/diskless").json()["goldens"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["golden"]["name"] == name)
+                .map(|x| x["golden"].clone())
+        };
+
+        assert_eq!(listed("up1"), None);
+        assert_eq!(upload("up1", &disk).status, 200);
+        let s = job("up1");
+        assert!(s.starts_with('✓'), "{s}");
+        let g = listed("up1").expect("the upload joined the list");
+        assert_eq!(
+            (g["os"].as_str(), g["size_gb"].as_u64()),
+            (Some("windows"), Some(1))
+        );
+        assert_eq!(
+            g["iso"],
+            serde_json::Value::Null,
+            "no installer: it is installed already"
+        );
+
+        // Never over a golden on the list (machines may run on it), nor its blank twin made while converting.
+        let r = h.post("/api/diskless/golden/upload-start", &json!({"name": "up1"}));
+        assert_eq!(r.status, 409, "{}", r.text());
+        assert_eq!(
+            h.post(
+                "/api/diskless/golden/upload-start",
+                &json!({"name": "Bad Name"})
+            )
+            .status,
+            400
+        );
+
+        // A disk with no partition table is not a disk anything boots: refused, and not listed.
+        assert_eq!(upload("up2", &vec![7u8; 4 << 20]).status, 200);
+        let s = job("up2");
+        assert!(s.starts_with('✗') && s.contains("partition"), "{s}");
+        assert_eq!(listed("up2"), None);
+        // …and the name is free again for a good one.
+        assert_eq!(upload("up2", &disk).status, 200);
+        assert!(job("up2").starts_with('✓'));
+
+        // Nothing uploaded: refused before any job.
+        assert_eq!(
+            h.post("/api/diskless/golden/upload-start", &json!({"name": "up3"}))
+                .status,
+            200
+        );
+        assert_eq!(
+            h.post("/api/diskless/golden/upload-done", &json!({"name": "up3"}))
+                .status,
+            400
+        );
+    });
+}

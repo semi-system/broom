@@ -154,7 +154,7 @@ Turn BitLocker off first (`manage-bde -off C:`), and keep C: small: every client
 
 ## 6. Upload and publish {#publish}
 
-**Images** page:
+**Hybrid** page:
 
 1. Type a **name**, pick the **OS** (Linux / Windows (Pro)), the **cache** (disk, or **RAM (compressed)**) and the
    **server disk**.

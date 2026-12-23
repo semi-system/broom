@@ -478,7 +478,7 @@ async fn booted(
 
 fn server_bench(st: &SharedState, steps: &mut crate::publish::Steps) -> Result<String, String> {
     let (name, path) = largest_image(&crate::images_dir())
-        .ok_or("no image to read — add one on the Images page first")?;
+        .ok_or("no image to read — add one on the Hybrid page first")?;
     steps.go("sequential read");
     let seq = seq_read(&path, SEQ_BYTES, TEST_TIME)?;
     steps.go("random 4K read");

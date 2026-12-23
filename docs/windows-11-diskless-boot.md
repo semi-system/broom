@@ -82,7 +82,7 @@ DHCP and point its PXE options at Broom: next-server / option 66 = the Broom ser
 
 ### 4. Upload and publish
 
-On the **Images** page, upload the VM folder (OS = Windows). Broom extracts the disk and publishes the image.
+On the **Hybrid** page, upload the VM folder (OS = Windows). Broom extracts the disk and publishes the image.
 
 **No VM? Capture a real PC.** Do step 3 on one of your own machines instead (it powers off after sysprep), then
 network-boot it and pick **[C] Capture / deploy** at the bottom of the boot menu, then **Capture**. Choose the disk,

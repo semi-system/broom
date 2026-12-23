@@ -1,6 +1,6 @@
 // winstage/mod.rs — Windows diskless, design B: native VHDX boot from the client SSD.
 //
-// Flow: golden = Windows Pro VM that ran the Windows prep script (irm …/broom-prep-win | iex, Images page: tweaks + EFI
+// Flow: golden = Windows Pro VM that ran the Windows prep script (irm …/broom-prep-win | iex, Hybrid page: tweaks + EFI
 // bundle + unattend + boot-start disk drivers), sysprepped → upload → publish(): extract the Windows partition →
 // golden.vhdx + efi.tar.gz + 2 empty child VHDX (vhdx.rs) → make sure the stage bundle is installed (stage.rs) → boot_script.
 //
@@ -368,7 +368,7 @@ fn build_golden(
     }
     if !has_stub(&mut vol) {
         return Err("golden prepped by an older version (its scripts would never update with the server) — boot the \
-                    VM, run the Windows prep command again (Images page), let it power off, then upload"
+                    VM, run the Windows prep command again (Hybrid page), let it power off, then upload"
             .into());
     }
     drop(vol);

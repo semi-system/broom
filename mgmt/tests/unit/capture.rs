@@ -84,9 +84,13 @@ fn plan_of_a_disk_image() {
          yes broom | head -c 1000000 | dd of={0} bs=1M seek=1 conv=notrunc status=none",
         img.display()
     ));
-    let p = plan(img.to_str().unwrap()).unwrap();
+    let p = plan(img.to_str().unwrap(), false).unwrap();
     assert_eq!(p.size, 256 * MIB);
     assert!(p.warn.is_empty(), "{:?}", p.warn);
+    // For a diskless golden: the same reads; an NTFS partition without Windows on it gets no prep warning.
+    let q = plan(img.to_str().unwrap(), true).unwrap();
+    assert_eq!(q.ranges, p.ranges);
+    assert!(q.warn.is_empty(), "{:?}", q.warn);
     assert!(
         p.lines[0].contains("other 32 MB, read whole"),
         "{:?}",

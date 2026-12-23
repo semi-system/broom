@@ -148,7 +148,7 @@ fn build(
     std::fs::write(out.join("version"), version.unwrap_or("current")).map_err(|e| e.to_string())?;
     let size = std::fs::metadata(&vmdk).map(|m| m.len()).unwrap_or(0);
     Ok(format!(
-        "exported {} ({:.1} GB, {firmware}) — download {name}.vmx + {name}.vmdk on the Images page into ONE folder, open the .vmx",
+        "exported {} ({:.1} GB, {firmware}) — download {name}.vmx + {name}.vmdk on the Hybrid page into ONE folder, open the .vmx",
         version.unwrap_or("current golden"),
         size as f64 / 1e9
     ))
@@ -291,7 +291,7 @@ fn stamp(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Export on the Images page: {version, size, created} or null.
+/// Export on the Hybrid page: {version, size, created} or null.
 pub(crate) fn export_info(name: &str) -> serde_json::Value {
     let d = export_dir(name);
     let (Ok(m), Ok(ver)) = (

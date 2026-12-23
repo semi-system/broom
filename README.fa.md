@@ -230,7 +230,7 @@ journalctl -u bootrom-mgmt -f            # توکن یک‌بارهٔ راه‌�
 |---|---|
 | پایش | **Machines** (وضعیت، سلامت، مجوز، Wake / Manage / Remote، حالت پایه)، **Remote**، **Server** (بار، نمودار، دیسک، سرویس) |
 | مدیریت | **Devices** (ثبت، ورود، جزئیات و دیسک هر رایانه)، **Groups** |
-| محتوا | **Images**، **iSCSI Disks**، **Diskless** (ایمیج‌های طلایی)، **Maintenance** (به‌روزرسانی Windows و بازی: رایانه یا ماشین مجازی، Save)، **Drivers** |
+| محتوا | **Hybrid** (ایمیج‌های کش‌شده روی SSD رایانه‌ها)، **iSCSI Disks**، **Diskless** (ایمیج‌های طلایی)، **Maintenance** (به‌روزرسانی Windows و بازی: رایانه یا ماشین مجازی، Save)، **Drivers** |
 | پیکربندی | **Network** (DHCP، Secure Boot، ریست سخت، DNS)، **Windows** (کاربر مهمان، جای SSD، دانلود)، **Settings** (کاربران، منوی بوت) |
 | ابزار | **Benchmark**، **Diagnostics** (آزمایش سخت‌افزار رایانه)، **Logs** |
 

@@ -66,7 +66,7 @@ On XFS with reflink or btrfs, versions share their common data. On ext4 every ve
 
 ### Which disk gets new data {#priority}
 
-Under the disks, one card each for **Images**, **iSCSI disks** and **Diskless goldens** holds an ordered list of disks.
+Under the disks, one card each for **Hybrid** images, **iSCSI disks** and **Diskless goldens** holds an ordered list of disks.
 A new image, games disk or golden is created on the **first disk of its list that has room**: more than the drive's
 reserve (Diskless → *Drive keeps free, %*) and at least 1 GB. Move the disks up and down to set the order.
 

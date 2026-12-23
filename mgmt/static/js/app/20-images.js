@@ -75,7 +75,7 @@ async function setDefault(id){await j('/api/images/default',mk({id}));loadImages
 const jobWatch={};
 function showJob(name,s){const w=jobWatch[name];if(!w||!s)return;
   // The page may have been rebuilt since the watch started (tab switch): then the Images page's status line.
-  const el=w.el.isConnected?w.el:document.getElementById(name.startsWith('bench:')?'bench_msg':'img_status');
+  const el=w.el.isConnected?w.el:document.getElementById(name.startsWith('bench:')?'bench_msg':name.startsWith('golden:')?'dlu_msg':'img_status');
   say(el,' '+(el===w.el?'':name+': ')+s);
   if(s.startsWith('✓')||s.startsWith('✗')){delete jobWatch[name];
     if(curPage==='images')loadImages().then(()=>{   // an open Versions panel of this image follows too (new v1, rollback…)
@@ -140,19 +140,20 @@ async function putChunk(api,name,f,off){
     await new Promise(ok=>setTimeout(ok,2000<<t));
   }
 }
-// api = '/api/images' (golden) or '/api/drivers' (driver package): same start / chunk / done protocol.
-async function uploadFiles(api,name,files,prog,msg){
+// api = '/api/images' (golden), '/api/diskless/golden' (a new diskless golden) or '/api/drivers' (driver package): same
+// start / chunk / done protocol. done = more fields for upload-done (a diskless golden's OS and groups).
+async function uploadFiles(api,name,files,prog,msg,done){
   await j(api+'/upload-start',mk({name}));
   const q=[];for(const f of files)for(let o=0;o===0||o<f.size;o+=CHUNK)q.push([f,o]);
-  const total=files.reduce((s,f)=>s+f.size,0)||1,t0=Date.now();let done=0;
+  const total=files.reduce((s,f)=>s+f.size,0)||1,t0=Date.now();let sent=0;
   const bar=prog.firstElementChild;prog.style.display='';bar.style.width='0%';
   const lane=async()=>{while(q.length){const [f,o]=q.shift();
     try{await putChunk(api,name,f,o);}catch(e){q.length=0;throw e;}   // one piece failed for good → stop all lanes
-    done+=Math.min(CHUNK,f.size-o);bar.style.width=done/total*100+'%';
-    msg.textContent=' upload '+Math.round(done/total*100)+'% · '+(done/1e6/Math.max(1,(Date.now()-t0)/1000)).toFixed(0)+' MB/s';}};
+    sent+=Math.min(CHUNK,f.size-o);bar.style.width=sent/total*100+'%';
+    msg.textContent=' upload '+Math.round(sent/total*100)+'% · '+(sent/1e6/Math.max(1,(Date.now()-t0)/1000)).toFixed(0)+' MB/s';}};
   await Promise.all(Array.from({length:LANES},lane));
   msg.textContent=' '+_t('upload_100_finishing_on_the_server','upload 100% — finishing on the server…');   // driver packages: unzip + read .inf + pack
-  return j(api+'/upload-done',mk({name}));
+  return j(api+'/upload-done',mk({name,...done}));
 }
 async function addImage(){
   const dir=[...document.getElementById('up_dir').files].filter(f=>/\.(vmdk|vmx|img|raw)$/i.test(f.name));

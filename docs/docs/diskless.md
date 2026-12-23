@@ -21,6 +21,17 @@ Machines with no disk boot a golden from the server.
 - Linux: an Ubuntu ISO sets the golden up by itself (the machine needs about 4 GB of RAM more than the ISO). Another
   Debian / Ubuntu install: `curl -fsS http://SERVER/broom-diskless.sh | sudo sh` before the first Save.
 
+**Or start from a disk made elsewhere** (always a new golden, never one that exists):
+
+- **New golden from a disk image:** name, OS, groups, then a VM folder or one `.vmdk` / `.img` / `.zip`, the same
+  formats as the [Hybrid](images.md#publish) page. In the VM, run `broom-diskless.ps1` and shut down first. Do not run
+  `broom-prep-win`: that one is for Hybrid, and Sysprep generalizes Windows.
+- **A PC's own disk:** network-boot it, **[C] Capture / deploy → 3) Capture for Diskless**. The disk is only read. It
+  warns when Windows on it has not run `broom-diskless.ps1`, or was prepared for Hybrid.
+
+A PC whose network card the golden has not seen yet (the VM's card is not the PCs') needs
+[Add hardware](#add-hardware) before it boots the golden.
+
 Each diskless machine keeps a **base** (its own first-boot setup, while the golden version stays) and a **session**
 (its writes, dropped at its next boot). **Set up again** rebuilds the base.
 
