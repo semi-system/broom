@@ -11,6 +11,9 @@ log(){ echo "broom: $*"; echo "[$(cut -d' ' -f1 /proc/uptime)] $*" >> /run/broom
 die(){ panic "broom stage ERROR: $*"; }
 # Errors: 2 s to read the reason on screen. The normal end ("-> Windows") reboots at once.
 restart(){ log "$*"; case "$1" in "-> Windows"*) ;; *) sleep 2;; esac; reboot -f 2>/dev/null || echo b > /proc/sysrq-trigger; sleep 30; }
+# Off instead (Capture / deploy menu). The initramfs busybox may lack poweroff: the kernel's SysRq 'o' then (writes to
+# /proc/sysrq-trigger work whatever kernel.sysrq allows from the keyboard).
+power_off(){ log "$*"; sync; sleep 2; poweroff -f 2>/dev/null || echo o > /proc/sysrq-trigger; sleep 30; }
 # GNU wget copied by the hook, called by path: the initramfs busybox wget has no --post-file / -T (the driver list
 # needs them) and must never be picked instead. Its defaults wait 15 min per read and retry 20 times — a stalled server
 # must not hang the stage that long: 30 s, 3 tries (an -T given by the caller still wins).
@@ -127,12 +130,14 @@ if [ "$CAPTURE" = 1 ]; then
       echo "broom: could not add a boot entry for /dev/$dd - pick its disk in the firmware boot menu" > /dev/console
     fi
   fi
-  printf 'broom: 1) shell   2) restart  - choose: ' > /dev/console
+  printf 'broom: 1) shell   2) restart   3) shut down  - choose: ' > /dev/console
   read -r ans < /dev/console
   if [ "$ans" = 1 ]; then
     echo "broom: shell - type 'exit' to go back (then restart)" > /dev/console
     sh < /dev/console > /dev/console 2>&1
   fi
+  # A PC captured for a golden often has no more work today (or its disk is to be taken out): off, not back to PXE.
+  [ "$ans" = 3 ] && power_off "capture finished, shutting down"
   restart "capture finished"
 fi
 [ -n "$NAME" ] && [ -n "$HASH" ] && [ -n "$SRV" ] || die "missing broom.name/hash/srv on cmdline"
