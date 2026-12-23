@@ -42,6 +42,16 @@ pub(crate) fn netmask(prefix: u8) -> Ipv4Addr {
     })
 }
 
+/// An address a server can have on a LAN: not "this network", loopback, link-local, multicast or reserved.
+fn usable(a: Ipv4Addr) -> bool {
+    !(a.octets()[0] == 0 // 0.0.0.0/8
+        || a.is_loopback()
+        || a.is_link_local()
+        || a.is_multicast()
+        || a.is_broadcast()
+        || a.octets()[0] >= 240)
+}
+
 /// Everything that can be refused before the host is touched. `dhcp_range` = Broom's own pool when its DHCP is on.
 pub(crate) fn validate(w: &Want, dhcp_range: Option<(Ipv4Addr, Ipv4Addr)>) -> Result<(), String> {
     // The name goes into file paths, command arguments and config text.
@@ -54,6 +64,13 @@ pub(crate) fn validate(w: &Want, dhcp_range: Option<(Ipv4Addr, Ipv4Addr)>) -> Re
         || w.iface.starts_with(['-', '.'])
     {
         return Err(format!("{:?} is not an interface name", w.iface));
+    }
+    for (what, a) in [("address", w.ip), ("gateway", w.gateway)] {
+        if !usable(a) {
+            return Err(format!(
+                "{a} is not a {what} a server can use (loopback, link-local, multicast or reserved)"
+            ));
+        }
     }
     if !(1..=30).contains(&w.prefix) {
         return Err(format!("/{} is not a usable prefix (1–30)", w.prefix));
@@ -347,10 +364,17 @@ pub(crate) fn iface_kind_ok(sys: &dyn Sys, iface: &str) -> Result<(), String> {
         return Err(format!("interface {iface} does not exist on this server"));
     }
     let devtype = sys.read(&dir.join("uevent")).unwrap_or_default();
+    // A port of a bridge or a bond (its `master`) has no address of its own: that belongs to the bridge / bond.
+    if sys.exists(&dir.join("master")) {
+        return Err(format!(
+            "{iface} is a port of a bridge or bond: set the address of that one instead"
+        ));
+    }
     let kind = [
         ("bonding", "bond"),
         ("bridge", "bridge"),
         ("wireless", "Wi-Fi"),
+        ("phy80211", "Wi-Fi"),
     ]
     .into_iter()
     .find(|(f, _)| sys.exists(&dir.join(f)))
@@ -1003,13 +1027,26 @@ pub(crate) fn check(sys: &dyn Sys, home: &Path, w: &Want) -> Result<Backend, Str
     // -D: exit 0 = nobody answered. Without arping the address is taken on trust.
     if !mine && sys.has("arping") {
         let ip = w.ip.to_string();
-        sys.run(
+        let probe = sys.run(
             "arping",
             &["-D", "-q", "-c", "2", "-w", "3", "-I", &w.iface, &ip],
-        )
-        .map_err(|e| format!("{ip} seems to be already used on the network ({e})"))?;
+        );
+        // iputils' arping -D exits 1 when someone answered. Anything else (interface down, another arping, no
+        // permission) says nothing about the address, so it must not stop the change.
+        if let Err(e) = probe
+            && exit_code(&e) == Some(1)
+        {
+            return Err(format!("{ip} is already used on the network ({e})"));
+        }
     }
     Ok(backend)
+}
+
+/// The exit status in a `Sys::run` error ("… : exit status: 1 …"); None = it did not exit (a signal, not found).
+fn exit_code(err: &str) -> Option<i32> {
+    let rest = err.split("exit status: ").nth(1)?;
+    let n: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    n.parse().ok()
 }
 
 /// The timer's (and a restart's) rollback: only once the window has ended.
