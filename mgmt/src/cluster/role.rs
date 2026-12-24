@@ -396,6 +396,9 @@ fn at_work(st: &SharedState) -> Vec<String> {
         d.update.is_some() || super::disk::unsaved(&crate::games::folder(&d.name))
     };
     out.extend(games.filter(open).map(|d| d.name));
+    if super::update::running() {
+        out.push("the update of all servers".into());
+    }
     out.sort();
     out.dedup();
     out

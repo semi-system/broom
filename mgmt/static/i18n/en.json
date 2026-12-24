@@ -926,5 +926,16 @@
   "sv_make_primary": "Make primary",
   "sv_lead_sure": "make this server the primary? PCs go on working. From then on changes are made on its page.",
   "sv_leads_now": "is the primary now",
-  "sv_since": "The primary changed last:"
+  "sv_since": "The primary changed last:",
+  "sv_update": "Update all servers",
+  "sv_update_stopped": "Stopped while updating to",
+  "sv_update_runs": "Updating all servers, one after the other, to",
+  "sv_update_at": "now:",
+  "sv_update_sure": "Update every server to the latest release? They restart one after the other, this one last. PCs go on working.",
+  "sv_update_none": "Every server that is on runs",
+  "sv_update_busy": "Running now:",
+  "sv_update_away": "Not there now, they stay as they are:",
+  "sv_update_anyway": "Update all the same?",
+  "upd_cluster_primary": "Here for all servers of the cluster: they are updated one after the other, this one last.",
+  "upd_cluster_secondary": "The primary updates all servers of the cluster: what is chosen here counts only when this server is alone or the primary."
 }

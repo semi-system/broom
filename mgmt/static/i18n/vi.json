@@ -919,5 +919,16 @@
   "sv_make_primary": "Đặt làm chính",
   "sv_lead_sure": "đặt server này làm server chính? Máy trạm vẫn chạy bình thường. Từ lúc đó mọi thay đổi được làm trên trang của nó.",
   "sv_leads_now": "giờ là server chính",
-  "sv_since": "Lần đổi server chính gần nhất:"
+  "sv_since": "Lần đổi server chính gần nhất:",
+  "sv_update": "Cập nhật tất cả server",
+  "sv_update_stopped": "Dừng khi cập nhật lên",
+  "sv_update_runs": "Đang cập nhật từng server một, lên bản",
+  "sv_update_at": "đang làm:",
+  "sv_update_sure": "Cập nhật mọi server lên bản mới nhất? Chúng khởi động lại lần lượt, server này sau cùng. Các máy trạm vẫn chạy.",
+  "sv_update_none": "Mọi server đang bật đã chạy bản",
+  "sv_update_busy": "Đang chạy:",
+  "sv_update_away": "Đang vắng mặt, giữ nguyên bản cũ:",
+  "sv_update_anyway": "Vẫn cập nhật?",
+  "upd_cluster_primary": "Áp dụng cho mọi server trong cụm: cập nhật lần lượt từng server, server này sau cùng.",
+  "upd_cluster_secondary": "Server chính cập nhật mọi server trong cụm: lựa chọn ở đây chỉ có tác dụng khi server này chạy một mình hoặc là server chính."
 }

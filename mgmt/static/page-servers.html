@@ -32,8 +32,10 @@
     <div class="table-responsive"><table class="table table-sm table-hover align-middle" id="sv_list">
       <thead><tr><th data-i18n="server">Server</th><th data-i18n="address">Address</th><th data-i18n="weight">Weight</th><th data-i18n="role">Role</th><th data-i18n="state">State</th><th data-i18n="sv_data">Data</th><th data-i18n="sv_direct_cable">Direct cable</th><th data-i18n="sv_pcs">PCs</th><th data-i18n="version">Version</th><th></th></tr></thead>
       <tbody></tbody></table></div>
+    <div class="small mb-2" id="sv_updating" role="status" hidden></div>
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <button class="btn btn-sm btn-primary" id="sv_more" data-click="svInvite" data-i18n="add_a_server">Add a server</button>
+      <button class="btn btn-sm btn-outline-primary" id="sv_update" data-click="svUpdate" data-i18n="sv_update">Update all servers</button>
       <a class="btn btn-sm btn-outline-primary" id="sv_primary" data-i18n="open_the_primary">Open the primary's page</a>
       <button class="btn btn-sm btn-outline-danger" id="sv_leave" data-click="svLeave" data-i18n="leave_the_cluster">Leave the cluster</button>
       <span id="sv_msg" class="msg"></span>

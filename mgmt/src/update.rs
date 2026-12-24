@@ -157,7 +157,7 @@ pub(crate) fn api_url(t: &Target) -> String {
 // ---------- what is running on the server ----------
 
 /// One kind of thing a restart would cut off.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Busy {
     pub kind: String,
     /// Who / what, for the page ("10.0.0.5, 10.0.0.6" · "win11").
@@ -924,7 +924,7 @@ impl Restarter for Later {
 }
 
 /// The whole pipeline under the lock; `Ok` = installed, the restart is under way.
-fn run_locked(rel: &Release, step: &Step) -> Result<(), String> {
+pub(crate) fn run_locked(rel: &Release, step: &Step) -> Result<(), String> {
     let lock = Lock::take()?;
     let env = env()?;
     install(&env, rel, step, &Later)?;
@@ -932,16 +932,53 @@ fn run_locked(rel: &Release, step: &Step) -> Result<(), String> {
     Ok(())
 }
 
+/// The primary wants release `tag` here: nothing speaks against it. What came of the last update is forgotten.
+pub(crate) fn may_begin(tag: &str) -> Result<(), String> {
+    if !valid_tag(tag) {
+        return Err(format!("{tag:?} is not a release tag"));
+    }
+    if RUNNING.load(Ordering::SeqCst) {
+        return Err("an update is already running".into());
+    }
+    let _ = std::fs::remove_file(result_path(&env()?.exe));
+    Ok(())
+}
+
+/// The release that did not stay up here, and what happened.
+pub(crate) fn rolled_back() -> Option<(String, String)> {
+    let r = read_result(&env().ok()?.exe).filter(|r| !r.ok)?;
+    Some((r.tag, r.msg))
+}
+
+/// Just updated: it is not known yet whether this release stays up.
+pub(crate) fn proving() -> bool {
+    env().is_ok_and(|e| read_pending(&e.exe).is_some())
+}
+
+/// On the primary of a cluster: for all its servers.
 struct Real(SharedState);
 impl Deps for Real {
     fn activity(&self) -> Vec<Busy> {
-        activity(&self.0)
+        let mut l = activity(&self.0);
+        if crate::cluster::leads_others() {
+            l.extend(crate::cluster::update::busy());
+        }
+        l
+    }
+    fn version(&self) -> String {
+        match crate::cluster::leads_others() {
+            true => crate::cluster::update::oldest(),
+            false => crate::VERSION.to_string(),
+        }
     }
     fn latest(&self) -> Result<Release, String> {
         fetch_latest()
     }
     fn install(&self, rel: &Release) -> Result<(), String> {
-        run_locked(rel, &Step::Install)
+        match crate::cluster::leads_others() {
+            true => crate::cluster::update::start(&self.0, rel, true),
+            false => run_locked(rel, &Step::Install),
+        }
     }
 }
 
@@ -958,7 +995,8 @@ pub(crate) async fn background(st: SharedState) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         let s = cfg_settings(&st);
-        if !s.auto && s.at.is_none() {
+        // A secondary is told by the primary.
+        if (!s.auto && s.at.is_none()) || crate::cluster::secondary() {
             continue;
         }
         let now = crate::now_secs();
@@ -1021,6 +1059,12 @@ fn status_json(st: &SharedState) -> Result<serde_json::Value, String> {
         "runtime": e.runtime,
         "exe": e.exe.to_string_lossy(),
         "latest": latest,
+        // Of which servers the automatic update is.
+        "cluster": match () {
+            _ if crate::cluster::secondary() => Some("secondary"),
+            _ if crate::cluster::leads_others() => Some("primary"),
+            _ => None,
+        },
         "auto": s.auto,
         "at": s.at,
         "note": st.db.get_config(KEY_NOTE, ""),

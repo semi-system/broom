@@ -331,6 +331,13 @@ impl Peers {
         self.all.get(id)?.last.as_ref()
     }
 
+    /// The version it said last.
+    pub fn version(&self, id: &str) -> Option<&str> {
+        let e = self.all.get(id)?;
+        let later = e.newer.as_ref().map(|(v, _)| v.as_str());
+        later.or_else(|| e.last.as_ref().map(|b| b.version.as_str()))
+    }
+
     /// The start number it was last heard with, for `Beat::heard`.
     pub fn started(&self, id: &str) -> u64 {
         self.last(id).map_or(0, |b| b.start)

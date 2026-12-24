@@ -53,6 +53,8 @@ pub struct Own {
     pub traffic: HashMap<String, (f64, f64)>,
     #[serde(default)]
     pub uses: Vec<Use>,
+    #[serde(default)]
+    pub update: super::update::Said,
     /// Why base layers could not be copied here.
     #[serde(default)]
     pub why: Option<String>,
@@ -77,6 +79,13 @@ pub(super) fn of(id: &str) -> Option<Own> {
     TOLD.lock().as_ref()?.get(id).map(|(o, _)| o.clone())
 }
 
+/// What server `id` said last, if that was after `t`.
+pub(super) fn since(id: &str, t: Instant) -> Option<Own> {
+    let g = TOLD.lock();
+    let (o, at) = g.as_ref()?.get(id)?;
+    (*at > t).then(|| o.clone())
+}
+
 fn put(id: &str, o: Own) {
     let mut g = TOLD.lock();
     g.get_or_insert_default()
@@ -96,6 +105,7 @@ fn own(st: &SharedState) -> Own {
         pcs: pcs::told(st),
         traffic: crate::sysmon::all_traffic(),
         uses: Use::of(&goldens, &disks),
+        update: super::update::said(st),
         why: super::bases::why(),
         asides: role::asides(st),
     }
@@ -117,7 +127,7 @@ pub(super) fn others(ids: &HashSet<String>) -> Vec<(String, Own)> {
 
 /// The answer to another server.
 pub(super) fn answer(me: &str) -> Answer {
-    Answer::Own(of(me).unwrap_or_default())
+    Answer::Own(Box::new(of(me).unwrap_or_default()))
 }
 
 /// Ask every other server that is there, for ever.
@@ -149,7 +159,7 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
                 match data::ask_member(&me, id, || Ask::Own).await {
                     Ok((Answer::Own(mut o), _)) => {
                         o.pcs = pcs::came(o.pcs);
-                        put(id, o);
+                        put(id, *o);
                     }
                     Ok((a, _)) => tracing::debug!("cluster: {id}: {a:?}"),
                     Err(e) => tracing::debug!("cluster: {id}: {e}"),

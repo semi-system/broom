@@ -226,6 +226,13 @@ impl Server {
         Server::spawn_at(SRV, home, bin, args, envs)
     }
 
+    /// `start_bin`, as the second server (`two_servers`).
+    pub fn start_bin_second(home: &Home, bin: &std::path::Path, envs: &[(&str, &str)]) -> Server {
+        let s = Server::spawn_at(SRV2, home, bin, &[], envs);
+        s.wait_up();
+        s
+    }
+
     /// Start and wait, as the second server (`two_servers`).
     pub fn start_second(home: &Home) -> Server {
         let s = Server::spawn_at(SRV2, home, std::path::Path::new(BIN), &[], &[]);

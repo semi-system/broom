@@ -5,6 +5,8 @@
 //   BROOM_VERSION=2026-12-19T10-00-00Z cargo test --test update_e2e          (builds the "old" one: this test's binary)
 //   BROOM_VERSION=2026-12-20T10-00-00Z cargo build --target-dir /tmp/new-bin  (the "new" one)
 //   E2E_NEW_BIN=/tmp/new-bin/debug/bootrom-mgmt BROOM_VERSION=2026-12-19T10-00-00Z cargo test --test update_e2e
+//
+// And two servers: the primary updates both, one after the other (cluster/update.rs).
 mod common;
 
 use common::*;
@@ -126,6 +128,140 @@ fn stripped(src: &Path, dst: &Path) {
 
 fn read(p: &Path) -> Vec<u8> {
     std::fs::read(p).unwrap()
+}
+
+/// Both servers' versions as `h` says, the first one's first; None while it does not answer.
+fn versions(h: &common::clients::Http) -> Option<(String, String, serde_json::Value)> {
+    let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let r = h.get("/api/cluster");
+        (r.status == 200).then(|| r.json())
+    }))
+    .ok()??;
+    let of = |addr: &str| {
+        let l = c["servers"].as_array()?;
+        let s = l.iter().find(|s| s["addr"] == addr)?;
+        Some(s["version"].as_str().unwrap_or("").to_string())
+    };
+    Some((of(SRV)?, of(SRV2)?, c))
+}
+
+#[test]
+fn every_server_of_a_cluster_is_updated() {
+    let Some(new_bin) = std::env::var_os("E2E_NEW_BIN") else {
+        eprintln!("skipped: E2E_NEW_BIN is not set (see the header of this file)");
+        return;
+    };
+    sandbox("every_server_of_a_cluster_is_updated", move || {
+        const BAD: &str = "2026-12-21T10-00-00Z";
+        two_servers();
+        let homes = [Home::new("up-a"), Home::new("up-b")];
+        let bins = homes.each_ref().map(|h| {
+            std::fs::create_dir_all(h.0.join("bin")).unwrap();
+            let b = h.0.join("bin/bootrom-mgmt");
+            stripped(Path::new(env!("CARGO_BIN_EXE_bootrom-mgmt")), &b);
+            b
+        });
+        let new = homes[0].0.join("new");
+        stripped(Path::new(&new_bin), &new);
+        let rel = Arc::new(Mutex::new(Releases {
+            latest: TAG_NEW.into(),
+            bins: HashMap::from([
+                (TAG_NEW.to_string(), read(&new)),
+                (BAD.to_string(), read(&new)),
+            ]),
+        }));
+        let api = format!("http://{CLI}:{}", serve_releases(rel.clone()));
+        let env = [
+            ("BROOM_UPDATE_API", api.as_str()),
+            ("BROOM_UPDATE_PROVE_SECS", "4"),
+        ];
+        let _a = Server::start_bin(&homes[0], &bins[0], &[], &env);
+        let mut srv_b = Server::start_bin_second(&homes[1], &bins[1], &env);
+        let a = admin(&homes[0]);
+        configure_network(&a);
+        let b = admin_via(&homes[1], &common::clients::Http::at(SRV2));
+        let own =
+            json!({"mode": "off", "iface": SRV_IF, "server_ip": SRV2, "netmask": "255.255.255.0"});
+        assert_eq!(b.post("/api/dhcp", &own).status, 200);
+        let code = a.post("/api/cluster/invite", &json!({})).json()["code"].clone();
+        let r = b.post("/api/cluster/join", &json!({"addr": SRV, "code": code}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        // Until both hear each other.
+        let t = Instant::now();
+        let first = loop {
+            if let Some((x, y, c)) = versions(&a)
+                && y == TAG_OLD
+                && c["servers"][1]["state"] == "live"
+                && c["servers"][1]["behind"] == 0
+            {
+                assert_eq!(x, TAG_OLD);
+                break c;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(200));
+        };
+
+        let r = a.post("/api/cluster/update", &json!({}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(r.json()["tag"], TAG_NEW);
+        let again = a.post("/api/cluster/update", &json!({}));
+        assert_eq!(again.status, 400, "{}", again.text());
+        // The second one is done before the first one begins.
+        let (t, mut between, mut h) = (Instant::now(), false, login());
+        let last = loop {
+            assert!(t.elapsed() < Duration::from_secs(120), "{:?}", versions(&a));
+            std::thread::sleep(Duration::from_millis(200));
+            let Some((x, y, c)) = versions(&h) else {
+                // It restarts: its sign-ins are gone.
+                let again = || pw::sign_in("admin", PASSWORD);
+                if let Ok(Ok(n)) = std::panic::catch_unwind(again) {
+                    h = n;
+                }
+                continue;
+            };
+            // Just started, it has not heard the other one yet: "".
+            assert!(x == TAG_OLD || y != TAG_OLD, "the primary is the last one");
+            between |= x == TAG_OLD && y == TAG_NEW && c["update"]["tag"] == TAG_NEW;
+            if x == TAG_NEW && c["sure"] == true && c["servers"][1]["state"] == "live" {
+                break c;
+            }
+        };
+        assert!(between);
+        assert_eq!(last["term"], first["term"], "nobody took over");
+        assert_eq!(last["role"], "primary");
+        assert_eq!(read(&bins[0]), read(&bins[1]));
+
+        // A release that crashes: it ends at the first server that gets it.
+        rel.lock().unwrap().latest = BAD.into();
+        std::thread::sleep(Duration::from_secs(5)); // the first one has to prove itself too
+        let a = login();
+        let r = a.post("/api/cluster/update", &json!({"confirm": true}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        let t = Instant::now();
+        let pending = homes[1].0.join("bin/bootrom-mgmt.pending");
+        while !std::fs::read_to_string(&pending).is_ok_and(|p| p.contains("\"starts\":1")) {
+            assert!(t.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        srv_b.kill();
+        drop(srv_b);
+        let _b = Server::start_bin_second(&homes[1], &bins[1], &env);
+        let c = loop {
+            assert!(t.elapsed() < Duration::from_secs(60), "{:?}", versions(&a));
+            std::thread::sleep(Duration::from_millis(500));
+            match versions(&a) {
+                Some((_, _, c)) if !c["update"]["stopped"].is_null() => break c,
+                _ => {}
+            }
+        };
+        let stopped = &c["update"]["stopped"];
+        assert_eq!(stopped["server"], c["servers"][1]["id"], "{c}");
+        let why = stopped["why"].as_str().unwrap();
+        assert!(why.contains("rolled back"), "{why}");
+        let (x, y, _) = versions(&a).unwrap();
+        assert_eq!((x.as_str(), y.as_str()), (TAG_NEW, TAG_NEW));
+        assert!(a.get("/api/notices").text().contains(BAD));
+    });
 }
 
 #[test]

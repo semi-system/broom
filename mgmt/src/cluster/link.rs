@@ -120,6 +120,8 @@ pub enum Ask {
     Lead { term: u64, head: Head },
     /// The administrator has seen list `id` of what was set aside on the server asked.
     AsideDone { id: i64 },
+    /// From the primary: install this release of Broom.
+    Update { tag: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -146,7 +148,7 @@ pub enum Answer {
     },
     /// Its bytes come behind the JSON.
     Part(Part),
-    Own(super::tell::Own),
+    Own(Box<super::tell::Own>),
     /// Which of the agents got theirs.
     Told(Vec<bool>),
     Met {

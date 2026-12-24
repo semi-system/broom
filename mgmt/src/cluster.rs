@@ -10,6 +10,7 @@
 //   cluster/route.rs  who answers DHCP, which PC belongs to which server, in what order a PC tries them
 //   cluster/tell.rs   what servers tell each other for that; cluster/bases.rs  a PC's own set-up on two servers
 //   cluster/lead.rs   which server is the primary: the decision; cluster/role.rs  what a change of it takes
+//   cluster/update.rs a new release of Broom on all servers, one after the other
 // - One server is the primary: it answers DHCP and its list is the one that counts. The others are secondaries: they
 //   listen for DHCP too, and one of them answers while no PC can count on the primary. When it stays away, one of them
 //   becomes the primary.
@@ -44,6 +45,7 @@ mod role;
 mod route;
 mod state;
 mod tell;
+pub(crate) mod update;
 
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise, ok};
@@ -257,6 +259,7 @@ fn set_mode(st: &SharedState, m: Mode) -> Result<(), String> {
     data::reset();
     files::reset();
     tell::reset();
+    update::reset();
     bases::reset();
     data::note_head(st);
     Ok(())
@@ -939,6 +942,18 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 Err(why) => Answer::No { why },
             }
         }
+        (Ask::Update { tag }, Some(id)) => {
+            let of = |l: &Live| l.cluster.role() == Role::Secondary && l.cluster.primary == id;
+            let its = LIVE.lock().as_ref().is_some_and(of);
+            match its {
+                true => data::blocking(&st, move |_| Ok(update::told(tag)))
+                    .await
+                    .unwrap_or_else(|why| Answer::No { why }),
+                false => Answer::No {
+                    why: "it knows another primary".into(),
+                },
+            }
+        }
         (Ask::Own, Some(_)) => {
             let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
             tell::answer(&me.unwrap_or_default())
@@ -1126,6 +1141,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/cluster/leave", post(leave_web))
         .route("/api/cluster/primary", post(primary_web))
         .route("/api/cluster/aside", post(aside_web))
+        .route("/api/cluster/update", post(update_web))
         .route("/api/cluster/home", post(tell::home_web))
         .route("/api/cluster/spread", post(tell::spread_web))
 }
@@ -1197,7 +1213,7 @@ fn describe(st: &SharedState) -> serde_json::Value {
                 "pcs": if me { Some(PCS.load(Ordering::Relaxed)) } else { last.map(|b| b.pcs) },
                 // Changes of the shared data it does not have yet; -1 = it is getting a full copy; null = not known.
                 "behind": data::behind(l, own, &m.id),
-                "version": if me { Some(crate::VERSION) } else { last.map(|b| b.version.as_str()) },
+                "version": if me { Some(crate::VERSION) } else { l.peers.version(&m.id) },
             })
         })
         .collect();
@@ -1221,7 +1237,15 @@ fn describe(st: &SharedState) -> serde_json::Value {
     drop(g);
     out["disks"] = files::status(&primary, &ids);
     out["homes"] = tell::status(st);
+    out["update"] = update::status();
     out
+}
+
+/// The name of server `id`.
+fn name_of(id: &str) -> String {
+    let g = LIVE.lock();
+    let m = g.as_ref().and_then(|l| l.cluster.member(id));
+    m.map_or_else(|| id.to_string(), |m| m.name.clone())
 }
 
 /// POST /api/cluster/invite (owner) — a one-time code for one more server; the first one makes this server the primary
@@ -1563,6 +1587,57 @@ async fn aside_web(
     Ok(ok())
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+#[schema(as = ClusterUpdateBody)]
+struct UpdateBody {
+    /// A release tag; none = the latest.
+    #[serde(default)]
+    tag: Option<String>,
+    /// The administrator saw what is running, and which servers are away, and goes on.
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// POST /api/cluster/update {tag?, confirm?} (owner, on the primary) — a release of Broom on every server, one after the
+/// other, this one last. 409 + {activity, away} until `confirm` when something is running or a server is not there. How
+/// it goes: GET /api/cluster, `update`.
+#[utoipa::path(post, path = "/api/cluster/update", tag = "Servers", request_body = UpdateBody, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain"), (status = 409, description = "What is running, and which servers are away", body = String, content_type = "text/plain")))]
+async fn update_web(
+    Extract(st): Extract<SharedState>,
+    Json(b): Json<UpdateBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !leads_others() || role::handing() {
+        return Err(bad("only the primary updates the other servers"));
+    }
+    if update::running() {
+        return Err(bad("an update is already running"));
+    }
+    let tag = b.tag.filter(|t| !t.trim().is_empty());
+    let target = tag.map_or(crate::update::Target::Latest, |t| {
+        crate::update::Target::Tag(t.trim().to_string())
+    });
+    let r = tokio::task::spawn_blocking(move || {
+        let rel = crate::update::fetch_release(&target).map_err(bad)?;
+        if !update::wanted(&rel.tag) {
+            return Ok(Json(
+                serde_json::json!({"ok": true, "tag": rel.tag, "already": true}),
+            ));
+        }
+        let (others, away) = update::waits();
+        let mut act = crate::update::activity(&st);
+        act.extend(others);
+        if (!act.is_empty() || !away.is_empty()) && !b.confirm {
+            let body = serde_json::json!({
+                "error": "confirm", "tag": rel.tag, "activity": act, "away": away,
+            });
+            return Err((StatusCode::CONFLICT, body.to_string()));
+        }
+        update::start(&st, &rel, false).map_err(bad)?;
+        Ok(Json(serde_json::json!({"ok": true, "tag": rel.tag})))
+    });
+    r.await.map_err(ise)?
+}
+
 /// POST /api/cluster/leave (owner) — this server goes on alone. A secondary tells its primary when it can (`told`:
 /// false = it could not: remove it there). A primary can only end a cluster that has no other server.
 #[utoipa::path(post, path = "/api/cluster/leave", tag = "Servers", responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
@@ -1610,6 +1685,7 @@ async fn leave(st: SharedState) -> Result<Json<serde_json::Value>, ApiError> {
     leave_web,
     primary_web,
     aside_web,
+    update_web,
     tell::home_web,
     tell::spread_web
 ))]

@@ -65,7 +65,7 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   if(!d.in){$('sv_disks').hidden=$('sv_homes').hidden=$('sv_asides').hidden=true;svClose();return;}
   $('sv_more').hidden=!lead;$('sv_primary').hidden=d.role==='primary';
   $('sv_leave').hidden=d.role==='primary'&&others.length>0;
-  $('sv_asks').hidden=d.sure;
+  $('sv_asks').hidden=d.sure;svUpdating(d,lead&&others.length>0);
   $('sv_since').textContent=d.since?_t('sv_since','The primary changed last:')+' '+dgWhen(d.since):'';
   const p=d.servers.find(s=>s.primary);
   if(p)$('sv_primary').href=location.protocol+'//'+p.addr+'/servers';
@@ -92,6 +92,26 @@ function svAsides(all){const box=document.getElementById('sv_asides');box.hidden
 async function svAsideDone(server,id){post('/api/cluster/aside',{server,id},'sv_amsg',()=>_t('saved','Saved'),loadServers);}
 async function svLead(id){const s=svById(id);if(!s||!await sure(s.name+' ('+s.addr+'): '+_t('sv_lead_sure','make this server the primary? PCs go on working. From then on changes are made on its page.')))return;
   post('/api/cluster/primary',{id},'sv_msg',()=>s.name+' '+_t('sv_leads_now','is the primary now'),loadServers);}
+// A new release on every server, one after the other, the primary last (cluster/update.rs).
+function svUpdating(d,can){const b=document.getElementById('sv_update'),el=document.getElementById('sv_updating'),u=d.update;
+  b.hidden=!can;b.disabled=!!u&&!u.stopped;el.hidden=!u;if(!u)return;
+  el.className='small mb-2 '+(u.stopped?'text-danger-emphasis':'text-body-secondary');
+  el.textContent=u.stopped?`${_t('sv_update_stopped','Stopped while updating to')} ${u.tag} · ${svName(u.stopped.server)}: ${u.stopped.why}`
+    :`${_t('sv_update_runs','Updating all servers, one after the other, to')} ${u.tag}${u.at?' · '+_t('sv_update_at','now:')+' '+svName(u.at):''}`;}
+async function svUpdate(){const m=document.getElementById('sv_msg'),body={};
+  if(!await sure(_t('sv_update_sure','Update every server to the latest release? They restart one after the other, this one last. PCs go on working.')))return;
+  say(m,' ⏳ '+_t('asking_github','asking GitHub…'));
+  for(;;){
+    try{const r=await j('/api/cluster/update',mk(body));
+      say(m,r.already?' ✓ '+_t('sv_update_none','Every server that is on runs')+' '+r.tag:'');break;}
+    catch(e){let d=null;try{d=JSON.parse(e.message);}catch(_){}
+      if(!d||d.error!=='confirm'){say(m,' ✗ '+e.message);break;}
+      const t=[];
+      if(d.activity.length)t.push(_t('sv_update_busy','Running now:')+' '+updBusyText(d.activity));
+      if(d.away.length)t.push(_t('sv_update_away','Not there now, they stay as they are:')+' '+d.away.join(', '));
+      if(!await sure(t.join('\n\n')+'\n\n'+_t('sv_update_anyway','Update all the same?'))){say(m,'');break;}
+      body.confirm=true;}}
+  loadServers();}
 async function svInvite(){try{const r=await j('/api/cluster/invite',mk({}));svCode=r.code;}catch(e){toast(e.message,true);}loadServers();}
 async function svJoin(){const m=document.getElementById('sv_jmsg'),b=document.getElementById('sv_join'),body={addr:v('sv_addr'),code:v('sv_code')};
   if(!await sure(_t('sv_join_replaces','In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. Afterwards sign in with an account of the primary. Join?')+'\n\n'+_t('sv_keeps','The database it has now is kept in the Broom folder as')+' '+(svNow?.keeps||'')))return;
