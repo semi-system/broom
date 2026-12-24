@@ -2034,7 +2034,7 @@ async fn status(
     axum::Extension(w): axum::Extension<crate::auth::Who>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let owner = w.role == crate::auth::Role::Owner;
-    let daemon = tokio::task::spawn_blocking(crate::iscsi::diskless_status)
+    let daemon = tokio::task::spawn_blocking(crate::cluster::pcs::goldens)
         .await
         .map_err(ise)?
         .unwrap_or_default();
@@ -2360,7 +2360,7 @@ fn with_maint_off<T>(
         return Err(e);
     };
     let w = who(&m);
-    if crate::vnc::connected(&m.mac) {
+    if crate::cluster::pcs::connected(&m.mac) {
         return Err(format!(
             "the maintenance machine {w} is still on (its agent is connected) — shut it down first"
         ));

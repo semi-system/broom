@@ -4,6 +4,7 @@
 #![allow(dead_code)] // every test file uses a different part
 
 pub mod clients;
+pub mod ws;
 
 use clients::Http;
 use std::path::{Path, PathBuf};

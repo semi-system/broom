@@ -174,18 +174,20 @@ pub(crate) fn command(mac: &str, json: &str) -> bool {
 }
 
 /// When machine `mac`'s agent connected (unix time), None = not connected.
-pub fn since(mac: &str) -> Option<u64> {
+fn since(mac: &str) -> Option<u64> {
     AGENTS.lock().get(&mac.to_lowercase()).map(|a| a.since)
 }
 
-/// Their MACs (lower case).
-pub(crate) fn macs() -> Vec<String> {
-    AGENTS.lock().keys().cloned().collect()
-}
-
-/// Agents connected now (Services card).
-pub fn count() -> usize {
-    AGENTS.lock().len()
+/// The agents connected to this server, by MAC (lower case).
+pub(crate) fn agents_here() -> Vec<(String, crate::cluster::pcs::Agent)> {
+    let g = AGENTS.lock();
+    let one = |a: &Agent| crate::cluster::pcs::Agent {
+        host: a.host.clone(),
+        grp: a.grp.clone(),
+        busy: a.viewer.as_ref().is_some_and(|v| !v.thumb),
+        since: a.since,
+    };
+    g.iter().map(|(mac, a)| (mac.clone(), one(a))).collect()
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
@@ -198,14 +200,14 @@ struct AgentInfo {
 
 /// GET /api/vnc/agents — the machines with an agent connected, by hostname.
 #[utoipa::path(get, path = "/api/vnc/agents", tag = "Remote", responses((status = 200, body = Vec<AgentInfo>)))]
-async fn agents() -> Json<Vec<AgentInfo>> {
-    let mut v: Vec<AgentInfo> = AGENTS
-        .lock()
-        .values()
+async fn agents(State(st): State<SharedState>) -> Json<Vec<AgentInfo>> {
+    let mut v: Vec<AgentInfo> = crate::cluster::pcs::all(&st)
+        .into_values()
+        .filter_map(|p| p.agent)
         .map(|a| AgentInfo {
-            host: a.host.clone(),
-            grp: a.grp.clone(),
-            busy: a.viewer.as_ref().is_some_and(|v| !v.thumb),
+            host: a.host,
+            grp: a.grp,
+            busy: a.busy,
         })
         .collect();
     v.sort_by_key(|a| a.host.to_lowercase());

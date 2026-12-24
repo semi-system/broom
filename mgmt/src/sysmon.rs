@@ -110,7 +110,7 @@ async fn services(
             "sessions": s.targets.iter().map(|t| t.sessions).sum::<usize>(),
             "clients": s.peers.iter().filter(|p| p.connected).count(),
         })),
-        "agents": crate::vnc::count(),
+        "agents": crate::cluster::pcs::all(&st).values().filter(|p| p.agent.is_some()).count(),
         "dns": {"on": crate::dns::on(&st), "running": crate::dns::active(), "allowed": crate::dns::allowed_count(),
                 "recursive": crate::dns::recursive(&st), "cached": crate::dnsrec::cached(),
                 "upstream": crate::dns::upstream(&st)},
@@ -133,6 +133,11 @@ static TRAFFIC: LazyLock<Mutex<HashMap<String, (f64, f64)>>> = LazyLock::new(Def
 /// The traffic to `ip` now (Machines page); None = nothing measured for it.
 pub fn traffic(ip: &str) -> Option<(f64, f64)> {
     TRAFFIC.lock().get(ip).copied()
+}
+
+/// To every address.
+pub fn all_traffic() -> HashMap<String, (f64, f64)> {
+    TRAFFIC.lock().clone()
 }
 
 /// Rate per key between two counter samples `secs` apart. A key without a previous sample, or whose counter went back

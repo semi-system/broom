@@ -39,6 +39,7 @@ pub(crate) mod files;
 mod join;
 mod lead;
 mod link;
+pub(crate) mod pcs;
 mod role;
 mod route;
 mod state;
@@ -761,7 +762,10 @@ fn pcs(st: &SharedState, own: Option<Ipv4Addr>) -> u32 {
                 .is_ok_and(|a| !a.is_loopback() && Some(a) != own)
         })
         .collect();
-    let agents = crate::vnc::macs();
+    let agents: Vec<String> = crate::vnc::agents_here()
+        .into_iter()
+        .map(|a| a.0)
+        .collect();
     if !agents.is_empty() {
         let mut ip = std::collections::HashMap::new();
         for l in st.db.leases().unwrap_or_default() {

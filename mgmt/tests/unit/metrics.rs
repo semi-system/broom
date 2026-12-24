@@ -1,5 +1,10 @@
 use super::*;
 
+fn get(mac: &str) -> Option<Metrics> {
+    let mut l = all().into_iter();
+    l.find(|(m, _)| m == mac).map(|(_, m)| m)
+}
+
 #[test]
 fn parse_full_and_minimal() {
     // Full reading from the agent.
@@ -37,8 +42,8 @@ fn parse_full_and_minimal() {
 #[test]
 fn store_and_expire() {
     let mac = "aa:bb:cc:00:00:07";
-    store(mac, r#"{"cpu":200,"ram":40}"#); // cpu clamped
-    let m = get("AA:BB:CC:00:00:07").expect("recent reading, any case");
+    store("AA:BB:CC:00:00:07", r#"{"cpu":200,"ram":40}"#); // cpu clamped
+    let m = get(mac).expect("recent reading, any case");
     assert_eq!(m.cpu, 100);
 
     // Make it stale and it disappears.

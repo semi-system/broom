@@ -3,6 +3,7 @@
 mod common;
 
 use common::clients::{ACK, DISCOVER, Dhcp, Http, Iscsi, OFFER, REQUEST};
+use common::ws::Agent;
 use common::*;
 
 use serde_json::{Value, json};
@@ -1346,6 +1347,86 @@ fn room(t: &mut Two) -> (Vec<Pc>, Vec<u8>) {
         has(&t.a, "w11", SRV2) && has(&t.b, "w11", SRV2)
     });
     (pcs, w11)
+}
+
+/// A key for `pc`'s Remote agent, once both servers have it.
+fn agent_key(t: &Two, pc: &Pc) -> String {
+    ok(&t.a, "/api/vnc/rekey", json!({"mac": pc.mac}));
+    let of = |h: &Home| -> Option<String> {
+        let db = rusqlite::Connection::open(h.0.join("bootrom.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let k = format!("agentkey:{}", pc.mac);
+        let sql = "SELECT value FROM config WHERE key=?1";
+        let v: String = db.query_row(sql, [k], |r| r.get(0)).ok()?;
+        serde_json::from_str::<Value>(&v).unwrap()["key"]
+            .as_str()
+            .map(Into::into)
+    };
+    let key = of(&t.home_a).unwrap();
+    until("the key on both", 15, || {
+        of(&t.home_b).as_ref() == Some(&key)
+    });
+    key
+}
+
+/// What `h`'s Machines page says of `pc`.
+fn seen(h: &Http, pc: &Pc) -> Value {
+    let l = h.get("/api/status").json();
+    let mut l = l.as_array().unwrap().iter();
+    l.find(|m| m["mac"] == pc.mac.as_str())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The primary's pages show a PC that runs from the other server as that one knows it; when that server dies, nothing
+/// of it is left.
+#[test]
+fn the_primary_shows_every_servers_pcs() {
+    sandbox("the_primary_shows_every_servers_pcs", || {
+        let mut t = two("cl-pcs");
+        let (pcs, _) = room(&mut t);
+        let (one, two) = (&pcs[0], &pcs[1]);
+        let _disk = boots(two, SRV2);
+        let mut here = Agent::start(one, SRV, &agent_key(&t, one)).unwrap();
+        let mut there = Agent::start(two, SRV2, &agent_key(&t, two)).unwrap();
+        here.ws.text(r#"{"t":"metrics","cpu":11,"ram":21}"#);
+        there.ws.text(r#"{"t":"metrics","cpu":12,"ram":22}"#);
+        let r = Http {
+            to: Some(SRV2),
+            ..Http::pc(two.ip)
+        }
+        .post("/api/ssd-low?free=5", &json!({}));
+        assert_eq!(r.status, 204, "{}", r.text());
+        // On both pages, whoever is the primary.
+        for h in [&t.a, &t.b] {
+            until("both PCs with their readings", 15, || {
+                seen(h, one)["metrics"]["cpu"] == 11 && seen(h, two)["metrics"]["cpu"] == 12
+            });
+            let s = seen(h, two);
+            assert!(s["remote"] == true && s["online"] == true, "{s}");
+            assert_eq!(s["ssd_low"][0], 5, "{s}");
+            let l = h.get("/api/vnc/agents").json();
+            assert_eq!(l.as_array().unwrap().len(), 2, "{l}");
+            until("the PC on its disk", 10, || {
+                let d = h.get("/api/diskless").json();
+                let m = d["goldens"][0]["status"]["machines"].as_array().cloned();
+                m.is_some_and(|m| m.iter().any(|m| m["connected"] == true))
+            });
+        }
+        // It starts from the first server now: what the second one says is of the session before.
+        std::thread::sleep(Duration::from_secs(1));
+        drop(boots(two, SRV));
+        until("nothing left of the session before", 10, || {
+            let s = seen(&t.a, two);
+            s["ssd_low"].is_null() && s["metrics"].is_null()
+        });
+        t.srv_b.take().unwrap().crash();
+        until("its agent gone with the server", 15, || {
+            seen(&t.a, two)["remote"] == false
+        });
+        assert_eq!(seen(&t.a, one)["remote"], true);
+        assert_eq!(t.a.get("/api/vnc/agents").json().as_array().unwrap().len(), 1);
+    });
 }
 
 /// PC-01 belongs to the first server, PC-02 to the second. PC-01's server dies: it starts from the other one with the

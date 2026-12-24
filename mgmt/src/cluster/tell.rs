@@ -13,6 +13,7 @@ use super::beat::State;
 use super::data::{self, blocking};
 use super::files::{self, Info, Kind};
 use super::link::{Answer, Ask, Identity};
+use super::pcs::{self, Pc, Use};
 use super::role::{self, Lost};
 use super::route::{self, Facts, Homes};
 use super::state::Role;
@@ -45,6 +46,13 @@ pub struct Own {
     pub done: Vec<(String, String, u64)>,
     /// MACs, lower case.
     pub agents: Vec<String>,
+    #[serde(default)]
+    pub pcs: Vec<Pc>,
+    /// What it sends to each address now, bytes/s (sysmon.rs).
+    #[serde(default)]
+    pub traffic: HashMap<String, (f64, f64)>,
+    #[serde(default)]
+    pub uses: Vec<Use>,
     /// Why base layers could not be copied here.
     #[serde(default)]
     pub why: Option<String>,
@@ -78,10 +86,16 @@ fn put(id: &str, o: Own) {
 /// This server's part, from the daemon and the database. Blocking.
 fn own(st: &SharedState) -> Own {
     let (bases, done) = super::bases::good(st);
+    let goldens = crate::iscsi::diskless_status().unwrap_or_default();
+    let disks = crate::iscsi::games_status().unwrap_or_default();
+    let agents = crate::vnc::agents_here();
     Own {
         bases,
         done,
-        agents: crate::vnc::macs(),
+        agents: agents.into_iter().map(|a| a.0).collect(),
+        pcs: pcs::told(st),
+        traffic: crate::sysmon::all_traffic(),
+        uses: Use::of(&goldens, &disks),
         why: super::bases::why(),
         asides: role::asides(st),
     }
@@ -133,25 +147,39 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
             let me = me.clone();
             async move {
                 match data::ask_member(&me, id, || Ask::Own).await {
-                    Ok((Answer::Own(o), _)) => put(id, o),
+                    Ok((Answer::Own(mut o), _)) => {
+                        o.pcs = pcs::came(o.pcs);
+                        put(id, o);
+                    }
                     Ok((a, _)) => tracing::debug!("cluster: {id}: {a:?}"),
                     Err(e) => tracing::debug!("cluster: {id}: {e}"),
                 }
             }
         });
         futures_util::future::join_all(asked).await;
+        pcs::forget_old(&st);
         super::bases::WAKE.notify_one();
         tokio::time::sleep(EVERY).await;
     }
 }
 
+/// What every other server said last, `keep` ago at most.
+pub(super) fn each_other(keep: Duration, mut f: impl FnMut(&str, &Own)) {
+    let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
+    let Some(me) = me else { return };
+    let g = TOLD.lock();
+    for (id, (o, at)) in g.iter().flatten() {
+        if *id != me && at.elapsed() <= keep {
+            f(id, o);
+        }
+    }
+}
+
 /// The Remote agent of `mac` (lower case) was connected to another server when that was last heard, `keep` ago at most.
 pub(crate) fn agent_elsewhere(mac: &str, keep: Duration) -> bool {
-    let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
-    let Some(me) = me else { return false };
-    let g = TOLD.lock();
-    let mut all = g.iter().flatten().filter(|(id, _)| **id != me);
-    all.any(|(_, (o, at))| at.elapsed() <= keep && o.agents.iter().any(|a| a == mac))
+    let mut found = false;
+    each_other(keep, |_, o| found |= o.agents.iter().any(|a| a == mac));
+    found
 }
 
 // ---------- DHCP ----------

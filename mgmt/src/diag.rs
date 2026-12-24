@@ -560,12 +560,13 @@ async fn batch(
     // On = its Remote agent is connected, it answers a ping, or it network-booted a moment ago (monitor.rs: the
     // Machines page's own idea of "on"). All asked at once: an off PC costs one ping wait, not one each.
     let mut set = tokio::task::JoinSet::new();
+    let live = crate::cluster::pcs::all(&st);
     for m in &chosen {
-        let (id, mac, ip) = (m.id, m.mac.clone(), m.ip.clone());
-        let booting = crate::monitor::booting(&st, &mac);
+        let (id, ip) = (m.id, m.ip.clone());
+        let p = live.get(&m.mac.to_lowercase());
+        let up = p.is_some_and(|p| p.agent.is_some() || crate::monitor::booting(p));
         set.spawn(async move {
-            let on = booting
-                || crate::vnc::connected(&mac)
+            let on = up
                 || match ip.filter(|ip| !ip.is_empty()) {
                     Some(ip) => tokio::task::spawn_blocking(move || crate::monitor::ping(&ip))
                         .await

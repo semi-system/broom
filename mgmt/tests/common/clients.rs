@@ -14,7 +14,7 @@ pub fn connect(from: Option<Ipv4Addr>, port: u16) -> std::io::Result<TcpStream> 
 }
 
 /// The same to the server at `to` (`super::two_servers`).
-fn connect_to(to: &str, from: Option<Ipv4Addr>, port: u16) -> std::io::Result<TcpStream> {
+pub fn connect_to(to: &str, from: Option<Ipv4Addr>, port: u16) -> std::io::Result<TcpStream> {
     let Some(ip) = from else {
         return TcpStream::connect((to, port));
     };

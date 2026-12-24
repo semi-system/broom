@@ -115,7 +115,7 @@ async fn thumbnails_never_kick_control() {
         "the controller still gets the screen"
     );
 
-    let list = agents().await.0;
+    let list = agents(State(crate::cluster::files::tests::state())).await.0;
     let me = list.iter().find(|x| x.host == "PC-02").unwrap();
     assert!(me.busy && me.grp.as_deref() == Some("VIP"));
 

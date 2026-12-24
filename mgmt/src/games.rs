@@ -242,7 +242,7 @@ pub(crate) fn clash(a: &Disk, b: &Disk) -> bool {
 /// GET /api/games — the disks with what the daemon reports, the machines (update picker) and their groups.
 #[utoipa::path(get, path = "/api/games", tag = "Games", responses((status = 200, body = serde_json::Value)))]
 async fn status(State(st): State<SharedState>) -> Json<serde_json::Value> {
-    let info = tokio::task::spawn_blocking(crate::iscsi::games_status)
+    let info = tokio::task::spawn_blocking(crate::cluster::pcs::disks)
         .await
         .ok()
         .flatten()
@@ -506,7 +506,7 @@ fn with_update_off<T>(
         return Err(e);
     };
     let who = who(&m);
-    if crate::vnc::connected(&m.mac) {
+    if crate::cluster::pcs::connected(&m.mac) {
         return Err(format!(
             "the update machine {who} is still on (its agent is connected) — shut it down first"
         ));
