@@ -43,7 +43,7 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   if(svEditId&&!svById(svEditId))svClose();}
 async function svInvite(){try{const r=await j('/api/cluster/invite',mk({}));svCode=r.code;}catch(e){toast(e.message,true);}loadServers();}
 async function svJoin(){const m=document.getElementById('sv_jmsg'),b=document.getElementById('sv_join'),body={addr:v('sv_addr'),code:v('sv_code')};
-  if(!await sure(_t('sv_join_replaces','In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. The database it has now is kept as before-joining.db in the Broom folder. Afterwards sign in with an account of the primary. Join?')))return;
+  if(!await sure(_t('sv_join_replaces','In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. Afterwards sign in with an account of the primary. Join?')+'\n\n'+_t('sv_keeps','The database it has now is kept in the Broom folder as')+' '+(svNow?.keeps||'')))return;
   body.replace=true;
   b.disabled=true;say(m,' ⏳');
   try{await j('/api/cluster/join',mk(body));say(m,'');toast(_t('sv_joined','Joined'));}catch(e){say(m,' ✗ '+e.message);}

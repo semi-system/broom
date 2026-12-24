@@ -881,7 +881,7 @@
   "sv_not_connected": "not connected",
   "sv_code_help": "On the new server: Servers page, Join a cluster, with this address and this code:",
   "sv_minutes_left": "minutes left:",
-  "sv_join_replaces": "In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. The database it has now is kept as before-joining.db in the Broom folder. Afterwards sign in with an account of the primary. Join?",
+  "sv_join_replaces": "In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. Afterwards sign in with an account of the primary. Join?",
   "sv_joined": "Joined",
   "sv_remove_sure": "take this server out of the cluster? It goes on alone, with its DHCP server off.",
   "sv_removed": "removed",
@@ -893,5 +893,6 @@
   "sv_copying": "copying",
   "sv_behind": "changes missing:",
   "sv_up_to_date": "up to date",
-  "sv_follows": "This server is a secondary. It shows the data of the primary; changes are made there."
+  "sv_follows": "This server is a secondary. It shows the data of the primary; changes are made there.",
+  "sv_keeps": "The database it has now is kept in the Broom folder as"
 }

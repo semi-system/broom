@@ -653,3 +653,47 @@ fn who_waits_is_told() {
             .unwrap();
     });
 }
+
+/// Another version with another column or table: what this one left out of the changes is not here, although the numbers
+/// are the same. All of it is copied again.
+#[test]
+fn another_version_starts_over() {
+    let p = file("version");
+    let open = || Sqlite::open(&p).unwrap();
+    let new_column = |name: &str| {
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(&format!("ALTER TABLE machines ADD COLUMN {name} TEXT"))
+            .unwrap();
+    };
+    let a = super::super::sqlite::Sqlite::open(":memory:").unwrap();
+    a.set_mode(Mode::Leads).unwrap();
+    a.add_machine(A, None, None).unwrap();
+    let b = open();
+    b.set_mode(Mode::Follows).unwrap();
+    b.replace(&a.dump().unwrap()).unwrap();
+    drop(b);
+    assert_eq!(
+        open().head().unwrap(),
+        a.head().unwrap(),
+        "the same version"
+    );
+    new_column("later1");
+    let b = open();
+    assert_eq!(b.head().unwrap(), Head::default());
+    assert_eq!(a.changes(b.head().unwrap()).unwrap(), Changes::Copy);
+    drop(b);
+
+    // The primary: what its update did to the rows is in no journal.
+    let b = open();
+    b.set_mode(Mode::Leads).unwrap();
+    b.add_machine(B, None, None).unwrap();
+    let was = b.head().unwrap();
+    drop(b);
+    assert_eq!(open().changes(was).unwrap(), Changes::None);
+    new_column("later2");
+    let b = open();
+    assert_eq!(b.changes(was).unwrap(), Changes::Copy);
+    assert_ne!(b.head().unwrap().uid, 0);
+    drop(b);
+    file("version");
+}

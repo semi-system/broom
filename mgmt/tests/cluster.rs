@@ -626,17 +626,26 @@ fn a_secondary_has_the_primarys_data() {
         };
         user(&t.a, "staff-pass-1");
         add_pc(&t.b, 99);
+        assert_eq!(cluster(&t.b)["keeps"], "before-joining.db");
+        // It fails after the primary let it in: the old data is in its file by then, whatever happens next.
+        std::fs::write(t.home_b.0.join("cluster"), "in the way").unwrap();
+        let body = json!({"addr": SRV, "code": t.code(), "replace": true});
+        assert_eq!(t.b.post("/api/cluster/join", &body).status, 500);
+        assert!(t.home_b.0.join("before-joining.db").exists());
+        std::fs::remove_file(t.home_b.0.join("cluster")).unwrap();
+        assert_eq!(cluster(&t.b)["in"], false);
+        assert_eq!(cluster(&t.b)["keeps"], "before-joining-2.db");
         user(&t.b, "another-pass-1");
         let old = pw::sign_in_via(Http::at(SRV2), "staff1", "another-pass-1").unwrap();
         assert_eq!(old.get("/api/groups").status, 200);
         let body = json!({"addr": SRV, "code": t.code(), "replace": true});
         let r = t.b.post("/api/cluster/join", &body);
         assert_eq!(r.status, 200, "{}", r.text());
-        assert_eq!(r.json()["kept"], "before-joining.db");
+        assert_eq!(r.json()["kept"], "before-joining-2.db");
         t.sign_in_again();
         // The same name, another account: who was signed in is not any more.
         assert_eq!(old.get("/api/groups").status, 401);
-        let kept = rusqlite::Connection::open(t.home_b.0.join("before-joining.db")).unwrap();
+        let kept = rusqlite::Connection::open(t.home_b.0.join("before-joining-2.db")).unwrap();
         let own: i64 = kept
             .query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0))
             .unwrap();
@@ -723,6 +732,25 @@ fn a_secondary_that_was_away_catches_up() {
         t.srv_b = Some(Server::start_second(&t.home_b));
         t.copied(8);
         assert_eq!(copies(&t), 2);
+
+        // In the cluster since before there was any copying: its own data is kept before the first copy.
+        t.srv_b.take().unwrap().stop();
+        let own = |file: &str| rusqlite::Connection::open(t.home_b.0.join(file)).unwrap();
+        own("bootrom.db")
+            .execute_batch(
+                "UPDATE repl SET mode=0, seq=0, uid=0; DELETE FROM journal; UPDATE machines SET hostname='own' WHERE id=(SELECT MIN(id) FROM machines);",
+            )
+            .unwrap();
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        t.copied(8);
+        let n: i64 = own("before-joining-2.db")
+            .query_row(
+                "SELECT COUNT(*) FROM machines WHERE hostname='own'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(n > 0);
 
         // The primary put back from a backup, then changed in another way: the secondary follows it back.
         let (db_a, old) = (t.home_a.0.join("bootrom.db"), t.home_a.0.join("old.db"));
@@ -861,6 +889,11 @@ fn a_secondary_is_read_only() {
             "{}",
             r.text()
         );
+        // Work that was running here when it joined can be ended here.
+        for path in ["/api/vm/stop", "/api/onboard/cancel", "/api/diag/cancel"] {
+            let r = t.b.post(path, &json!({}));
+            assert!(!r.text().contains("primary"), "{path}: {}", r.text());
+        }
         // The rest of its own.
         let r = t.b.post("/api/update/settings", &json!({"auto": false}));
         assert_eq!(r.status, 200, "{}", r.text());

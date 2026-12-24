@@ -116,6 +116,10 @@ const OWN: &[&str] = &[
     "/api/config/zram-reserve",
     "/api/config/golden-streams",
     "/api/vm/size",
+    // Ending what ran here when it joined.
+    "/api/vm/stop",
+    "/api/onboard/cancel",
+    "/api/diag/cancel",
     "/api/packages/install",
     "/api/notices/dismiss",
     "/api/bench/server",
@@ -236,6 +240,14 @@ pub fn load(st: &SharedState) {
     c.next_start(crate::now_secs());
     if let Err(e) = save(st, &c) {
         tracing::error!("cluster: {e}");
+    }
+    // Its first copy replaces what it has. Joining kept that in a file, but a version before there was any copying did
+    // not, nor did one that was cut off in between.
+    if c.role() == Role::Secondary && st.db.mode() == Mode::Alone {
+        match keep(st) {
+            Ok(name) => tracing::info!("cluster: the database from before the first copy: {name}"),
+            Err(e) => tracing::error!("cluster: the old database could not be kept: {e}"),
+        }
     }
     mode(mode_of(&c));
     let identity = Identity::load(&dir())
@@ -950,6 +962,8 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
         "port": PORT,
         "not_ready": not_ready(&st),
         "trouble": *TROUBLE.lock(),
+        // The file joining keeps this server's database in.
+        "keeps": free_name(),
         "machines": st.db.machines().map_or(0, |m| m.len()),
         "images": st.db.images().map_or(0, |i| i.len()) + crate::diskless::goldens(&st).len(),
     });
@@ -1109,40 +1123,25 @@ async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Valu
     }
     // Before the code is used up: a port that is taken is found here.
     let s = sockets().await.map_err(bad)?;
-    // The data this server has now is replaced: kept in a file. Written before the code is used up, too.
-    let kept = crate::home().join("before-joining.new");
-    let (st2, to2) = (st.clone(), kept.clone());
-    tokio::task::spawn_blocking(move || st2.db.backup(&to2))
-        .await
-        .map_err(ise)?
-        .map_err(|e| ise(format!("the old database could not be kept: {e}")))?;
-    let r = join_now(&st, own, to, &code, s).await;
-    let r = match r {
-        Ok(()) => Ok(keep(&kept).unwrap_or_else(|e| {
-            tracing::error!("cluster: {e}");
-            kept.display().to_string()
-        })),
-        Err(e) => {
-            let _ = std::fs::remove_file(&kept);
-            Err(e)
-        }
-    };
-    let name = r?;
+    let name = join_now(&st, own, to, &code, s).await?;
     restart_net(&st).await; // its DHCP server, if it had one, ends here
     tracing::info!("cluster: joined the one of {to}; the database before it: {name}");
     Ok(Json(serde_json::json!({"ok": true, "kept": name})))
 }
 
-/// The database from before joining gets a name of its own: joining a second time must not take the place of the first
-/// one, which has what this server had by itself.
-fn keep(new: &std::path::Path) -> Result<String, String> {
-    let names = std::iter::once("before-joining.db".to_string())
-        .chain((2..).map(|n| format!("before-joining-{n}.db")));
-    let name = names
-        .take(1000)
-        .find(|n| !new.with_file_name(n).exists())
-        .ok_or("too many files before-joining-….db")?;
-    std::fs::rename(new, new.with_file_name(&name)).map_err(|e| format!("{name}: {e}"))?;
+/// The name of the next file `keep` writes: joining a second time must not take the place of the first one, which has
+/// what this server had by itself.
+fn free_name() -> String {
+    std::iter::once("before-joining.db".to_string())
+        .chain((2..1000).map(|n| format!("before-joining-{n}.db")))
+        .find(|n| !crate::home().join(n).exists())
+        .unwrap_or_else(|| "before-joining-1000.db".into())
+}
+
+/// This server's database as it is now, in a file of its own: the shared data is about to be replaced.
+fn keep(st: &SharedState) -> Result<String, String> {
+    let name = free_name();
+    st.db.backup(&crate::home().join(&name))?;
     Ok(name)
 }
 
@@ -1152,7 +1151,7 @@ async fn join_now(
     to: Ipv4Addr,
     code: &str,
     s: (UdpSocket, TcpListener),
-) -> Result<(), ApiError> {
+) -> Result<String, ApiError> {
     let name = own_name();
     let me = Identity::make(&name).map_err(ise)?;
     let mine = me.sha;
@@ -1205,7 +1204,19 @@ async fn join_now(
         Answer::No { why } => return Err(bad(why)),
         _ => return Err(bad("the server that answered is not a primary")),
     };
-    enter(st, c, me, s).map_err(ise)
+    // Before anything of it can be replaced, however the rest goes.
+    let st2 = st.clone();
+    let name = tokio::task::spawn_blocking(move || keep(&st2))
+        .await
+        .map_err(ise)?
+        .map_err(|e| {
+            tracing::error!("cluster: {e}");
+            bad(format!(
+                "this server did not join: its database could not be kept in a file: {e}"
+            ))
+        })?;
+    enter(st, c, me, s).map_err(ise)?;
+    Ok(name)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

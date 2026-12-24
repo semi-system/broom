@@ -874,7 +874,7 @@
   "sv_not_connected": "chưa nối",
   "sv_code_help": "Trên server mới: trang Các server, mục Vào một nhóm server, nhập mã này cùng địa chỉ:",
   "sv_minutes_left": "số phút còn lại:",
-  "sv_join_replaces": "Trong cụm, server nào cũng có dữ liệu của server chính: danh sách máy, cài đặt và tài khoản của server này sẽ bị thay thế. Cơ sở dữ liệu hiện có được giữ lại thành before-joining.db trong thư mục Broom. Sau đó hãy đăng nhập bằng tài khoản của server chính. Gia nhập?",
+  "sv_join_replaces": "Trong cụm, server nào cũng có dữ liệu của server chính: danh sách máy, cài đặt và tài khoản của server này sẽ bị thay thế. Sau đó hãy đăng nhập bằng tài khoản của server chính. Gia nhập?",
   "sv_joined": "Đã vào nhóm",
   "sv_remove_sure": "đưa server này ra khỏi nhóm? Nó chạy riêng, DHCP vẫn tắt.",
   "sv_removed": "đã đưa ra",
@@ -886,5 +886,6 @@
   "sv_copying": "đang sao chép",
   "sv_behind": "thay đổi còn thiếu:",
   "sv_up_to_date": "đã đủ",
-  "sv_follows": "Đây là server phụ. Nó hiển thị dữ liệu của server chính; muốn thay đổi thì làm ở server chính."
+  "sv_follows": "Đây là server phụ. Nó hiển thị dữ liệu của server chính; muốn thay đổi thì làm ở server chính.",
+  "sv_keeps": "Cơ sở dữ liệu hiện có được giữ trong thư mục Broom, tên file:"
 }

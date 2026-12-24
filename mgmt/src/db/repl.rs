@@ -221,7 +221,26 @@ pub(super) fn install(t: &Transaction) -> DbResult<()> {
     for (_, sql) in want.iter().filter(|w| !have.contains(w)) {
         t.execute_batch(sql).map_err(e)?;
     }
-    Ok(())
+    if want.iter().all(|w| have.contains(w)) && have.len() == want.len() {
+        return Ok(());
+    }
+    // Another version, with other columns or tables. A secondary left out what it did not know, under the same numbers;
+    // what an update did to the primary's rows is in no journal. Everybody starts from a full copy.
+    match mode(t)? {
+        Mode::Alone => Ok(()),
+        Mode::Follows => start_at(t, Head::default()),
+        Mode::Leads => {
+            let seq = head(t)?.seq + 1;
+            start_at(t, new_history(t, seq)?)
+        }
+    }
+}
+
+/// A starting point no server has seen.
+fn new_history(t: &Transaction, seq: i64) -> DbResult<Head> {
+    t.query_row("SELECT random()|1", [], |r| r.get(0))
+        .map(|uid| Head { seq, uid })
+        .map_err(e)
 }
 
 /// `f` with the triggers off.
@@ -302,12 +321,7 @@ pub(super) fn set_mode(t: &Transaction, m: Mode) -> DbResult<()> {
                 }
             }
             // What changed while nobody wrote it down is in no journal: a number no server has seen.
-            Mode::Leads if was == Mode::Alone => {
-                let uid: i64 = t
-                    .query_row("SELECT random()|1", [], |r| r.get(0))
-                    .map_err(e)?;
-                start_at(t, Head { seq: 1, uid })?;
-            }
+            Mode::Leads if was == Mode::Alone => start_at(t, new_history(t, 1)?)?,
             Mode::Follows if was == Mode::Alone => start_at(t, Head::default())?,
             _ => {}
         }
