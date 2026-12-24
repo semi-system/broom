@@ -7,6 +7,7 @@ fn cfg() -> Cfg {
         iface: String::new(),
         server: Ipv4Addr::new(10, 0, 0, 12),
         servers: vec![Ipv4Addr::new(10, 0, 0, 12)],
+        reserved: Vec::new(),
         start: Ipv4Addr::new(10, 0, 0, 100),
         end: Ipv4Addr::new(10, 0, 0, 102),
         netmask: Ipv4Addr::new(255, 255, 255, 0),
@@ -535,4 +536,25 @@ fn a_single_server_is_the_only_one() {
         (c.server, c.servers, c.dns, c.own_dns),
         (S1, vec![S1], vec![S1], true)
     );
+}
+
+/// Another server of the cluster, though PCs do not boot from it: only its address counts.
+#[test]
+fn a_reserved_address_is_not_handed_out() {
+    let mut c = cfg();
+    c.reserved = vec![Ipv4Addr::new(10, 0, 0, 100)];
+    let (p, _) = handle(&req(DISCOVER, &[]), &c, &store()).reply.unwrap();
+    assert_eq!(p.yiaddr, Ipv4Addr::new(10, 0, 0, 101));
+}
+
+/// A PC whose fixed IP is this server's gets another one, not the server's.
+#[test]
+fn a_fixed_ip_that_is_the_servers_does_not_count() {
+    let db = crate::db::open(":memory:").unwrap();
+    db.set_config("dhcp_server_ip", "10.0.0.12").unwrap();
+    db.add_machine("aa:00:00:00:00:01", Some("10.0.0.12"), None).unwrap();
+    db.add_machine("aa:00:00:00:00:02", Some("10.0.0.52"), None).unwrap();
+    let st = Store::load(&*db, 1000);
+    assert!(!st.bindings.contains_key("aa:00:00:00:00:01"));
+    assert!(st.bindings.contains_key("aa:00:00:00:00:02"));
 }

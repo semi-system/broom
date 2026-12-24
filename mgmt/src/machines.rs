@@ -252,7 +252,13 @@ pub(crate) fn join_new(st: &SharedState, mac: &str, peer: &str, grp: &str) -> Op
     let arp = crate::license::arp_mac(peer);
     let now = crate::now_secs() as i64;
     let m = match new_machine(mac, peer, arp.as_deref(), grp, &all, &leases, now) {
-        Ok(m) => m,
+        Ok(mut m) => {
+            let servers = crate::cluster::addresses(&*st.db);
+            if crate::devices::not_a_server(&m, None, &servers).is_err() {
+                m.ip = None;
+            }
+            m
+        }
         Err(why) => {
             tracing::warn!("new machine {mac} at {peer} not added to group {grp}: {why}");
             return None;
@@ -298,6 +304,7 @@ async fn add(
     crate::devices::validate(&mut m, &all).map_err(bad)?;
     crate::devices::ip_free(&m, &st.db.leases().map_err(ise)?, crate::now_secs() as i64)
         .map_err(bad)?;
+    crate::devices::not_a_server(&m, None, &crate::cluster::addresses(&*st.db)).map_err(bad)?;
     let id = st
         .db
         .add_machine(&m.mac, m.ip.as_deref(), m.hostname.as_deref())

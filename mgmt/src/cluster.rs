@@ -81,11 +81,13 @@ pub(crate) fn leads_others() -> bool {
         .is_some_and(|l| l.cluster.role() == Role::Primary && l.cluster.members.len() > 1)
 }
 
-/// The addresses of the cluster's servers, this one's included. Empty = no cluster.
-pub(crate) fn addresses() -> Vec<Ipv4Addr> {
-    LIVE.lock().as_ref().map_or_else(Vec::new, |l| {
-        l.cluster.members.iter().map(|m| m.addr).collect()
-    })
+/// The addresses of Broom's servers — this one, and the others of its cluster: never a PC's.
+pub(crate) fn addresses(db: &dyn crate::db::Db) -> Vec<Ipv4Addr> {
+    let own = db.get_config("dhcp_server_ip", "").trim().parse().ok();
+    let others: Vec<Ipv4Addr> = LIVE.lock().as_ref().map_or_else(Vec::new, |l| {
+        l.cluster.others().map(|m| m.addr).collect()
+    });
+    own.into_iter().chain(others).collect()
 }
 
 fn dir() -> PathBuf {

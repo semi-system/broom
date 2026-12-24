@@ -149,6 +149,16 @@ fn two_servers_join_and_watch_each_other() {
         assert_eq!(r.status, 200, "{}", r.text());
         until("the new weight on both", 5, || weights(&cluster(&t.b)) == [100, 70]);
 
+        // No PC gets a server's address: not by hand, not in a list.
+        for ip in [SRV, SRV2] {
+            let m = json!({"mac": "02:00:00:00:00:88", "hostname": "pc88", "ip": ip});
+            let r = t.a.post("/api/machines", &m);
+            assert!(r.status == 400 && r.text().contains("server's"), "{}", r.text());
+            let csv = format!("mac,ip,hostname\n02:00:00:00:00:88,{ip},pc88\n");
+            let r = t.a.request("POST", "/api/machines/import", &[], csv.as_bytes());
+            assert!(r.status == 400 && r.text().contains("server's"), "{}", r.text());
+        }
+
         // One DHCP server: the primary. The other cannot be made one by its Network page.
         let r = t.b.post("/api/dhcp", &json!({"mode": "full"}));
         assert!(r.status == 400 && r.text().contains("primary"), "{}", r.text());
@@ -192,7 +202,16 @@ fn two_servers_join_and_watch_each_other() {
 fn a_removed_server_leaves_by_itself() {
     sandbox("a_removed_server_leaves_by_itself", || {
         let mut t = two("cluster-remove");
-        t.join();
+        // The address is a PC's: said with its name, and the code stays good.
+        let pc = json!({"mac": "02:00:00:00:00:66", "hostname": "pc66", "ip": SRV2});
+        assert_eq!(t.a.post("/api/machines", &pc).status, 200);
+        let body = json!({"addr": SRV, "code": t.code()});
+        let r = t.b.post("/api/cluster/join", &body);
+        assert!(r.status == 400 && r.text().contains("pc66"), "{}", r.text());
+        let id = t.a.get("/api/status").json()[0]["id"].clone();
+        assert_eq!(t.a.post("/api/machines/delete", &json!({"ids": [id]})).status, 200);
+        let r = t.b.post("/api/cluster/join", &body);
+        assert_eq!(r.status, 200, "{}", r.text());
         until("live", 5, || state_of(&t.a, SRV2) == "live");
         t.srv_b.take().unwrap().stop();
         let id = cluster(&t.a)["servers"][1]["id"].as_str().unwrap().to_string();

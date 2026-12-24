@@ -140,6 +140,8 @@ pub struct Cfg {
     pub server: Ipv4Addr,
     /// Every Broom server, in the order this PC tries them (its own first).
     pub servers: Vec<Ipv4Addr>,
+    /// Addresses of Broom servers: never handed out.
+    pub reserved: Vec<Ipv4Addr>,
     pub start: Ipv4Addr,
     pub end: Ipv4Addr,
     pub netmask: Ipv4Addr,
@@ -234,6 +236,7 @@ impl Cfg {
             iface: g("dhcp_iface", ""),
             server,
             servers: Vec::new(),
+            reserved: crate::cluster::addresses(db),
             start,
             end,
             netmask: ip("dhcp_netmask").unwrap_or(Ipv4Addr::new(255, 255, 255, 0)),
@@ -274,12 +277,17 @@ pub struct Store {
 
 impl Store {
     pub fn load(db: &dyn Db, now: u64) -> Store {
+        let servers = crate::cluster::addresses(db);
         let bindings = db
             .machines()
             .unwrap_or_default()
             .into_iter()
             .filter_map(|m| {
                 let ip = m.ip?.trim().parse().ok()?;
+                // A fixed IP that is a Broom server's: that PC gets one of the pool instead of the server's.
+                if servers.contains(&ip) {
+                    return None;
+                }
                 Some((m.mac.to_lowercase().replace('-', ":"), (ip, m.hostname)))
             })
             .collect();
@@ -456,6 +464,7 @@ fn allowed(mac: &str, ip: Ipv4Addr, cfg: &Cfg, st: &Store) -> bool {
     }
     in_range(ip, cfg)
         && !cfg.servers.contains(&ip)
+        && !cfg.reserved.contains(&ip)
         && Some(ip) != cfg.gateway
         && !st.bindings.values().any(|(b, _)| *b == ip)
         && held_by_other(mac, ip, st).is_none()
