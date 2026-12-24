@@ -13,6 +13,14 @@
     </div>
   </div>
   <div class="card card-body mb-3">
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="common_network_cards">Common network cards</h2>
+    <p class="small text-body-secondary mb-2" data-i18n="common_network_cards_about">Realtek RTL8111/8168, 8125, 8126, 8127 and Intel I217, I218, I219, I225, I226. The server downloads the signed drivers from Microsoft and adds them to the packages below.</p>
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <button class="btn btn-sm btn-primary" id="drv_nic" data-click="nicDrivers" data-owner data-i18n="download_and_install">Download and install</button>
+      <span id="drv_nic_msg" class="msg"></span>
+    </div>
+  </div>
+  <div class="card card-body mb-3">
     <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="packages">Packages</h2>
     <div class="table-responsive"><table class="table table-sm table-hover align-middle" id="drivers">
       <thead><tr><th data-i18n="name">Name</th><th data-i18n="size">Size</th><th title="hardware IDs read from the .inf files — a machine with one of them gets the package" data-i18n-title="hardware_ids_read_from_the_inf_files_a_m" data-i18n="hardware_ids">Hardware IDs</th>

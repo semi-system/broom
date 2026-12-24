@@ -6,6 +6,7 @@
 // broom-bootorder.ps1 (scripts/, handed to the client by the stage) pnputil-installs them when the stage asks
 // (drvinstall.txt): into the base being built, or once into a driver layer over it (drvs.vhdx) that every later boot
 // keeps — a new or updated package needs no new base.
+// "Common network cards": one button fetches the packages of NIC_PACKAGES from Microsoft's Update Catalog into the library.
 use axum::{
     Json, Router,
     body::Body,
@@ -15,7 +16,7 @@ use axum::{
 };
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise};
@@ -31,6 +32,7 @@ pub fn routes() -> Router<SharedState> {
             put(upload_chunk).layer(DefaultBodyLimit::max(CHUNK_MAX)),
         )
         .route("/api/drivers/upload-done", post(upload_done))
+        .route("/api/drivers/nic-common", post(nic_common))
         .route("/api/drivers/targets", post(set_targets))
         .route("/api/drivers/delete", post(delete))
         .route("/api/drivers/for", post(for_machine))
@@ -228,8 +230,11 @@ pub(crate) fn group_ok(g: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// The uploaded zip → tar.gz for the stage + hardware IDs. Blocking. Returns (sha256, size, IDs, .inf count).
-fn process(name: &str) -> Result<(String, u64, Vec<String>, usize), String> {
+/// A package as the library stores it: (sha256, size, hardware IDs, .inf count).
+type Packed = (String, u64, Vec<String>, usize);
+
+/// The uploaded zip → tar.gz for the stage + hardware IDs. Blocking.
+fn process(name: &str) -> Result<Packed, String> {
     let up = upload_dir(name);
     let zip = crate::golden::walk(&up)
         .into_iter()
@@ -237,37 +242,237 @@ fn process(name: &str) -> Result<(String, u64, Vec<String>, usize), String> {
         .ok_or("upload a .zip of the extracted driver folder")?;
     let ex = crate::work_dir().join(format!("drvex.{name}"));
     let _ = std::fs::remove_dir_all(&ex);
-    let r = (|| {
-        crate::golden::unzip(&zip, &ex)?;
-        let infs: Vec<PathBuf> = crate::golden::walk(&ex)
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("inf")))
-            .collect();
-        if infs.is_empty() {
-            return Err("no .inf file in the zip — upload an extracted driver folder, not a vendor installer (.exe)".into());
-        }
-        let mut ids = BTreeSet::new();
-        for inf in &infs {
-            ids.extend(inf_hwids(&inf_text(
-                &std::fs::read(inf).map_err(|e| format!("{}: {e}", inf.display()))?,
-            )));
-        }
-        let tar = tar_path(name);
-        std::fs::create_dir_all(tar.parent().unwrap()).map_err(|e| e.to_string())?;
-        let tmp = tar.with_extension("tmp");
-        if let Err(e) = crate::archive::tar_gz(&ex, &tmp) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("packing the driver: {e}"));
-        }
-        std::fs::rename(&tmp, &tar).map_err(|e| e.to_string())?;
-        let sha =
-            crate::hash::file_hash(&tar.to_string_lossy()).ok_or("sha256 of the package failed")?;
-        let size = std::fs::metadata(&tar).map_err(|e| e.to_string())?.len();
-        Ok((sha, size, ids.into_iter().collect(), infs.len()))
-    })();
+    let r = crate::golden::unzip(&zip, &ex).and_then(|()| pack(name, &ex));
     let _ = std::fs::remove_dir_all(&ex);
     let _ = std::fs::remove_dir_all(&up);
     r
+}
+
+/// The extracted driver folder `ex` → the library's <name>.tar.gz + its hardware IDs. Blocking.
+fn pack(name: &str, ex: &Path) -> Result<Packed, String> {
+    let infs: Vec<PathBuf> = crate::golden::walk(ex)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("inf")))
+        .collect();
+    if infs.is_empty() {
+        return Err("no .inf file in the zip — upload an extracted driver folder, not a vendor installer (.exe)".into());
+    }
+    let mut ids = BTreeSet::new();
+    for inf in &infs {
+        ids.extend(inf_hwids(&inf_text(
+            &std::fs::read(inf).map_err(|e| format!("{}: {e}", inf.display()))?,
+        )));
+    }
+    let tar = tar_path(name);
+    std::fs::create_dir_all(tar.parent().unwrap()).map_err(|e| e.to_string())?;
+    let tmp = tar.with_extension("tmp");
+    if let Err(e) = crate::archive::tar_gz(ex, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("packing the driver: {e}"));
+    }
+    std::fs::rename(&tmp, &tar).map_err(|e| e.to_string())?;
+    let sha =
+        crate::hash::file_hash(&tar.to_string_lossy()).ok_or("sha256 of the package failed")?;
+    let size = std::fs::metadata(&tar).map_err(|e| e.to_string())?.len();
+    Ok((sha, size, ids.into_iter().collect(), infs.len()))
+}
+
+// ---------- common network cards ----------
+
+/// A signed network-card driver in Microsoft's Update Catalog, pinned by the sha256 of its .cab. Fetched by the server
+/// that wants it, never shipped with Broom: the vendors' files do not allow passing them on.
+struct NicPackage {
+    /// Its name in the library.
+    name: &'static str,
+    /// Its update ID in the catalog: asked for the file's address when `path` no longer answers.
+    update: &'static str,
+    sha256: &'static str,
+    /// Its path on CATALOG_FILES.
+    path: &'static str,
+}
+
+const CATALOG_FILES: &str = "https://catalog.s.download.windowsupdate.com/";
+const CATALOG: &str = "https://www.catalog.update.microsoft.com/DownloadDialog.aspx";
+
+/// To move to a newer driver: search the Update Catalog for the card's PCI\VEN_…&DEV_…, take a package whose .inf names
+/// the chip without a SUBSYS (any board, not one PC maker's), and put its update ID, .cab address and sha256 here.
+const NIC_PACKAGES: &[NicPackage] = &[
+    // Realtek RTL8111/8168, 8125, 8126, 8127, Windows 10 and 11 (10.80.407.2026).
+    NicPackage {
+        name: "nic-realtek",
+        update: "4a9f6718-a7f9-4e6e-9fa9-ed3daeae02c3",
+        sha256: "b5b7ace9d8b7ab59811cbdf0f211e65761672bef1091928b92b53e8236e9ce83",
+        path: "c/msdownload/update/driver/drvs/2026/12/9cef6314-6036-4d80-8392-3ddd30e69cd6_dd1f89c6e5a8f53d995230b582dc55ba87db855f.cab",
+    },
+    // Intel I217, I218, I219, Windows 10 1809 and later (12.19.2.69).
+    NicPackage {
+        name: "nic-intel-i219",
+        update: "7aff23ed-4cc6-4572-bcb4-b3975f54d11b",
+        sha256: "b4d8f496796667bfedc2fe196485904b37cfa0b3242b259c13ffa1e65cfe7fcf",
+        path: "d/msdownload/update/driver/drvs/2026/10/ed9e2c55-ef69-4fd2-b58b-3d6a285e5e33_5a1c4f057b2fb26735579312e1cb773ded31cc9f.cab",
+    },
+    // Intel I225, I226, Windows 10 1809 and later (1.1.4.45).
+    NicPackage {
+        name: "nic-intel-i226-win10",
+        update: "0a3d1023-a4ed-4be8-a883-ddbe459562d4",
+        sha256: "64f96b733c57317122433d6e956e19af9793a827a03f66cf22a1b465132b7070",
+        path: "d/msdownload/update/driver/drvs/2025/03/feb4cd83-9ec0-45a9-b43c-710ae8d13101_ad2f08d91ffd5f98d85b806ee0030ccad3fb11c5.cab",
+    },
+    // Intel I225, I226, Windows 11 (2.1.5.15).
+    NicPackage {
+        name: "nic-intel-i226-win11",
+        update: "fb91283a-9f24-4f9c-98ae-b905123a372c",
+        sha256: "7abdc0ebcf2b7c9b3809d0336e265dabc038c020b6d4a40d43ed8de1d1bff70f",
+        path: "c/msdownload/update/driver/drvs/2026/12/285abd66-6ec3-4f37-90d3-a47b89127382_e89f420c6713225bc8872336cfa31adf6681dce6.cab",
+    },
+];
+
+/// The .cab of `p`, checked against its sha256. The file moved or its address is gone: the catalog is asked where it is
+/// now. Blocking.
+fn fetch_nic(p: &NicPackage) -> Result<Vec<u8>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(45)))
+        .build()
+        .into();
+    let get = |url: &str| -> Result<Vec<u8>, String> {
+        let cab = agent
+            .get(url)
+            .call()
+            .and_then(|r| {
+                r.into_body()
+                    .into_with_config()
+                    .limit(32 << 20)
+                    .read_to_vec()
+            })
+            .map_err(|e| format!("{}: download from Microsoft: {e}", p.name))?;
+        check_sha(p, &cab)?;
+        Ok(cab)
+    };
+    get(&format!("{CATALOG_FILES}{}", p.path)).or_else(|e| {
+        tracing::warn!("{e} - asking the Update Catalog where the file is now");
+        let ask = serde_json::json!([{
+            "size": 0, "languages": "", "uidInfo": p.update, "updateID": p.update
+        }]);
+        let page = agent
+            .post(CATALOG)
+            .send_form([("updateIDs", ask.to_string())])
+            .and_then(|r| {
+                r.into_body()
+                    .into_with_config()
+                    .limit(1 << 20)
+                    .read_to_string()
+            })
+            .map_err(|_| e.clone())?;
+        get(cab_url(&page).ok_or(e)?)
+    })
+}
+
+/// The address of the .cab in the catalog's download page.
+fn cab_url(page: &str) -> Option<&str> {
+    page.split(['\'', '"'])
+        .find(|s| s.starts_with("https://") && s.ends_with(".cab"))
+}
+
+fn check_sha(p: &NicPackage, cab: &[u8]) -> Result<(), String> {
+    use sha2::Digest;
+    let got: String = sha2::Sha256::digest(cab)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if got != p.sha256 {
+        return Err(format!(
+            "{}: the download is not the expected file (sha256 {got})",
+            p.name
+        ));
+    }
+    Ok(())
+}
+
+/// The files of a driver .cab into the folder `dir` (made here). Plain file names only. Blocking.
+fn uncab(cab: &[u8], dir: &Path) -> Result<(), String> {
+    let mut c = cab::Cabinet::new(std::io::Cursor::new(cab)).map_err(|e| format!("cab: {e}"))?;
+    let names: Vec<String> = c
+        .folder_entries()
+        .flat_map(|f| f.file_entries())
+        .map(|f| f.name().to_string())
+        .collect();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for n in names {
+        if n.contains(['/', '\\', ':']) || n == ".." || n == "." {
+            return Err(format!("cab: file name {n:?}"));
+        }
+        let mut r = c.read_file(&n).map_err(|e| format!("cab: {n}: {e}"))?;
+        std::fs::File::create(dir.join(&n))
+            .and_then(|mut w| std::io::copy(&mut r, &mut w))
+            .map_err(|e| format!("cab: {n}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// One .cab → the library's <name>.tar.gz. Blocking.
+fn pack_cab(name: &str, cab: &[u8]) -> Result<Packed, String> {
+    let ex = crate::work_dir().join(format!("drvex.{name}"));
+    let _ = std::fs::remove_dir_all(&ex);
+    let r = uncab(cab, &ex).and_then(|()| pack(name, &ex));
+    let _ = std::fs::remove_dir_all(&ex);
+    r
+}
+
+/// One run at a time (two would unpack into the same folders).
+static NIC_RUN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// Every package of NIC_PACKAGES into the library → (added, what failed and why): one that Microsoft no longer has does
+/// not keep the others out. A package already there keeps its targets; the same files give the same sha256, so no PC
+/// installs it again. Blocking.
+fn add_nic_packages(st: &SharedState) -> Result<(Vec<&'static str>, Vec<String>), String> {
+    let _run = NIC_RUN
+        .try_lock()
+        .ok_or("the network-card drivers are being downloaded already")?;
+    let cabs: Vec<Result<Vec<u8>, String>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = NIC_PACKAGES
+            .iter()
+            .map(|p| s.spawn(|| fetch_nic(p)))
+            .collect();
+        jobs.into_iter()
+            .map(|j| j.join().unwrap_or_else(|_| Err("download failed".into())))
+            .collect()
+    });
+    let (mut added, mut failed) = (Vec::new(), Vec::new());
+    for (p, cab) in NIC_PACKAGES.iter().zip(cabs) {
+        let r = cab.and_then(|cab| {
+            let (sha, size, ids, _) = pack_cab(p.name, &cab)?;
+            st.db
+                .put_driver(p.name, &sha, size, &ids, crate::now_secs() as i64)
+                .map_err(|e| format!("{}: {e}", p.name))
+        });
+        match r {
+            Ok(()) => {
+                tracing::info!("driver package {}: from Microsoft's Update Catalog", p.name);
+                added.push(p.name);
+            }
+            Err(e) => {
+                tracing::warn!("driver package {e}");
+                failed.push(e);
+            }
+        }
+    }
+    if added.is_empty() {
+        return Err(failed.join("; "));
+    }
+    Ok((added, failed))
+}
+
+/// POST /api/drivers/nic-common — download the signed drivers of common Realtek and Intel network cards from
+/// Microsoft's Update Catalog into the library (the server needs internet; a few seconds).
+#[utoipa::path(post, path = "/api/drivers/nic-common", tag = "Drivers", responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn nic_common(State(st): State<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let (added, failed) = tokio::task::spawn_blocking(move || add_nic_packages(&st))
+        .await
+        .map_err(ise)?
+        .map_err(bad)?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "packages": added, "failed": failed}),
+    ))
 }
 
 /// GET /api/drivers — packages + which known machines get each (hardware reported by their stage, group, all).
@@ -525,6 +730,7 @@ async fn for_machine(
     upload_start,
     upload_chunk,
     upload_done,
+    nic_common,
     set_targets,
     delete,
     for_machine
