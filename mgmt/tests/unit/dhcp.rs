@@ -465,10 +465,13 @@ async fn any_free_port_is_never_shared() {
     ports.dedup();
     assert_eq!(ports.len(), n, "two sockets were given the same port");
     // The named listeners still can be bound twice (an Apply binds the new one before the old one stops).
-    let named = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, ports[0]);
+    // Another test may take one of the freed ports at once: any of them will do.
     drop(socks);
-    let a = udp(named, "", false).unwrap();
-    let b = udp(named, "", false).unwrap();
+    let twice = |port: &u16| {
+        let named = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, *port);
+        Some((udp(named, "", false).ok()?, udp(named, "", false).ok()?))
+    };
+    let (a, b) = ports.iter().find_map(twice).unwrap();
     assert_eq!(a.local_addr().unwrap(), b.local_addr().unwrap());
 }
 
