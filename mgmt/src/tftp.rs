@@ -89,7 +89,12 @@ fn load(name: &str, server: Ipv4Addr) -> Result<Cow<'static, [u8]>, String> {
         "sb/snponly-shim.efi" => Ok(Cow::Borrowed(crate::boot::sb_shim_efi())),
         "sb/snponly.efi" => Ok(Cow::Borrowed(crate::boot::sb_ipxe_efi())),
         "autoexec.ipxe" | "sb/autoexec.ipxe" => Ok(Cow::Owned(
-            autoexec(server, !crate::boot::pc_menu_off()).into_bytes(),
+            autoexec(
+                server,
+                !crate::boot::pc_menu_off(),
+                crate::boot::boot_debug_on(),
+            )
+            .into_bytes(),
         )),
         other => Err(format!(
             "TFTP serves only the iPXE binaries (asked {other:?}); other files go over HTTP"
@@ -120,13 +125,23 @@ fn shim_extra(name: &str) -> bool {
 /// "Boot menu on the PCs" off (`menu` false): no shell either when the network or the server does not answer — said
 /// on the screen, then tried again, for as long as it takes; a boot that failed further on comes back here too. (The
 /// legacy BIOS build's embedded bios.ipxe still ends in a shell when it cannot fetch this script.)
-fn autoexec(server: Ipv4Addr, menu: bool) -> String {
+/// `debug` (Settings, off by default): the PC also says what it found, see boot::NIC_STATUS.
+fn autoexec(server: Ipv4Addr, menu: bool, debug: bool) -> String {
+    // The card is looked at before DHCP too: without one the script never gets past that line.
+    let (card, nic) = if debug {
+        (
+            "isset ${net0/mac} || echo NIC driver: NOT FOUND\n",
+            format!("{}echo Downloading boot menu...\n", crate::boot::NIC_STATUS),
+        )
+    } else {
+        ("", String::new())
+    };
     if !menu {
         return format!(
             "#!ipxe\n\
              :net\n\
-             isset ${{net0/ip}} && ifopen net0 || ifconf -c dhcp || ifconf -c dhcp || goto wait\n\
-             chain --autofree http://{server}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}} ||\n\
+             {card}isset ${{net0/ip}} && ifopen net0 || ifconf -c dhcp || ifconf -c dhcp || goto wait\n\
+             {nic}chain --autofree http://{server}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}} ||\n\
              :wait\n\
              echo Broom: nothing booted (no answer from the network or the server) - trying again\n\
              sleep 5 ||\n\
@@ -134,7 +149,8 @@ fn autoexec(server: Ipv4Addr, menu: bool) -> String {
         );
     }
     format!(
-        "#!ipxe\nisset ${{net0/ip}} && ifopen net0 || ifconf -c dhcp || ifconf -c dhcp || shell\nchain http://{server}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}} || shell\n"
+        "#!ipxe\n{card}isset ${{net0/ip}} && ifopen net0 || ifconf -c dhcp || ifconf -c dhcp || shell\n\
+         {nic}chain http://{server}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}} || shell\n"
     )
 }
 

@@ -503,6 +503,7 @@ pub(crate) fn is_public(method: &axum::http::Method, path: &str) -> bool {
         "/boot/diskless",
         "/boot/maint",
         "/api/boot/local",
+        "/api/bootlog",
         "/broom-capture",
         "/api/cache-list",
         "/api/drivers/for",

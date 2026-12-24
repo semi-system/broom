@@ -17,6 +17,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/config", get(get_config))
         .route("/api/config/timeout", post(set_timeout))
         .route("/api/config/boot-menu", post(set_boot_menu))
+        .route("/api/config/boot-debug", post(set_boot_debug))
         .route("/api/config/zram-reserve", post(set_zram_reserve))
         .route("/api/config/alert", post(set_alert))
         .route("/api/config/ssd", post(set_ssd))
@@ -92,6 +93,7 @@ async fn get_config(State(st): State<SharedState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "boot_timeout": crate::db::num(&*st.db, "boot_timeout", 3u64),
         "pc_boot_menu": crate::boot::pc_menu(&st),
+        "boot_debug": crate::boot::boot_debug(&st),
         "zram_reserve_mb": crate::db::num(&*st.db, "zram_reserve_mb", 2048u64),
         "alert_pct": crate::db::num(&*st.db, "alert_pct", 80u64),
         "ssd_room_gb": room,
@@ -213,6 +215,18 @@ async fn set_timeout(
 #[derive(Deserialize, utoipa::ToSchema)]
 struct BootMenu {
     on: bool,
+}
+
+/// POST /api/config/boot-debug {on} — the boot debug screen (off by default): the PCs say what each boot step found and
+/// wait for it to be read, and their network card goes to the Logs page (boot.rs).
+#[utoipa::path(post, path = "/api/config/boot-debug", tag = "System", request_body = BootMenu, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn set_boot_debug(
+    State(st): State<SharedState>,
+    Json(b): Json<BootMenu>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    crate::boot::set_boot_debug(&st, b.on).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tracing::info!("boot debug screen: {}", if b.on { "on" } else { "off" });
+    Ok(ok())
 }
 
 /// POST /api/config/boot-menu {on} — the boot menu on the PCs (on by default). Off: no menu and no shell there; each
@@ -610,6 +624,7 @@ async fn restart(st: &SharedState) -> Result<Json<serde_json::Value>, (StatusCod
     get_config,
     set_timeout,
     set_boot_menu,
+    set_boot_debug,
     set_zram_reserve,
     set_alert,
     set_ssd,

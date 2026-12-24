@@ -144,6 +144,37 @@ fi
 for m in ntfs3 vfat nls_cp437 nls_iso8859_1 nls_utf8 efivarfs; do modprobe $m 2>/dev/null; done
 udevadm settle 2>/dev/null
 log "stage of $NAME started (devices ready)"
+# Boot debug screen on (Settings; broom.debug=1).
+# What this Linux stage itself sees: a PCI network card, and whether a kernel driver is bound to it.
+# A card with no driver often has no interface name yet, so the PCI device is checked as well as /sys/class/net.
+# Windows' own driver is later, after this stage hands the disk to Windows.
+case " $(cat /proc/cmdline) " in *" broom.debug=1 "*)
+  nic_seen=0
+  for d in /sys/bus/pci/devices/*; do
+    [ -f "$d/class" ] || continue
+    case "$(cat "$d/class")" in 0x0200*|0x0280*) ;; *) continue;; esac
+    nic_seen=1
+    id="PCI VEN_$(cut -c3- "$d/vendor") DEV_$(cut -c3- "$d/device")"
+    if [ -e "$d/driver" ]; then
+      log "NIC $id: driver found ($(basename "$(readlink -f "$d/driver")"))"
+    else
+      log "NIC $id: driver not found"
+    fi
+  done
+  for n in /sys/class/net/*; do
+    [ -e "$n" ] || continue
+    nic=${n##*/}
+    [ "$nic" = lo ] && continue
+    case "$(readlink -f "$n/device" 2>/dev/null)" in */pci*) continue;; esac
+    nic_seen=1
+    if [ -e "$n/device/driver" ]; then
+      log "NIC $nic: driver found ($(basename "$(readlink -f "$n/device/driver")"))"
+    else
+      log "NIC $nic: driver not found"
+    fi
+  done
+  [ "$nic_seen" = 1 ] || log "NIC: driver not found"
+;; esac
 
 # Local disk: internal only — not removable, not on USB (an external USB HDD/SSD often reports removable=0), size > 0.
 part(){ case "$1" in *[0-9]) echo "/dev/${1}p$2";; *) echo "/dev/$1$2";; esac; }
@@ -686,15 +717,17 @@ if [ -n "$MAC" ] && wget -q -T 10 -O /run/broom-drv.txt --post-file=/run/broom-h
   while read -r n h; do
     [ -n "$n" ] || continue
     if [ "$(cat drivers/$n.sha256 2>/dev/null)" != "$h" ] || [ ! -f drivers/$n.tar.gz ]; then
-      log "driver $n: downloading"
+      log "driver $n: found, downloading"
       rm -rf drivers/$n drivers/$n.sha256 drivers/$n.tmp drivers/$n.tar.gz; mkdir -p drivers/$n.tmp
       # Checked against the server's sha256 BEFORE extracting: Windows installs these as SYSTEM.
       if wget -q -O drivers/$n.tar.gz "http://$SRV/tftp/broom-drivers/$n.tar.gz" \
          && [ "$(sha256sum drivers/$n.tar.gz | cut -c1-64)" = "$h" ] && tar -xzf drivers/$n.tar.gz -C drivers/$n.tmp; then
-        mv drivers/$n.tmp drivers/$n && echo "$h" > drivers/$n.sha256
+        mv drivers/$n.tmp drivers/$n && echo "$h" > drivers/$n.sha256 && log "driver $n: downloaded"
       else
-        rm -rf drivers/$n.tmp drivers/$n.tar.gz; log "driver $n: download failed or sha256 mismatch (retried next boot)"
+        rm -rf drivers/$n.tmp drivers/$n.tar.gz; log "driver $n: not downloaded (sha256 mismatch or download failed; retried next boot)"
       fi
+    else
+      log "driver $n: found, already downloaded"
     fi
     [ -f drivers/$n.sha256 ] && echo "$n $h" >> /run/broom-drv-have.txt
   done < /run/broom-drv.txt
@@ -702,11 +735,15 @@ if [ -n "$MAC" ] && wget -q -T 10 -O /run/broom-drv.txt --post-file=/run/broom-h
     [ -f "$f" ] || continue; n=${f##*/}; n=${n%.sha256}
     grep -q "^$n " /run/broom-drv.txt || { rm -rf drivers/$n "$f" drivers/$n.tar.gz; log "driver $n: removed"; }
   done
-  log "drivers: $(grep -c . /run/broom-drv.txt) package(s) for this machine, $(grep -c . /run/broom-drv-have.txt) ready"
+  if [ -s /run/broom-drv.txt ]; then
+    log "drivers: $(grep -c . /run/broom-drv.txt) package(s) found for this machine, $(grep -c . /run/broom-drv-have.txt) downloaded"
+  else
+    log "drivers: none found for this machine"
+  fi
   # Signature of the packages here (the driver layer is made for one); none → empty.
   DRV=""; [ -s /run/broom-drv-have.txt ] && DRV=$(sha256sum /run/broom-drv-have.txt | cut -c1-16)
 else
-  log "drivers: server did not answer -> keeping the current ones"; DRV=keep
+  log "drivers: server did not answer, download status unknown -> keeping the current ones"; DRV=keep
 fi
 # The extracted folders Windows installs from are on BROOMWIN, writable by the guest → extracted again from the checked
 # archives (server's list when it answered, else the stored sha256) each time Windows is to install them.

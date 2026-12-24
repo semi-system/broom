@@ -3,6 +3,7 @@ async function loadCafe(){
   j('/api/config').then(c=>{const t=document.getElementById('timeout'),z=document.getElementById('zram_reserve');
     if(t)t.value=c.boot_timeout;if(z)z.value=c.zram_reserve_mb;
     const pm=document.getElementById('pc_menu');if(pm)pm.checked=c.pc_boot_menu!==false;
+    const bd=document.getElementById('boot_debug');if(bd)bd.checked=!!c.boot_debug;
     const al=document.getElementById('alert_pct');if(al)al.value=c.alert_pct;
     for(const k of ['room','warn','reboot']){const e=document.getElementById('ssd_'+k);if(e)e.value=c['ssd_'+k+'_gb'];}
     const pf=document.getElementById('ssd_pagefile');if(pf)pf.value=c.pagefile_gb;

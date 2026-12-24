@@ -53,6 +53,9 @@
     <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="boot_menu_on_the_pcs">Boot menu on the PCs</h2>
     <div class="form-check form-switch mb-3"><input class="form-check-input" type="checkbox" role="switch" id="pc_menu" data-change="setPcMenu">
       <label class="form-check-label" for="pc_menu" data-i18n="show_the_boot_menu">Show the boot menu</label></div>
+    <div class="form-check form-switch mb-3"><input class="form-check-input" type="checkbox" role="switch" id="boot_debug" data-change="setBootDebug">
+      <label class="form-check-label" for="boot_debug" data-i18n="boot_debug_screen">Boot debug screen</label>
+      <div class="form-text" data-i18n="boot_debug_screen_help">For finding out why a PC does not boot: it says whether its network card and boot files were found, and reports the card to Logs. Each boot takes up to 13 seconds longer.</div></div>
     <label class="form-label small mb-1" for="timeout" data-i18n="countdown">Countdown</label>
     <div class="d-flex flex-wrap gap-2 align-items-center"><input class="form-control form-control-sm" id="timeout" type="number" min="0" max="3600" style="width:90px"> <span data-i18n="seconds">seconds</span>
       <button class="btn btn-sm btn-outline-primary" data-click="setTimeout_" data-i18n="save">Save</button> <span id="to_msg" class="msg"></span></div>

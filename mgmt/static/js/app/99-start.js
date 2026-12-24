@@ -23,7 +23,7 @@ const ACTIONS={
   loadDrivers,uploadDriver,saveDrvTargets,delDriver,
   loadGroups,editGroup,closeGroup,saveGroup,createGroup,renameGroup,deleteGroup,saveNewMachines,
   loadServer,loadBench,loadBenchHist,logsReload,logsFollow,logsSearch,benchServer,benchRequest:()=>benchAsk(false),benchCancel:()=>benchAsk(true),bSelAll,
-  pkInstall,applyDhcp,applyHostIp,rollbackHostIp,savePw,saveCafe,updCheck,updNow,updTag,updAuto,updSchedule,updUnschedule,updDismiss,setTimeout_,setPcMenu,tlsOn,tlsUpload,tlsSelfSigned,setZramReserve,setAlert,setSsd,gsMode,setGoldenStreams,logout,
+  pkInstall,applyDhcp,applyHostIp,rollbackHostIp,savePw,saveCafe,updCheck,updNow,updTag,updAuto,updSchedule,updUnschedule,updDismiss,setTimeout_,setPcMenu,setBootDebug,tlsOn,tlsUpload,tlsSelfSigned,setZramReserve,setAlert,setSsd,gsMode,setGoldenStreams,logout,
   remoteTo,rmGo,rmConnect,rmClose,rmBack,rmWallSize,rmWallFilter,rmWallPrev,rmWallNext,rmQuality,rmFull,rmSas,rmWin,rmAltTab,rmPaste,loadRemote,
 };
 

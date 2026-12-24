@@ -23,6 +23,8 @@ async function setTimeout_(){await j('/api/config/timeout',mk({seconds:+document
 async function setPcMenu(el){const on=el.checked;
   if(!on&&!await sure(_t('turn_the_boot_menu_on_the_pcs_off_every','Turn the boot menu on the PCs off?\n\nEvery PC then boots what the server holds for it, with no menu and no command line on its screen: the system chosen for it on the Devices page, else the automatic one of its group. A PC with nothing to boot waits and says so.'))){el.checked=true;return;}
   try{await j('/api/config/boot-menu',mk({on}));toast(on?_t('the_pcs_show_the_boot_menu_again','The PCs show the boot menu again'):_t('no_boot_menu_on_the_pcs_the_server_decid','No boot menu on the PCs: the server decides'));}catch(e){el.checked=!on;toast(e.message,true);}}
+async function setBootDebug(el){const on=el.checked;
+  try{await j('/api/config/boot-debug',mk({on}));toast(on?_t('boot_debug_screen_on','Boot debug screen on, from each PC\'s next start'):_t('boot_debug_screen_off','Boot debug screen off'));}catch(e){el.checked=!on;toast(e.message,true);}}
 async function setSsd(){const m=document.getElementById('ssd_msg');
   try{await j('/api/config/ssd',mk({room_gb:+v('ssd_room'),warn_gb:+v('ssd_warn'),reboot_gb:+v('ssd_reboot'),pagefile_gb:+v('ssd_pagefile')}));say(m,' ✓ saved');}
   catch(e){say(m,' ✗ '+e.message);}}

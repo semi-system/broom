@@ -795,10 +795,20 @@ pub(crate) fn nocloud_user_data(srv: &str) -> String {
 /// Drives 0x80 / 0x81 are let go first and on failure: a drive left hooked by a failed try (an installer DVD whose
 /// "press a key" passed unanswered, an unreachable disk) makes every later try in the same iPXE fail with "Address
 /// already in use" (seen live) until the PC restarts.
-fn boot_script(body: &str, what: &str) -> String {
+/// `debug` (Settings, off by default): it also says whether the server disk attached, and stays longer.
+fn boot_script(body: &str, what: &str, debug: bool) -> String {
     const UNHOOK: &str = "sanunhook --drive 0x80 ||\nsanunhook --drive 0x81 ||\n";
+    let (attach, failed, stay) = if debug {
+        (
+            "echo Attaching server disk...\necho If the disk attaches, the system starts and this screen goes away\n",
+            "echo Server disk not attached\n",
+            8,
+        )
+    } else {
+        ("", "", 5)
+    };
     format!(
-        "#!ipxe\n{UNHOOK}{body}\n:failed\n{UNHOOK}echo Could not boot {what} from the server\nsleep 5\n\
+        "#!ipxe\n{UNHOOK}{attach}{body}\n:failed\n{UNHOOK}{failed}echo Could not boot {what} from the server\nsleep {stay}\n\
          chain /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n"
     )
 }
@@ -1130,6 +1140,7 @@ pub(crate) fn boot_diskless(
             san_boot(&g.os, &iscsi_uri(st, &t))
         ),
         name,
+        crate::boot::boot_debug(st),
     ))
 }
 
@@ -1183,6 +1194,7 @@ pub(crate) fn boot_maint(
                         casper_script(name, &disk, &st.db.get_config("dhcp_server_ip", ""))
                     ),
                     &iso,
+                    crate::boot::boot_debug(st),
                 ));
             }
             let t = iso_iqn(st, &iso);
@@ -1197,6 +1209,7 @@ pub(crate) fn boot_maint(
                     iscsi_uri(st, &t)
                 ),
                 &iso,
+                crate::boot::boot_debug(st),
             ))
         }
         "boot" => {
@@ -1207,6 +1220,7 @@ pub(crate) fn boot_maint(
                     san_boot(&g.os, &disk)
                 ),
                 name,
+                crate::boot::boot_debug(st),
             ))
         }
         _ => Err("do: install or boot".into()),

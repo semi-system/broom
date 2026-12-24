@@ -316,6 +316,155 @@ pub(crate) fn pc_menu_off() -> bool {
     MENU_OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+// ---------- "Boot debug screen" (Settings page) ----------
+
+/// "1": the PCs say on their screen what each boot step found, and report the network card to the Logs page. Off (the
+/// default): the boot scripts carry none of it, and no boot waits for it.
+const BOOT_DEBUG_KEY: &str = "boot_debug";
+/// The setting as tftp.rs reads it (no database there): set at start (`boot_debug_init`) and with every change.
+static BOOT_DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn boot_debug(st: &SharedState) -> bool {
+    st.db.get_config(BOOT_DEBUG_KEY, "0") == "1"
+}
+
+pub(crate) fn boot_debug_init(st: &SharedState) {
+    BOOT_DEBUG.store(boot_debug(st), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// For autoexec.ipxe (tftp.rs).
+pub(crate) fn boot_debug_on() -> bool {
+    BOOT_DEBUG.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_boot_debug(st: &SharedState, on: bool) -> Result<(), String> {
+    st.db
+        .set_config(BOOT_DEBUG_KEY, if on { "1" } else { "0" })
+        .map_err(|e| e.to_string())?;
+    BOOT_DEBUG.store(on, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// With the boot debug screen on: what the PC shows once, from autoexec.ipxe, before the boot menu.
+/// `chip` is the driver iPXE itself opened (snp or undi on the builds Broom ships), not the Windows driver.
+/// A missing card, or a PCI id the firmware does not expose, must not stop the boot. ASCII: the iPXE font has no other letters.
+/// No `pciscan`: the legacy BIOS build leaves that command out.
+/// The same facts go to /api/bootlog, which the Logs page shows. imgfetch leaves the answer in memory, so it is freed
+/// before a later kernel boot (a leftover image would be handed over as an initrd). The screen then stays 8 seconds.
+/// `--timeout` is milliseconds: a silent HTTP server must not hold the boot. The boot continues either way.
+pub(crate) const NIC_STATUS: &str = "\
+echo\n\
+echo ===== Broom boot status =====\n\
+isset ${net0/mac} && echo NIC driver: FOUND  ${net0/chip} || echo NIC driver: NOT FOUND\n\
+echo MAC: ${net0/mac}\n\
+ifstat net0 ||\n\
+iseq ${net0/bustype} PCI && echo NIC PCI: VEN_${pci/${net0/busloc}.0.2} DEV_${pci/${net0/busloc}.2.2} SUBSYS_${pci/${net0/busloc}.44.2}${pci/${net0/busloc}.46.2} REV_${pci/${net0/busloc}.8.1} || echo NIC bus: ${net0/bustype}\n\
+iseq ${net0/bustype} PCI && imgfetch --timeout 5000 --name broomlog http://${next-server}/api/bootlog?mac=${net0/mac}&ip=${net0/ip}&chip=${net0/chip}&bus=${net0/bustype}&ven=${pci/${net0/busloc}.0.2}&dev=${pci/${net0/busloc}.2.2} || imgfetch --timeout 5000 --name broomlog http://${next-server}/api/bootlog?mac=${net0/mac}&ip=${net0/ip}&chip=${net0/chip}&bus=${net0/bustype} || echo Boot status was not sent to the server\n\
+imgfree broomlog ||\n\
+echo =============================\n\
+echo This screen stays 8 seconds\n\
+sleep 8 ||\n\
+";
+
+/// Last boot-screen report accepted from one MAC. A retry loop must not fill the Logs page.
+static BOOTLOG_AT: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn bootlog_text(s: Option<&String>, max: usize) -> String {
+    s.map(String::as_str)
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "._:-".contains(*c))
+        .take(max)
+        .collect()
+}
+
+/// GET /api/bootlog — the PC's iPXE reports what its boot screen showed. Public: iPXE has no session.
+/// The line is the one the Logs page lists. A bad MAC is ignored, and so is everything with the boot debug screen off.
+#[utoipa::path(get, path = "/api/bootlog", tag = "Boot", params(("mac" = Option<String>, Query), ("ip" = Option<String>, Query), ("chip" = Option<String>, Query), ("bus" = Option<String>, Query), ("ven" = Option<String>, Query), ("dev" = Option<String>, Query)), responses((status = 200, body = String, content_type = "text/plain")))]
+pub async fn bootlog(
+    State(st): State<SharedState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Query(q): Q,
+) -> &'static str {
+    if !boot_debug(&st) {
+        return "ignored\n";
+    }
+    let Some(mac) = q.get("mac").and_then(|m| crate::devices::norm_mac(m)) else {
+        return "ignored\n";
+    };
+    let now = crate::now_secs();
+    {
+        let mut seen = BOOTLOG_AT.lock();
+        if seen.get(&mac).is_some_and(|at| now.saturating_sub(*at) < 5) {
+            return "ok\n";
+        }
+        seen.insert(mac.clone(), now);
+        if seen.len() > 4096 {
+            seen.retain(|_, at| now.saturating_sub(*at) < 60);
+        }
+    }
+    let chip = bootlog_text(q.get("chip"), 32);
+    let bus = bootlog_text(q.get("bus"), 16);
+    let ven = bootlog_text(q.get("ven"), 8);
+    let dev = bootlog_text(q.get("dev"), 8);
+    let ip = bootlog_text(q.get("ip"), 16);
+    let chip = if chip.is_empty() {
+        "unnamed".to_string()
+    } else {
+        chip
+    };
+    let pci = if ven.is_empty() || dev.is_empty() {
+        String::new()
+    } else {
+        format!(" - PCI VEN_{ven} DEV_{dev}")
+    };
+    info!(
+        "boot screen - mac {mac} - ip {ip} - peer {} - NIC driver FOUND {chip} - bus {bus}{pci}",
+        peer.ip()
+    );
+    "ok\n"
+}
+
+/// Boot debug screen on: say on the PC whether each boot file downloaded, and tell the Windows stage
+/// (`broom.debug=1`) to say what it sees of the network card. Image scripts already stored by a publish are left as they are
+/// in the database; this only changes the script handed to the PC. A line that already handles its own failure is kept.
+pub(crate) fn with_download_status(bs: &str) -> String {
+    let mut out = String::new();
+    let mut added = false;
+    for line in bs.lines() {
+        let bare = !line.contains("||");
+        if bare && line.starts_with("kernel ") {
+            out.push_str("echo Downloading boot kernel...\n");
+            out.push_str(line);
+            out.push_str(" broom.debug=1 || goto dlfail\n");
+            out.push_str("echo Boot kernel downloaded\n");
+            added = true;
+        } else if bare && line.starts_with("initrd ") {
+            out.push_str("echo Downloading boot image...\n");
+            out.push_str(line);
+            out.push_str(" || goto dlfail\n");
+            out.push_str("echo Boot image downloaded\n");
+            added = true;
+        } else if bare && line == "boot" {
+            out.push_str("echo Boot files are ready. This screen stays 5 seconds\n");
+            out.push_str("sleep 5 ||\n");
+            out.push_str("boot || goto dlfail\n");
+            added = true;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if added {
+        out.push_str(
+            ":dlfail\necho Boot file download failed\nsleep 5\n\
+             chain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n",
+        );
+    }
+    out
+}
+
 pub(crate) fn set_pc_menu(st: &SharedState, on: bool) -> Result<(), String> {
     st.db
         .set_config(PC_MENU_KEY, if on { "1" } else { "0" })
@@ -671,6 +820,11 @@ pub async fn start(
             } else {
                 bs.replace("|| shell", "|| exit 1")
             };
+            let bs = if boot_debug(&st) {
+                format!("echo Starting {name}...\n{}", with_download_status(&bs))
+            } else {
+                bs + "\n"
+            };
             info!(
                 "client {who} started - mac {mac} - ip {ip} - hostname {h} - image {name} ({})",
                 i.os
@@ -691,7 +845,7 @@ pub async fn start(
                         .map(|m| m.len())
                 });
             format!(
-                "#!ipxe\nset broom-srv {}\nset broom-base {}\nset broom-strict {}\nset broom-lxgb {}\nset broom-wbgb {WB_GB}\nset broom-ssd {}\nset broom-hide {}\n{FREE_IMAGES}{}{bs}\n",
+                "#!ipxe\nset broom-srv {}\nset broom-base {}\nset broom-strict {}\nset broom-lxgb {}\nset broom-wbgb {WB_GB}\nset broom-ssd {}\nset broom-hide {}\n{FREE_IMAGES}{}{bs}",
                 // The server's address at boot time — boot scripts use ${broom-srv}, so changing the Server IP needs
                 // no republish.
                 st.db.get_config("dhcp_server_ip", ""),
@@ -1106,7 +1260,7 @@ fn boot_script(
 
 /// This module's routes for the OpenAPI document (openapi.rs).
 #[derive(utoipa::OpenApi)]
-#[openapi(paths(render, start, capture, diskless, maint, local))]
+#[openapi(paths(render, start, capture, diskless, maint, local, bootlog))]
 struct Api;
 
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {

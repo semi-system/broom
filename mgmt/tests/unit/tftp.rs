@@ -88,19 +88,46 @@ fn autoexec_chains_the_menu() {
             s.contains("chain http://10.0.0.12/boot.ipxe?mac=${net0/mac}&ip=${net0/ip}"),
             "{name}"
         );
+        assert!(
+            s.ends_with(" || shell\n") && !s.contains("NIC driver") && !s.contains("sleep"),
+            "{name}: no debug screen by default, and a menu that ends well leaves iPXE instead of opening its shell"
+        );
     }
 }
 
 /// "Boot menu on the PCs" off: no command line on the PC when the network or the server is silent — it tries again.
 #[test]
 fn autoexec_without_a_shell_when_the_pcs_have_no_menu() {
-    let s = super::autoexec(Ipv4Addr::new(10, 0, 0, 12), false);
+    let s = super::autoexec(Ipv4Addr::new(10, 0, 0, 12), false, false);
     assert!(s.starts_with("#!ipxe\n:net\nisset ${net0/ip} && ifopen net0 || ifconf -c dhcp ||"));
     assert!(s.contains(
         "chain --autofree http://10.0.0.12/boot.ipxe?mac=${net0/mac}&ip=${net0/ip} ||\n"
     ));
     assert!(!s.contains("shell") && s.ends_with("sleep 5 ||\ngoto net\n"));
-    assert!(super::autoexec(Ipv4Addr::new(10, 0, 0, 12), true).ends_with("|| shell\n"));
+    assert!(!s.contains("NIC driver") && !s.contains("/api/bootlog"));
+}
+
+/// The boot debug screen only adds lines: what boots, and what follows a failure, stays the same.
+#[test]
+fn autoexec_debug_screen() {
+    let ip = Ipv4Addr::new(10, 0, 0, 12);
+    for menu in [true, false] {
+        let (off, on) = (
+            super::autoexec(ip, menu, false),
+            super::autoexec(ip, menu, true),
+        );
+        let card = on.find("|| echo NIC driver: NOT FOUND\n").unwrap();
+        assert!(card < on.find("ifconf").unwrap(), "said before DHCP: {on}");
+        assert!(on.contains(crate::boot::NIC_STATUS) && on.contains("Downloading boot menu..."));
+        let mut rest = on.lines();
+        for l in off.lines() {
+            assert!(
+                rest.any(|o| o == l),
+                "{l:?} missing or out of order in {on}"
+            );
+        }
+        assert_eq!(off.lines().last(), on.lines().last());
+    }
 }
 
 #[tokio::test]

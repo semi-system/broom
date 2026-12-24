@@ -561,6 +561,7 @@ async fn main() {
     });
     auth::init_setup_token(&state);
     boot::pc_menu_init(&state);
+    boot::boot_debug_init(&state);
     // A server address change nobody confirmed (before DHCP/TFTP take the address).
     hostnet::on_start(&state);
     // Broom disks formatted here mounted again, before anything on them is served.
@@ -670,6 +671,7 @@ async fn main() {
         .route("/boot/diskless", get(boot::diskless)) // a diskless golden: the machine's own iSCSI disk
         .route("/boot/maint", get(boot::maint)) // a golden's maintenance machine: install from ISO / boot writable
         .route("/api/boot/local", axum::routing::post(boot::local)) // legacy BIOS: next boot → local disk, once
+        .route("/api/bootlog", get(boot::bootlog)) // boot debug screen: the PC's network card, for the Logs page
         .route("/broom-capture", get(capture_bin)) // this binary, for that stage
         .merge(update::routes()) // Settings → Update: self-update from GitHub releases
         .merge(images::routes()) // images, versions, upload, publish

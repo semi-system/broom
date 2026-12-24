@@ -760,8 +760,7 @@ fn stage_drivers_sync() {
     );
     let log = std::fs::read_to_string(d.join("log")).unwrap();
     assert!(
-        log.contains("driver bad: download failed")
-            && log.contains("driver nv: download failed or sha256 mismatch"),
+        log.contains("driver bad: not downloaded") && log.contains("driver nv: not downloaded"),
         "{log}"
     );
     let _ = std::fs::remove_dir_all(&d);
