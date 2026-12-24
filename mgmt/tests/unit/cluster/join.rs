@@ -24,7 +24,12 @@ fn typed_loosely_is_the_same_code() {
     ] {
         assert_eq!(normal(t), want, "{t}");
     }
-    for t in ["", "0123-4567-89AB", "0123-4567-89AB-CDEF-0", "0123-4567-89AB-CDE!"] {
+    for t in [
+        "",
+        "0123-4567-89AB",
+        "0123-4567-89AB-CDEF-0",
+        "0123-4567-89AB-CDE!",
+    ] {
         assert_eq!(normal(t), None, "{t}");
     }
 }
@@ -42,7 +47,11 @@ fn a_proof_fits_only_its_side_and_certificates() {
         i.check(now, &proof(code, Side::Joiner, &A, &MITM), &MITM, &B),
         Err(Refused::Wrong)
     );
-    assert_ne!(good, proof(code, Side::Primary, &A, &B), "not sent back as an answer");
+    assert_ne!(
+        good,
+        proof(code, Side::Primary, &A, &B),
+        "not sent back as an answer"
+    );
 }
 
 #[test]

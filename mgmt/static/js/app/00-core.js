@@ -54,7 +54,7 @@ function grpBoxes(id,on){const e=document.getElementById(id);if(!e)return;on=on|
 const grpTicked=id=>[...document.querySelectorAll('#'+CSS.escape(id)+' input:checked')].map(e=>e.value);
 
 // ---- tabs: load HTML fragments on demand (/ui/<page>) + only load data for the tab being viewed ----
-const loaders={machines:()=>{loadDispLists().catch(()=>{});loadSessionMarks().then(()=>curPage==='machines'&&allMachines.length&&renderMachines());return loadStatus();},remote:loadRemote,server:loadServer,devices:loadDevices,groups:loadGroups,images:loadImages,games:loadGames,diskless:loadDiskless,maintenance:loadMaint,drivers:loadDrivers,network:loadDhcp,windows:loadCafe,system:()=>{loadCafe();loadUsers();loadTls();loadUpdate();},benchmark:loadBench,diagnostics:loadDiag,logs:loadLogs,disks:loadServerDisks};
+const loaders={machines:()=>{loadDispLists().catch(()=>{});loadSessionMarks().then(()=>curPage==='machines'&&allMachines.length&&renderMachines());return loadStatus();},remote:loadRemote,server:loadServer,servers:loadServers,devices:loadDevices,groups:loadGroups,images:loadImages,games:loadGames,diskless:loadDiskless,maintenance:loadMaint,drivers:loadDrivers,network:loadDhcp,windows:loadCafe,system:()=>{loadCafe();loadUsers();loadTls();loadUpdate();},benchmark:loadBench,diagnostics:loadDiag,logs:loadLogs,disks:loadServerDisks};
 const fragCache={};
 let curPage=null;
 async function showPage(p){

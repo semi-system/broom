@@ -171,6 +171,8 @@ fn split_top<'a>(e: &'a str, sep: &str) -> Vec<&'a str> {
 const HTML_HELPERS: &[&str] = &[
     "act",
     "prioState",
+    "svState",
+    "svLink",
     "prioAddBox",
     "verPicks",
     "verCell",

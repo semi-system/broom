@@ -68,13 +68,7 @@ pub fn proof(code: &str, who: Side, joiner: &[u8; 32], primary: &[u8; 32]) -> [u
 }
 
 /// Is `got` that proof (compared in constant time).
-pub fn proves(
-    code: &str,
-    who: Side,
-    got: &[u8],
-    joiner: &[u8; 32],
-    primary: &[u8; 32],
-) -> bool {
+pub fn proves(code: &str, who: Side, got: &[u8], joiner: &[u8; 32], primary: &[u8; 32]) -> bool {
     use hmac::Mac;
     mac(code, who, joiner, primary).verify_slice(got).is_ok()
 }

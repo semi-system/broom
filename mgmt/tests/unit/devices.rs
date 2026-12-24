@@ -172,7 +172,9 @@ fn csv_parse_and_import_plan() {
 
 #[test]
 fn a_servers_address_is_no_pcs() {
-    let servers: Vec<Ipv4Addr> = ["10.0.0.11", "10.0.0.12"].map(|a| a.parse().unwrap()).into();
+    let servers: Vec<Ipv4Addr> = ["10.0.0.11", "10.0.0.12"]
+        .map(|a| a.parse().unwrap())
+        .into();
     let pc = |ip| m(1, "aa:00:00:00:00:01", Some("PC01"), ip);
     let e = not_a_server(&pc(Some("10.0.0.12")), None, &servers).unwrap_err();
     assert!(e.contains("10.0.0.12 is a Broom server's"), "{e}");

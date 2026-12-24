@@ -552,8 +552,10 @@ fn a_reserved_address_is_not_handed_out() {
 fn a_fixed_ip_that_is_the_servers_does_not_count() {
     let db = crate::db::open(":memory:").unwrap();
     db.set_config("dhcp_server_ip", "10.0.0.12").unwrap();
-    db.add_machine("aa:00:00:00:00:01", Some("10.0.0.12"), None).unwrap();
-    db.add_machine("aa:00:00:00:00:02", Some("10.0.0.52"), None).unwrap();
+    db.add_machine("aa:00:00:00:00:01", Some("10.0.0.12"), None)
+        .unwrap();
+    db.add_machine("aa:00:00:00:00:02", Some("10.0.0.52"), None)
+        .unwrap();
     let st = Store::load(&*db, 1000);
     assert!(!st.bindings.contains_key("aa:00:00:00:00:01"));
     assert!(st.bindings.contains_key("aa:00:00:00:00:02"));

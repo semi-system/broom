@@ -84,9 +84,10 @@ pub(crate) fn leads_others() -> bool {
 /// The addresses of Broom's servers — this one, and the others of its cluster: never a PC's.
 pub(crate) fn addresses(db: &dyn crate::db::Db) -> Vec<Ipv4Addr> {
     let own = db.get_config("dhcp_server_ip", "").trim().parse().ok();
-    let others: Vec<Ipv4Addr> = LIVE.lock().as_ref().map_or_else(Vec::new, |l| {
-        l.cluster.others().map(|m| m.addr).collect()
-    });
+    let others: Vec<Ipv4Addr> = LIVE
+        .lock()
+        .as_ref()
+        .map_or_else(Vec::new, |l| l.cluster.others().map(|m| m.addr).collect());
     own.into_iter().chain(others).collect()
 }
 
@@ -95,11 +96,7 @@ fn dir() -> PathBuf {
 }
 
 fn own_addr(st: &SharedState) -> Option<Ipv4Addr> {
-    st.db
-        .get_config("dhcp_server_ip", "")
-        .trim()
-        .parse()
-        .ok()
+    st.db.get_config("dhcp_server_ip", "").trim().parse().ok()
 }
 
 fn own_name() -> String {
@@ -155,7 +152,9 @@ pub fn load(st: &SharedState) {
         Ok(c) => c,
         Err(e) => {
             // A secondary's dhcp_mode is off (joining set it), so this server does not become a second DHCP server.
-            let e = format!("Servers: the cluster settings cannot be read ({e}): this server is on its own");
+            let e = format!(
+                "Servers: the cluster settings cannot be read ({e}): this server is on its own"
+            );
             return crate::notices::warn(st, "cluster", &e);
         }
     };
@@ -444,9 +443,9 @@ fn look(st: &SharedState, said: &mut String) {
     for (m, was, is) in news {
         let who = format!("Server {} ({})", m.name, m.addr);
         let text = match is {
-            State::Silent => format!(
-                "{who} is not answering: it is switched off, or the network to it is cut"
-            ),
+            State::Silent => {
+                format!("{who} is not answering: it is switched off, or the network to it is cut")
+            }
             State::LanDown => format!("{who}: its network cable to the PCs is out"),
             State::Newer => format!("{who} runs a later version of Broom: update this server"),
             State::Live if was != State::Never => {
@@ -479,7 +478,10 @@ fn pcs(st: &SharedState, own: Option<Ipv4Addr>) -> u32 {
         .filter(|p| p.connected)
         .map(|p| p.ip)
         // This server itself: the maintenance VM.
-        .filter(|ip| ip.parse::<Ipv4Addr>().is_ok_and(|a| !a.is_loopback() && Some(a) != own))
+        .filter(|ip| {
+            ip.parse::<Ipv4Addr>()
+                .is_ok_and(|a| !a.is_loopback() && Some(a) != own)
+        })
         .collect();
     let agents = crate::vnc::macs();
     if !agents.is_empty() {
@@ -512,7 +514,8 @@ async fn follow(st: SharedState, me: Arc<Identity>) {
         };
         asked = Some(Instant::now());
         for a in to {
-            let l = match link::call(&me, SocketAddr::from((a, PORT)), Some(pin), |_| Ask::List).await
+            let l = match link::call(&me, SocketAddr::from((a, PORT)), Some(pin), |_| Ask::List)
+                .await
             {
                 Ok((Answer::List(l), _)) => Some(l),
                 Ok((Answer::NotMember, _)) => None,
@@ -569,8 +572,13 @@ fn to_ask(asked: Option<Instant>) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
     }
     // Where its packets say it is, where the list says it is, and over the direct cable.
     let mut to = Vec::new();
-    let direct = p.link.filter(|_| c.member(&c.me).is_some_and(|m| m.link.is_some()));
-    for a in [last.map(|b| b.addr), Some(p.addr), direct].into_iter().flatten() {
+    let direct = p
+        .link
+        .filter(|_| c.member(&c.me).is_some_and(|m| m.link.is_some()));
+    for a in [last.map(|b| b.addr), Some(p.addr), direct]
+        .into_iter()
+        .flatten()
+    {
         if !to.contains(&a) {
             to.push(a);
         }
@@ -638,8 +646,12 @@ fn admit(
     addr: Ipv4Addr,
 ) -> Result<Answer, String> {
     if c.role() == Role::Secondary {
-        let p = c.member(&c.primary).map_or("?".into(), |p| p.addr.to_string());
-        return Err(format!("that server is not the primary — use the primary's address, {p}"));
+        let p = c
+            .member(&c.primary)
+            .map_or("?".into(), |p| p.addr.to_string());
+        return Err(format!(
+            "that server is not the primary — use the primary's address, {p}"
+        ));
     }
     if proto != beat::PROTO {
         return Err("the two servers run different versions of Broom — update both first".into());
@@ -676,10 +688,16 @@ fn admit(
     };
     let done = (|| {
         if !crate::tls::on_subnet_of(&own.addr.to_string(), &addr.to_string()) {
-            return Err(format!("{addr} is not on the primary's network ({})", own.addr));
+            return Err(format!(
+                "{addr} is not on the primary's network ({})",
+                own.addr
+            ));
         }
         let pcs = st.db.machines().map_err(|e| e.to_string())?;
-        if let Some(pc) = pcs.iter().find(|p| p.ip.as_deref() == Some(&*addr.to_string())) {
+        if let Some(pc) = pcs
+            .iter()
+            .find(|p| p.ip.as_deref() == Some(&*addr.to_string()))
+        {
             return Err(format!(
                 "{addr} is the fixed address of {} — change it on the primary's Devices page first",
                 pc.hostname.as_deref().unwrap_or(&pc.mac)
@@ -795,9 +813,7 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
 /// POST /api/cluster/invite (owner) — a one-time code for one more server; the first one makes this server the primary
 /// of a new cluster. A new code ends the one before.
 #[utoipa::path(post, path = "/api/cluster/invite", tag = "Servers", responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
-async fn invite(
-    Extract(st): Extract<SharedState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+async fn invite(Extract(st): Extract<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
     let _one = BUSY.lock().await;
     if secondary() {
         return Err(bad("only the primary can add a server"));
@@ -976,7 +992,10 @@ async fn edit_web(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let link = b.link.as_deref().map(str::trim).filter(|l| !l.is_empty());
     let link: Option<Ipv4Addr> = link
-        .map(|l| l.parse().map_err(|_| bad(format!("{l:?} is not an IPv4 address"))))
+        .map(|l| {
+            l.parse()
+                .map_err(|_| bad(format!("{l:?} is not an IPv4 address")))
+        })
         .transpose()?;
     as_primary(&st, |c| {
         let own = c.member(&c.me).ok_or(NOT_IN)?.addr.to_string();
@@ -1013,9 +1032,7 @@ async fn remove_web(
 /// POST /api/cluster/leave (owner) — this server goes on alone. A secondary tells its primary when it can (`told`:
 /// false = it could not: remove it there). A primary can only end a cluster that has no other server.
 #[utoipa::path(post, path = "/api/cluster/leave", tag = "Servers", responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
-async fn leave_web(
-    Extract(st): Extract<SharedState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+async fn leave_web(Extract(st): Extract<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
     let _one = BUSY.lock().await;
     if leads_others() {
         return Err(bad("remove the other servers first"));

@@ -1,0 +1,59 @@
+// ---- Servers page (cluster.rs): several Broom servers, who is alive ----
+let svNow=null,svEditId=null,svCode=null,svTimer=0;
+const svById=id=>(svNow?.servers||[]).find(s=>s.id===id);
+async function loadServers(){clearTimeout(svTimer);
+  if(curPage!=='servers')return;
+  try{svNow=await j('/api/cluster');renderServers();}catch(e){toast(e.message,true);}
+  svTimer=setTimeout(loadServers,document.hidden?15000:2000);}
+const SV_STATE={live:['success',()=>_t('sv_live','running')],lan_down:['danger',()=>_t('sv_lan_down','its cable to the PCs is out')],
+  silent:['danger',()=>_t('sv_silent','not answering')],never:['secondary',()=>_t('sv_never','not heard yet')],
+  newer:['warning',()=>_t('sv_newer','runs a later version: update this server')]};
+function svState(s){const [c,text]=SV_STATE[s.state]||SV_STATE.never;
+  return `<span class="badge text-bg-${esc(c)}">${esc(text())}</span>`+(s.state==='silent'&&s.lan_ago!=null?` <span class="small text-body-secondary">${esc(ago(s.lan_ago))}</span>`:'');}
+const ago=s=>s<120?s+' s':s<7200?Math.floor(s/60)+' min':Math.floor(s/3600)+' h';
+function svLink(s){if(!s.link)return '';
+  const up=s.me?null:s.link_ago!=null&&s.link_ago<6;
+  return `<span class="mono">${esc(s.link)}</span>${up==null?'':` <span class="badge ${up?'text-bg-success':'text-bg-danger'}">${esc(up?_t('sv_connected','connected'):_t('sv_not_connected','not connected'))}</span>`}`;}
+function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('sv_in'))return;
+  const lead=d.role==='primary',others=(d.servers||[]).filter(s=>!s.me);
+  $('sv_trouble').hidden=!d.trouble;$('sv_trouble').textContent=d.trouble||'';
+  $('sv_alone').hidden=d.in;$('sv_in').hidden=!d.in;
+  $('sv_not_ready').textContent=d.not_ready||'';$('sv_first').disabled=!!d.not_ready;
+  if(!d.in||!d.code_left)svCode=null;
+  $('sv_codebox').hidden=!svCode;
+  if(svCode){$('sv_codetext').textContent=svCode;
+    $('sv_codeleft').textContent=_t('sv_code_help','On the new server: Servers page, Join a cluster, with this address and this code:')+' '+d.addr+' · '+_t('sv_minutes_left','minutes left:')+' '+Math.ceil(d.code_left/60);}
+  if(!d.in){svClose();return;}
+  $('sv_more').hidden=!lead;$('sv_primary').hidden=lead;
+  $('sv_leave').hidden=lead&&others.length>0;
+  const p=d.servers.find(s=>s.primary);
+  if(p)$('sv_primary').href=location.protocol+'//'+p.addr+'/servers';
+  document.querySelector('#sv_list tbody').innerHTML=d.servers.map(s=>`<tr>
+    <td><b>${esc(s.name)}</b>${s.me?' <span class="badge text-bg-secondary">'+esc(_t('this_server','this server'))+'</span>':''}</td>
+    <td class="mono">${esc(s.addr)}</td><td>${esc(s.weight)}</td>
+    <td>${s.primary?'<span class="badge text-bg-primary">'+esc(_t('primary','primary'))+'</span>':esc(_t('secondary','secondary'))}</td>
+    <td>${svState(s)}</td><td>${svLink(s)}</td><td>${s.state==='live'?esc(s.pcs):''}</td><td class="mono small">${esc(s.version)}</td>
+    <td>${lead?`<div class="d-flex gap-1"><button class="btn btn-sm btn-outline-secondary" ${act('svEdit',s.id)}>${esc(_t('edit','Edit'))}</button>${s.me?'':` <button class="btn btn-sm btn-outline-danger" ${act('svRemove',s.id)}>${esc(_t('remove','Remove'))}</button>`}</div>`:''}</td></tr>`).join('');
+  if(svEditId&&!svById(svEditId))svClose();}
+async function svInvite(){try{const r=await j('/api/cluster/invite',mk({}));svCode=r.code;}catch(e){toast(e.message,true);}loadServers();}
+async function svJoin(){const m=document.getElementById('sv_jmsg'),b=document.getElementById('sv_join'),body={addr:v('sv_addr'),code:v('sv_code')};
+  if(svNow&&svNow.machines+svNow.images){
+    if(!await sure(_t('sv_join_replaces','This server has machines or images of its own. In a cluster every server has the data of the primary: once copying is available, they are replaced. Join?')))return;
+    body.replace=true;}
+  b.disabled=true;say(m,' ⏳');
+  try{await j('/api/cluster/join',mk(body));say(m,'');toast(_t('sv_joined','Joined'));}catch(e){say(m,' ✗ '+e.message);}
+  b.disabled=false;loadServers();}
+function svEdit(id){const s=svById(id);if(!s)return;svEditId=id;
+  document.getElementById('sv_etitle').textContent=s.name+' · '+s.addr;
+  document.getElementById('sv_weight').value=s.weight;document.getElementById('sv_link').value=s.link||'';
+  say(document.getElementById('sv_emsg'),'');document.getElementById('sv_edit').hidden=false;document.getElementById('sv_weight').focus();}
+function svClose(){svEditId=null;const e=document.getElementById('sv_edit');if(e)e.hidden=true;}
+async function svSave(){try{await j('/api/cluster/server',mk({id:svEditId,weight:Number(v('sv_weight'))||0,link:v('sv_link')||null}));svClose();toast(_t('saved','Saved'));}
+  catch(e){say(document.getElementById('sv_emsg'),' ✗ '+e.message);}loadServers();}
+async function svRemove(id){const s=svById(id);if(!s||!await sure(s.name+' ('+s.addr+'): '+_t('sv_remove_sure','take this server out of the cluster? It goes on alone, with its DHCP server off.')))return;
+  post('/api/cluster/remove',{id},'sv_msg',()=>s.name+' '+_t('sv_removed','removed'),loadServers);}
+async function svLeave(){const lead=svNow?.role==='primary';
+  if(!await sure(lead?_t('sv_end_sure','End the cluster? This server goes on alone, as before.'):_t('sv_leave_sure','Leave the cluster? This server goes on alone, with its DHCP server off.')))return;
+  try{const r=await j('/api/cluster/leave',mk({}));
+    if(!r.told)toast(_t('sv_not_told','Left. The primary did not answer: remove this server on its page too.'),true);}
+  catch(e){toast(e.message,true);}loadServers();}

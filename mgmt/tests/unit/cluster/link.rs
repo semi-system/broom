@@ -53,7 +53,10 @@ async fn a_client_without_a_certificate_is_refused() {
     let (cfg, _) = crate::tls::pinned_client(None);
     let tcp = TcpStream::connect(at).await.unwrap();
     let name = ServerName::from(at.ip());
-    if let Ok(mut s) = tokio_rustls::TlsConnector::from(cfg).connect(name, tcp).await {
+    if let Ok(mut s) = tokio_rustls::TlsConnector::from(cfg)
+        .connect(name, tcp)
+        .await
+    {
         // TLS 1.3: the client learns of the refusal with its first read.
         let _ = send(&mut s, &Ask::List).await;
         assert!(receive::<Answer>(&mut s).await.is_err());

@@ -164,8 +164,8 @@ impl Http {
     pub fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Resp {
         let port = if self.tls.is_some() { 443 } else { 80 };
         let to = self.to.unwrap_or(SRV);
-        let tcp = connect_to(to, self.from, port)
-            .unwrap_or_else(|e| panic!("connect {to}:{port}: {e}"));
+        let tcp =
+            connect_to(to, self.from, port).unwrap_or_else(|e| panic!("connect {to}:{port}: {e}"));
         tcp.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let mut s: Box<dyn ReadWrite> = match &self.tls {
             None => Box::new(tcp),

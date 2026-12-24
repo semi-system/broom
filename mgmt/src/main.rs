@@ -323,7 +323,7 @@ async fn events(
 }
 
 /// The web admin's pages (one URL each, + their fragment /ui/<page>).
-const PAGES: [&str; 17] = [
+const PAGES: [&str; 18] = [
     "disks",
     "diagnostics",
     "machines",
@@ -336,6 +336,7 @@ const PAGES: [&str; 17] = [
     "benchmark",
     "remote",
     "server",
+    "servers",
     "games",
     "diskless",
     "maintenance",

@@ -54,10 +54,22 @@ fn old_and_repeated_packets_are_dropped() {
     assert!(heard(&mut p, beat("a", 5, 9, Link::Lan), t));
     assert!(!heard(&mut p, beat("a", 5, 9, Link::Lan), t), "repeated");
     assert!(!heard(&mut p, beat("a", 5, 8, Link::Lan), t), "older");
-    assert!(heard(&mut p, beat("a", 5, 9, Link::Direct), t), "the other link's copy");
-    assert!(heard(&mut p, beat("a", 6, 1, Link::Lan), t), "started again");
-    assert!(!heard(&mut p, beat("a", 5, 10, Link::Lan), t), "from before the restart");
-    assert!(!heard(&mut p, beat("a", 5, 10, Link::Direct), t), "that too");
+    assert!(
+        heard(&mut p, beat("a", 5, 9, Link::Direct), t),
+        "the other link's copy"
+    );
+    assert!(
+        heard(&mut p, beat("a", 6, 1, Link::Lan), t),
+        "started again"
+    );
+    assert!(
+        !heard(&mut p, beat("a", 5, 10, Link::Lan), t),
+        "from before the restart"
+    );
+    assert!(
+        !heard(&mut p, beat("a", 5, 10, Link::Direct), t),
+        "that too"
+    );
     assert_eq!(p.last("a").unwrap().start, 6);
 }
 
@@ -78,8 +90,15 @@ fn silent_after_six_seconds_on_every_link() {
     assert_eq!(p.state("a", t), State::Never);
     heard(&mut p, beat("a", 5, 1, Link::Lan), t);
     heard(&mut p, beat("a", 5, 1, Link::Direct), at(3000));
-    assert_eq!(p.state("a", at(6500)), State::Live, "still heard on the direct cable");
-    assert_eq!(p.ago("a", Link::Lan, at(6500)), Some(Duration::from_millis(6500)));
+    assert_eq!(
+        p.state("a", at(6500)),
+        State::Live,
+        "still heard on the direct cable"
+    );
+    assert_eq!(
+        p.ago("a", Link::Lan, at(6500)),
+        Some(Duration::from_millis(6500))
+    );
     assert_eq!(p.state("a", at(8999)), State::Live);
     assert_eq!(p.state("a", at(9000)), State::Silent);
     assert!(heard(&mut p, beat("a", 6, 1, Link::Lan), at(20000)));
@@ -131,9 +150,15 @@ fn each_change_is_told_once() {
     let at = |s| t + Duration::from_secs(s);
     assert!(p.changes(&ids, t).is_empty(), "never heard is no news");
     heard(&mut p, beat("a", 5, 1, Link::Lan), t);
-    assert_eq!(p.changes(&ids, t), [("a".into(), State::Never, State::Live)]);
+    assert_eq!(
+        p.changes(&ids, t),
+        [("a".into(), State::Never, State::Live)]
+    );
     assert!(p.changes(&ids, at(3)).is_empty());
-    assert_eq!(p.changes(&ids, at(6)), [("a".into(), State::Live, State::Silent)]);
+    assert_eq!(
+        p.changes(&ids, at(6)),
+        [("a".into(), State::Live, State::Silent)]
+    );
     assert!(p.changes(&ids, at(60)).is_empty());
     // A server no longer in the cluster is forgotten.
     assert!(p.changes(&[], at(61)).is_empty());
