@@ -3,6 +3,7 @@
 // Adding MySQL/Postgres = a new file implementing `Db` + one branch in `open()`.
 use serde::Serialize;
 
+pub mod keys;
 mod sqlite;
 
 pub type DbResult<T> = Result<T, String>;

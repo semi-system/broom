@@ -250,6 +250,7 @@ impl Sqlite {
 
 impl Db for Sqlite {
     fn get_config(&self, key: &str, default: &str) -> String {
+        super::keys::check(key);
         // Cached statement: DHCP reads ~17 keys per packet.
         self.c()
             .prepare_cached("SELECT value FROM config WHERE key=?1")
@@ -263,6 +264,7 @@ impl Db for Sqlite {
         default: &str,
         f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
     ) -> DbResult<()> {
+        super::keys::check(key);
         // One connection behind one lock (self.c()) + an immediate transaction: no other write in between, from
         // this process or another one.
         let mut c = self.c();
@@ -284,10 +286,12 @@ impl Db for Sqlite {
     }
 
     fn delete_config(&self, key: &str) -> DbResult<()> {
+        super::keys::check(key);
         self.run("DELETE FROM config WHERE key=?1", [key])
     }
 
     fn set_config(&self, key: &str, value: &str) -> DbResult<()> {
+        super::keys::check(key);
         self.run(
             "INSERT INTO config(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [key, value],

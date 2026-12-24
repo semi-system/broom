@@ -107,7 +107,7 @@ fn db_files_owner_only() {
     std::fs::write(&p, b"").unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap(); // an older install
     let db = Sqlite::open(&p).unwrap();
-    db.set_config("x", "y").unwrap();
+    db.set_config("test:x", "y").unwrap();
     for f in [p.clone(), format!("{p}-wal")] {
         assert_eq!(
             std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
@@ -301,10 +301,13 @@ fn images_machines_leases() {
     db.delete_lease("m1").unwrap();
     assert!(db.leases().unwrap().is_empty());
 
-    db.set_config("k", "v1").unwrap();
-    db.set_config("k", "v2").unwrap();
+    db.set_config("test:k", "v1").unwrap();
+    db.set_config("test:k", "v2").unwrap();
     assert_eq!(
-        (db.get_config("k", ""), db.get_config("missing", "d")),
+        (
+            db.get_config("test:k", ""),
+            db.get_config("test:missing", "d")
+        ),
         ("v2".into(), "d".into())
     );
 }
@@ -430,7 +433,7 @@ fn json_edits_are_atomic() {
             let db = db.clone();
             std::thread::spawn(move || {
                 for i in 0..25 {
-                    super::super::edit_json(&*db, "list", |v: &mut Vec<String>| {
+                    super::super::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
                         v.push(format!("{t}-{i}"));
                         Ok::<(), String>(())
                     })
@@ -443,18 +446,18 @@ fn json_edits_are_atomic() {
     for t in threads {
         t.join().unwrap();
     }
-    let v: Vec<String> = serde_json::from_str(&db.get_config("list", "[]")).unwrap();
+    let v: Vec<String> = serde_json::from_str(&db.get_config("test:list", "[]")).unwrap();
     assert_eq!(v.len(), 200, "no edit lost");
-    let r = super::super::edit_json(&*db, "list", |v: &mut Vec<String>| {
+    let r = super::super::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
         v.clear();
         Err::<(), _>("refused")
     })
     .unwrap();
     assert_eq!(r, Err("refused"));
-    let v: Vec<String> = serde_json::from_str(&db.get_config("list", "[]")).unwrap();
+    let v: Vec<String> = serde_json::from_str(&db.get_config("test:list", "[]")).unwrap();
     assert_eq!(v.len(), 200, "a refused edit writes nothing");
-    db.set_config("broken", "not json").unwrap();
-    let r = super::super::edit_json(&*db, "broken", |v: &mut Vec<String>| {
+    db.set_config("test:broken", "not json").unwrap();
+    let r = super::super::edit_json(&*db, "test:broken", |v: &mut Vec<String>| {
         v.push("x".into());
         Ok::<(), String>(())
     });
@@ -463,7 +466,7 @@ fn json_edits_are_atomic() {
         "an unreadable value is an error, not an empty list"
     );
     assert_eq!(
-        db.get_config("broken", ""),
+        db.get_config("test:broken", ""),
         "not json",
         "and stays as it was"
     );
@@ -499,4 +502,14 @@ fn sessions() {
         .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
         .unwrap();
     assert_eq!(left, 1, "the expired s1 dropped");
+}
+
+/// A key nobody declared (db/keys.rs) would be copied to no server, or to the wrong ones: found by any debug run.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "db/keys.rs")]
+fn undeclared_key_is_refused() {
+    let _ = Sqlite::open(":memory:")
+        .unwrap()
+        .get_config("not_declared", "");
 }
