@@ -255,6 +255,7 @@ fn a_secondary_refuses_shared_writes() {
     let (a, b) = pair();
     a.add_machine(A, None, None).unwrap();
     a.add_image(&image("one")).unwrap();
+    a.put_lease(&lease(B, "10.0.0.9", 5)).unwrap();
     follow(&a, &b);
     let was = tables(&b);
     for r in [
@@ -269,8 +270,9 @@ fn a_secondary_refuses_shared_writes() {
     ] {
         assert!(r.unwrap_err().contains("secondary"));
     }
-    assert_eq!(tables(&b), was);
+    // An old lease goes when the primary drops it, without an error every ten minutes until then.
     assert_eq!(b.prune_leases(i64::MAX).unwrap(), 0);
+    assert_eq!(tables(&b), was);
     // What it had already is no change.
     b.set_config("boot_timeout", "3").unwrap();
 }

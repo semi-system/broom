@@ -513,3 +513,48 @@ fn undeclared_key_is_refused() {
         .unwrap()
         .get_config("not_declared", "");
 }
+
+/// In a cluster every change is on the disk before it is answered, also after a lease, which does not wait for it.
+#[test]
+fn a_server_in_a_cluster_waits_for_its_disk() {
+    use crate::db::{Lease, Mode};
+    let p = std::env::temp_dir().join(format!("broom-sync-{}.db", std::process::id()));
+    let gone = || {
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{s}", p.display()));
+        }
+    };
+    gone();
+    let open = || Sqlite::open(&p.to_string_lossy()).unwrap();
+    let sync = |d: &Sqlite| -> i64 {
+        d.c()
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap()
+    };
+    let lease = |d: &Sqlite| {
+        d.put_lease(&Lease {
+            mac: "aa:aa:aa:aa:aa:01".into(),
+            ip: None,
+            hostname: None,
+            expires: 5,
+        })
+        .unwrap()
+    };
+    let (normal, full) = (1, 2);
+    let d = open();
+    lease(&d);
+    assert_eq!(sync(&d), normal, "a server alone, as ever");
+    for mode in [Mode::Leads, Mode::Follows] {
+        d.set_mode(mode).unwrap();
+        assert_eq!(sync(&d), full);
+        lease(&d);
+        assert_eq!(sync(&d), full);
+    }
+    drop(d);
+    let d = open();
+    assert_eq!(sync(&d), full, "after a restart");
+    d.set_mode(Mode::Alone).unwrap();
+    assert_eq!(sync(&d), normal);
+    drop(d);
+    gone();
+}
