@@ -1,6 +1,5 @@
 # HA phase 1: server identity Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Broom knows which settings belong to one server and which to the whole cluster, and its DHCP replies and iPXE scripts can name other servers, with no change for a single server.
 
@@ -19,7 +18,7 @@
 - No new dependency, no new setting, no change to the web admin.
 - iPXE scripts are ASCII.
 - Comments explain why, in the style of the surrounding code; no phase or issue numbers in them.
-- Tests run in WSL, in **debug** (the key check is a `debug_assert!`): `cd /mnt/d/Windows/Desktop/code/broom/mgmt && CARGO_TARGET_DIR=~/broom-target cargo test`.
+- Tests run on Linux (or WSL), in **debug** (the key check is a `debug_assert!`): `cd mgmt && cargo test`.
 - Commits: Conventional Commits, no attribution trailer of any kind. When the phase is done, a comment on issue #19 says what was done and tested; no AI name there either.
 - Branch `feat/ha-server-identity`, made from `main` (not from `feat/nic-drivers`, which has an open PR).
 
