@@ -320,6 +320,11 @@ fn two_servers_join_and_watch_each_other() {
             });
         }
         assert_eq!(cluster(&t.a)["role"], "primary");
+        // It asks first; then the other one leaves the PCs to it.
+        until("one server answers", 10, || {
+            let l = dhcp.offers(MAC, 40, Duration::from_millis(500));
+            l.len() == 1 && l[0].siaddr.to_string() == SRV
+        });
         for (n, l) in [[2, 0, 0, 0, 9, 3], MAC].into_iter().enumerate() {
             let l = dhcp.offers(l, 30 + n as u32, Duration::from_secs(1));
             let from: Vec<_> = l.iter().map(|o| o.siaddr.to_string()).collect();
@@ -1621,6 +1626,10 @@ fn a_pc_goes_to_the_other_server() {
         until("home again", 10, || {
             tries(SRV, &pc.mac) == [SRV, SRV2] && tries(SRV2, &pc.mac) == [SRV, SRV2]
         });
+        until("the primary answers alone", 10, || {
+            let l = dhcp.offers(pc.mac6, 79, Duration::from_millis(500));
+            l.len() == 1 && l[0].siaddr.to_string() == SRV
+        });
         let l = dhcp.offers(pc.mac6, 78, Duration::from_secs(1));
         let from: Vec<_> = l.iter().map(|o| o.siaddr.to_string()).collect();
         assert_eq!(from, [SRV]);
@@ -2019,7 +2028,9 @@ fn disks_follow_the_new_primary() {
         save_games_at((&t.b, SRV2), &iqn, pc, "steam", 2, &data(4));
         apart(false);
         led_by(&t, SRV2, 20);
-        until("one version 3", 40, || has(&t.b, "steam", SRV));
+        until("one version 3", 40, || {
+            on(&t.b, "steam", SRV)["ver"] == 3 && has(&t.b, "steam", SRV)
+        });
         for to in [SRV, SRV2] {
             reads(to, &format!("{iqn}:games-steam.g3"), &data(4));
             reads(to, &format!("{iqn}:games-steam.g2"), &data(2));
