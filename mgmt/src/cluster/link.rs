@@ -1,6 +1,7 @@
 // cluster/link.rs — requests between the servers of a cluster: TLS 1.3 on TCP, both sides with a certificate of their
 // own, known to the other by its SHA-256 since the joining (names, issuers and dates mean nothing here). One request and
 // its answer per connection: 4 bytes of length, then JSON.
+use axum::extract::ws::Message;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -9,12 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use super::copy::{self, Mine, Part};
 use super::files::{Have, Item, What};
 use super::state::List;
 use crate::db::{Dump, Entry, Head, Report};
+use crate::vnc::Screen;
 
 /// Longest request of a caller that is not in the cluster (yet): any host of the LAN can be one.
 const MAX: usize = 256 << 10;
@@ -98,6 +102,13 @@ pub enum Ask {
     Own,
     /// Give the agents of these PCs (MAC) their commands: they are connected to the server asked.
     Tell(Vec<(String, String)>),
+    /// The screen of the PC whose agent is connected to the server asked: after `Ok` the connection is that (`frames`).
+    /// `start`: the viewer's first command. `thumb`: a small picture that gives way to somebody who controls the PC.
+    Screen {
+        mac: String,
+        start: String,
+        thumb: bool,
+    },
     /// From a primary to one of a higher rank: the numbers of its journal, to be compared.
     Meet { trail: Vec<(i64, i64)> },
     /// From the primary: be it, with this term. `head`: its last change.
@@ -144,6 +155,18 @@ pub enum Answer {
     No {
         why: String,
     },
+}
+
+/// What a caller gets: an answer, or a PC's screen.
+pub enum Reply {
+    Say(Answer),
+    Screen(Screen),
+}
+
+impl From<Answer> for Reply {
+    fn from(a: Answer) -> Reply {
+        Reply::Say(a)
+    }
 }
 
 /// Takes a caller with any certificate, but it must have one and hold its key: whose it is, is for the request to say.
@@ -249,6 +272,113 @@ async fn connect(
     }
 }
 
+// ---------- a PC's screen ----------
+
+/// Each side says that it is there this often, and gives the other one up after three times that without a sign of it.
+const SIGN: Duration = Duration::from_secs(5);
+/// The longest an agent can send (vnc.rs).
+const MAX_FRAME: usize = 16 << 20;
+/// Screens passed on at the same time.
+static SCREENS: Semaphore = Semaphore::const_new(256);
+/// They are opened a few at a time: a wall of them must not use up the connections a server may have.
+static OPENING: Semaphore = Semaphore::const_new(4);
+
+const THERE: u8 = 0;
+const PICTURE: u8 = 1;
+const COMMAND: u8 = 2;
+
+/// Pass pictures and commands on, both ways, until one side ends it or is not heard any more. A frame is its kind, 4
+/// bytes of length, and its bytes.
+async fn frames<S: AsyncRead + AsyncWrite>(
+    s: S,
+    mut out: Receiver<Message>,
+    into: Sender<Message>,
+    every: Duration,
+) {
+    let (mut rx, mut tx) = tokio::io::split(s);
+    let write = async {
+        let mut sign = tokio::time::interval(every);
+        loop {
+            let m = tokio::select! {
+                m = out.recv() => match m { Some(m) => m, None => return },
+                _ = sign.tick() => Message::Ping(Default::default()),
+            };
+            let (kind, b): (u8, &[u8]) = match &m {
+                Message::Binary(b) => (PICTURE, b),
+                Message::Text(t) => (COMMAND, t.as_bytes()),
+                _ => (THERE, &[]),
+            };
+            let mut head = [kind, 0, 0, 0, 0];
+            head[1..].copy_from_slice(&(b.len() as u32).to_be_bytes());
+            let all = async {
+                tx.write_all(&head).await?;
+                tx.write_all(b).await?;
+                tx.flush().await
+            };
+            if all.await.is_err() {
+                return;
+            }
+        }
+    };
+    let read = async {
+        loop {
+            let one = async {
+                let kind = rx.read_u8().await.map_err(|e| e.to_string())?;
+                let n = length(&mut rx, MAX_FRAME).await?;
+                let mut b = Vec::new();
+                let got = (&mut rx).take(n as u64).read_to_end(&mut b).await;
+                match got.is_ok_and(|g| g == n) {
+                    true => Ok((kind, b)),
+                    false => Err("the connection was cut".to_string()),
+                }
+            };
+            let Ok((kind, b)) = within(every * 3, one).await else {
+                return;
+            };
+            let m = match kind {
+                PICTURE => Message::Binary(b.into()),
+                COMMAND => match String::from_utf8(b) {
+                    Ok(t) => Message::Text(t.into()),
+                    Err(_) => return,
+                },
+                _ => continue,
+            };
+            if into.send(m).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = write => {}
+        _ = read => {}
+    }
+}
+
+/// The screen of a PC whose agent is connected to the server at `to` (`ask`: an Ask::Screen).
+pub async fn screen(
+    me: &Identity,
+    to: SocketAddr,
+    pin: [u8; 32],
+    ask: Ask,
+) -> Result<Screen, String> {
+    let _one = OPENING.acquire().await.map_err(|e| e.to_string())?;
+    let r = within(TIMEOUT, async {
+        let (mut s, _) = connect(me, to, Some(pin)).await?;
+        send(&mut s, &ask).await?;
+        let n = length(&mut s, MAX).await?;
+        match body(&mut s, n).await? {
+            Answer::Ok => Ok(s),
+            Answer::No { why } => Err(why),
+            a => Err(format!("{a:?}")),
+        }
+    });
+    let s = r.await.map_err(|e| format!("{to}: {e}"))?;
+    let (up, out) = tokio::sync::mpsc::channel(crate::vnc::QUEUE);
+    let (into, down) = tokio::sync::mpsc::channel(crate::vnc::QUEUE);
+    tokio::spawn(frames(s, out, into, SIGN));
+    Ok(Screen::new(down, up))
+}
+
 /// Ask the server at `to`: its answer and its certificate's SHA-256, which is `pin` when one is given. `ask` gets that
 /// SHA-256 before anything is sent.
 pub async fn call(
@@ -286,7 +416,7 @@ pub async fn call(
 
 /// Answer the servers that call on `l`, for ever. `member`: is this the SHA-256 of a member's certificate. `answer` gets
 /// the caller's.
-pub fn serve<F: Future<Output = Answer> + Send + 'static>(
+pub fn serve<F: Future<Output = impl Into<Reply> + Send> + Send + 'static>(
     l: TcpListener,
     me: &Identity,
     member: impl Fn([u8; 32]) -> bool + Send + Sync + 'static,
@@ -315,6 +445,7 @@ pub fn serve<F: Future<Output = Answer> + Send + 'static>(
             };
             let (tls, answer, member) = (tls.clone(), answer.clone(), member.clone());
             tokio::spawn(async move {
+                let mut held = Some(held);
                 let one = async {
                     let (mut s, who, ask) = within(TIMEOUT, async {
                         let mut s = tls.accept(tcp).await.map_err(|e| e.to_string())?;
@@ -331,7 +462,19 @@ pub fn serve<F: Future<Output = Answer> + Send + 'static>(
                         Ok((s, who, ask))
                     })
                     .await?;
-                    let a = answer(who, ask).await;
+                    let a = match answer(who, ask).await.into() {
+                        Reply::Say(a) => a,
+                        Reply::Screen(_) if !member(who) => return Err("not a member".into()),
+                        Reply::Screen(mut screen) => {
+                            let _one = SCREENS.try_acquire().map_err(|e| e.to_string())?;
+                            within(TIMEOUT, send(&mut s, &Answer::Ok)).await?;
+                            held.take();
+                            let (_, none) = tokio::sync::mpsc::channel(1);
+                            let down = std::mem::replace(&mut screen.down, none);
+                            frames(s, down, screen.up.clone(), SIGN).await;
+                            return Ok(());
+                        }
+                    };
                     within(TRANSFER, async {
                         send(&mut s, &a).await?;
                         if let Answer::Part(p) = &a {

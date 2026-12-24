@@ -16,24 +16,30 @@ async fn agents_and_viewers() {
     let mac = "aa:bb:cc:00:00:01";
     let (ta, mut agent_q) = mpsc::channel(QUEUE);
     let a1 = register(mac, "PC-01", None, ta);
+    let old;
     assert!(connected("AA:BB:CC:00:00:01"));
-    let (fmac, host, to_agent) = find("pc-01").expect("found by hostname, any case");
-    assert_eq!((fmac.as_str(), host.as_str()), (mac, "PC-01"));
-    assert!(find("pc-nobody").is_none());
     assert!(
         !to_viewer(mac, a1, Message::Binary(vec![1].into())),
         "nobody watching"
     );
 
-    let (v1, mut v1q) = mpsc::channel(QUEUE);
-    assert_eq!(attach(mac, 10, v1, false), Attach::Ok);
-    to_agent.send(start_msg(60, 0, false)).await.unwrap();
+    let Screen { down: mut v1q, .. } = {
+        let s = open(mac, start_msg(60, 0, false), false).await;
+        let mut s = s.expect("nobody watches it");
+        // Kept as somebody who still watches; its end comes below.
+        let left = Screen::new(
+            std::mem::replace(&mut s.down, mpsc::channel(1).1),
+            s.up.clone(),
+        );
+        old = Some(s);
+        left
+    };
     assert_eq!(
         text(agent_q.recv().await.unwrap()),
         r#"{"op":"start","q":60,"w":0,"codec":"jpeg"}"#
     );
     assert_eq!(
-        text(start_msg(80, 320, true)),
+        start_msg(80, 320, true),
         r#"{"op":"start","q":80,"w":320,"codec":"h264"}"#
     );
     assert!(to_viewer(mac, a1, Message::Binary(vec![1, 2].into())));
@@ -43,12 +49,16 @@ async fn agents_and_viewers() {
     let (v2, mut v2q) = mpsc::channel(QUEUE);
     assert_eq!(attach(mac, 11, v2, false), Attach::Ok);
     assert!(v1q.recv().await.is_none(), "replaced viewer closed");
-    assert!(!detach(mac, 10), "old viewer: agent keeps streaming");
+    drop(old);
+    assert!(
+        agent_q.try_recv().is_err(),
+        "old viewer: agent keeps streaming"
+    );
     assert!(to_viewer(mac, a1, Message::Binary(vec![3].into())));
     assert!(v2q.recv().await.is_some());
 
     // The machine's agent reconnects: the old connection's updates go nowhere and its end leaves the new one listed.
-    let (tb, _agent2_q) = mpsc::channel(QUEUE);
+    let (tb, mut agent2_q) = mpsc::channel(QUEUE);
     let a2 = register(mac, "PC-01", None, tb);
     assert!(
         v2q.recv().await.is_none(),
@@ -62,15 +72,25 @@ async fn agents_and_viewers() {
     let (v3, mut v3q) = mpsc::channel(QUEUE);
     assert_eq!(attach(mac, 12, v3, false), Attach::Ok);
     assert!(detach(mac, 12), "current viewer: the agent is told to stop");
+    drop(open(mac, "{}".into(), false).await.unwrap());
+    assert_eq!(text(agent2_q.recv().await.unwrap()), "{}");
+    assert_eq!(text(agent2_q.recv().await.unwrap()), r#"{"op":"stop"}"#);
     attach(mac, 13, mpsc::channel(QUEUE).0, false);
     unregister(mac, a2);
-    assert!(!connected(mac) && find("PC-01").is_none());
+    assert!(!connected(mac));
+    assert!(open(mac, "{}".into(), false).await.is_none());
     assert!(v3q.recv().await.is_none());
     assert_eq!(
         attach(mac, 14, mpsc::channel(QUEUE).0, false),
         Attach::Gone,
         "agent gone"
     );
+}
+
+/// Someone controls it.
+fn busy(mac: &str) -> bool {
+    let l = agents_here();
+    l.iter().any(|(m, a)| m == mac && a.busy)
 }
 
 /// The wall never pushes out someone controlling a machine: a thumbnail is refused (Busy) while a control view is on,

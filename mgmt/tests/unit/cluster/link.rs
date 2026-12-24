@@ -166,3 +166,104 @@ fn an_identity_is_kept_private_and_read_back() {
     std::fs::remove_dir_all(&d).unwrap();
     assert!(Identity::load(&d).is_err());
 }
+
+const TENTH: Duration = Duration::from_millis(100);
+
+/// Both ends of a screen that is passed on: what one side of `frames` gets to send, and what came out of it.
+fn end<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
+    s: S,
+) -> (
+    Sender<Message>,
+    Receiver<Message>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (to, out) = tokio::sync::mpsc::channel(16);
+    let (into, from) = tokio::sync::mpsc::channel(16);
+    (to, from, tokio::spawn(frames(s, out, into, TENTH)))
+}
+
+#[tokio::test]
+async fn a_screen_goes_both_ways() {
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let (to_a, mut from_a, _) = end(a);
+    let (to_b, mut from_b, b) = end(b);
+    let picture = Message::Binary(vec![7; 300_000].into());
+    to_a.send(picture.clone()).await.unwrap();
+    assert_eq!(from_b.recv().await, Some(picture));
+    let cmd = Message::Text("{\"op\":\"ack\"}".into());
+    to_b.send(cmd.clone()).await.unwrap();
+    assert_eq!(from_a.recv().await, Some(cmd));
+    // One side goes: so does the other.
+    drop(to_a);
+    assert_eq!(from_b.recv().await, None);
+    b.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_screen_ends_when_the_other_side_is_silent() {
+    // Both there and nothing to show: it stays.
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let (_to_a, _from_a, a) = end(a);
+    let (_to_b, _from_b, b) = end(b);
+    tokio::time::sleep(TENTH * 10).await;
+    assert!(!a.is_finished() && !b.is_finished());
+    // The other side hangs.
+    let (c, _hangs) = tokio::io::duplex(1 << 16);
+    let (_to_c, mut from_c, _) = end(c);
+    let end = tokio::time::timeout(TENTH * 50, from_c.recv()).await;
+    assert_eq!(end, Ok(None));
+}
+
+#[tokio::test]
+async fn a_frame_that_is_too_long_ends_it() {
+    let (a, mut b) = tokio::io::duplex(1 << 16);
+    let (_to, mut from, _) = end(a);
+    b.write_all(&[1, 0xff, 0xff, 0xff, 0xff]).await.unwrap();
+    assert_eq!(from.recv().await, None);
+}
+
+/// A screen does not count as one of the few connections a server may have, and only a member gets one.
+#[tokio::test]
+async fn screens_leave_room_for_requests() {
+    let (a, b, c) = (identity("a"), identity("b"), identity("c"));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (at, member) = (l.local_addr().unwrap(), a.sha);
+    let f = serve(
+        l,
+        &b,
+        move |who| who == member,
+        move |_, ask| async move {
+            if !matches!(ask, Ask::Screen { .. }) {
+                return Reply::Say(Answer::Ok);
+            }
+            // An agent that shows what it is told.
+            let (up, mut told) = tokio::sync::mpsc::channel(16);
+            let (show, down) = tokio::sync::mpsc::channel(16);
+            tokio::spawn(async move {
+                while let Some(m) = told.recv().await {
+                    let _ = show.send(m).await;
+                }
+            });
+            Reply::Screen(Screen::new(down, up))
+        },
+    );
+    tokio::spawn(f.unwrap());
+    let ask = || Ask::Screen {
+        mac: "m".into(),
+        start: "{}".into(),
+        thumb: true,
+    };
+    let mut open = Vec::new();
+    for i in 0..40 {
+        let mut s = screen(&a, at, b.sha, ask()).await.unwrap();
+        let hello = Message::Text(format!("{i}").into());
+        s.up.send(hello.clone()).await.unwrap();
+        assert_eq!(s.down.recv().await, Some(hello));
+        open.push(s);
+    }
+    assert_eq!(
+        call(&a, at, Some(b.sha), |_| Ask::List).await.unwrap().0,
+        Answer::Ok
+    );
+    assert!(screen(&c, at, b.sha, ask()).await.is_err(), "a stranger");
+}

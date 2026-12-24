@@ -379,7 +379,15 @@ fn begin(
     let st2 = st.clone();
     let member = |who| caller(&who).is_some();
     let served = link::serve(tcp, me, member, move |who, ask| {
-        answer(st2.clone(), who, ask)
+        let st = st2.clone();
+        async move {
+            match ask {
+                Ask::Screen { mac, start, thumb } if caller(&who).is_some() => {
+                    pcs::shown(&mac, start, thumb).await
+                }
+                ask => answer(st, who, ask).await.into(),
+            }
+        }
     })?;
     let stop = Arc::new(AtomicBool::new(false));
     let (stop2, id) = (stop.clone(), c.id.clone());
@@ -762,10 +770,7 @@ fn pcs(st: &SharedState, own: Option<Ipv4Addr>) -> u32 {
                 .is_ok_and(|a| !a.is_loopback() && Some(a) != own)
         })
         .collect();
-    let agents: Vec<String> = crate::vnc::agents_here()
-        .into_iter()
-        .map(|a| a.0)
-        .collect();
+    let agents: Vec<String> = crate::vnc::agents_here().into_iter().map(|a| a.0).collect();
     if !agents.is_empty() {
         let mut ip = std::collections::HashMap::new();
         for l in st.db.leases().unwrap_or_default() {

@@ -71,6 +71,11 @@ impl Ws {
         self.send(1, s.as_bytes());
     }
 
+    /// The page is left.
+    pub fn close(mut self) {
+        self.send(8, &[]);
+    }
+
     pub fn bin(&mut self, b: &[u8]) {
         self.send(2, b);
     }

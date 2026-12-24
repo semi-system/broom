@@ -41,7 +41,7 @@ pub fn routes() -> Router<SharedState> {
 
 /// Messages queued towards one side. Full = that side is not reading: updates are dropped (the agent waits for an
 /// ack anyway), so a stuck viewer or a flooding agent never grows the server's memory.
-const QUEUE: usize = 16;
+pub(crate) const QUEUE: usize = 16;
 /// The server pings each agent this often; nothing heard for 3× as long → the connection is dead (machine off).
 const PING: Duration = Duration::from_secs(30);
 /// A viewer message larger than this is dropped (input events are tiny; the clipboard text the admin pastes can be
@@ -113,13 +113,61 @@ fn to_viewer(mac: &str, id: u64, m: Message) -> bool {
     }
 }
 
-/// The machine named `host` (its hostname, any case) has an agent connected → (MAC, hostname, its queue).
-fn find(host: &str) -> Option<(String, String, mpsc::Sender<Message>)> {
-    AGENTS
-        .lock()
-        .iter()
-        .find(|(_, a)| a.host.eq_ignore_ascii_case(host))
-        .map(|(mac, a)| (mac.clone(), a.host.clone(), a.to_agent.clone()))
+/// A machine's screen, for one viewer: its updates, and the way to its agent.
+pub(crate) struct Screen {
+    pub down: mpsc::Receiver<Message>,
+    pub up: mpsc::Sender<Message>,
+    _watched: Option<Watched>,
+}
+
+impl Screen {
+    /// Of a machine whose agent is connected to another server (cluster/link.rs).
+    pub(crate) fn new(down: mpsc::Receiver<Message>, up: mpsc::Sender<Message>) -> Screen {
+        Screen {
+            down,
+            up,
+            _watched: None,
+        }
+    }
+}
+
+/// A viewer of an agent of this server.
+struct Watched {
+    mac: String,
+    id: u64,
+    to_agent: mpsc::Sender<Message>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if detach(&self.mac, self.id) {
+            let _ = self
+                .to_agent
+                .try_send(Message::Text("{\"op\":\"stop\"}".into()));
+        }
+    }
+}
+
+/// Watch machine `mac`, whose agent is connected to this server; `start` is sent to it first. None = someone controls
+/// it and this is only a thumbnail, or the agent is gone.
+pub(crate) async fn open(mac: &str, start: String, thumb: bool) -> Option<Screen> {
+    let to_agent = AGENTS.lock().get(mac)?.to_agent.clone();
+    let (q, down) = mpsc::channel::<Message>(QUEUE);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    if attach(mac, id, q, thumb) != Attach::Ok {
+        return None;
+    }
+    let watched = Watched {
+        mac: mac.to_string(),
+        id,
+        to_agent: to_agent.clone(),
+    };
+    to_agent.send(Message::Text(start.into())).await.ok()?;
+    Some(Screen {
+        down,
+        up: to_agent,
+        _watched: Some(watched),
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -367,7 +415,14 @@ async fn view(
     if !same_origin(&headers) {
         return (StatusCode::FORBIDDEN, "cross-site request").into_response();
     }
-    let Some((mac, host, to_agent)) = find(q.host.trim()) else {
+    let named = |p: crate::cluster::pcs::Pc| {
+        let a = p.agent?;
+        a.host
+            .eq_ignore_ascii_case(q.host.trim())
+            .then_some((p.mac, a.host, a.busy))
+    };
+    let mut all = crate::cluster::pcs::all(&st).into_values();
+    let Some((mac, host, busy)) = all.find_map(named) else {
         return (
             StatusCode::NOT_FOUND,
             format!("{}: no agent connected", q.host.trim()),
@@ -376,7 +431,7 @@ async fn view(
     };
     // A scaled-down view is a wall thumbnail: it never takes the machine from someone controlling it.
     let thumb = q.w.unwrap_or(0) > 0;
-    if thumb && busy(&mac) {
+    if thumb && busy {
         return (StatusCode::CONFLICT, format!("{host}: in use")).into_response();
     }
     let v = ViewSession {
@@ -387,7 +442,6 @@ async fn view(
         ),
         mac,
         host,
-        to_agent,
         thumb,
         peer,
     };
@@ -406,19 +460,9 @@ async fn view(
 struct ViewSession {
     mac: String,
     host: String,
-    to_agent: mpsc::Sender<Message>,
-    start: Message,
+    start: String,
     thumb: bool,
     peer: SocketAddr,
-}
-
-/// Someone is controlling `mac` (a full-size viewer).
-fn busy(mac: &str) -> bool {
-    AGENTS
-        .lock()
-        .get(mac)
-        .and_then(|a| a.viewer.as_ref())
-        .is_some_and(|v| !v.thumb)
 }
 
 /// What someone watching a machine may send to its agent: the stream's settings and their own mouse, keys and
@@ -452,33 +496,30 @@ pub(crate) fn viewer_command(text: &str) -> Option<String> {
     Some(out)
 }
 
-fn start_msg(q: u8, w: u16, h264: bool) -> Message {
+fn start_msg(q: u8, w: u16, h264: bool) -> String {
     let codec = if h264 { "h264" } else { "jpeg" };
-    Message::Text(format!("{{\"op\":\"start\",\"q\":{q},\"w\":{w},\"codec\":\"{codec}\"}}").into())
+    format!("{{\"op\":\"start\",\"q\":{q},\"w\":{w},\"codec\":\"{codec}\"}}")
 }
 
 async fn run_view(ws: WebSocket, v: ViewSession, gone: impl std::future::Future<Output = ()>) {
     let ViewSession {
         mac,
         host,
-        to_agent,
         start,
         thumb,
         peer,
     } = v;
-    let (vq, mut queue) = mpsc::channel::<Message>(QUEUE);
-    let vid = NEXT.fetch_add(1, Ordering::Relaxed);
     // Busy (someone took control between the check and now) / gone: the socket just closes; the wall retries later.
-    if attach(&mac, vid, vq, thumb) != Attach::Ok || to_agent.send(start).await.is_err() {
+    let Some(mut screen) = crate::cluster::pcs::screen(&mac, start, thumb).await else {
         return;
-    }
+    };
     // Thumbnails come and go with the wall's paging: only control sessions are worth a log line.
     if !thumb {
         tracing::info!("remote: {host} opened from {}", peer.ip());
     }
     let (mut tx, mut rx) = ws.split();
     let down = async {
-        while let Some(m) = queue.recv().await {
+        while let Some(m) = screen.down.recv().await {
             if tx.send(m).await.is_err() {
                 return;
             }
@@ -493,7 +534,7 @@ async fn run_view(ws: WebSocket, v: ViewSession, gone: impl std::future::Future<
                     let Some(cmd) = viewer_command(t.as_str()) else {
                         continue;
                     };
-                    if to_agent.send(Message::Text(cmd.into())).await.is_err() {
+                    if screen.up.send(Message::Text(cmd.into())).await.is_err() {
                         break;
                     }
                 }
@@ -511,9 +552,7 @@ async fn run_view(ws: WebSocket, v: ViewSession, gone: impl std::future::Future<
             }
         }
     }
-    if detach(&mac, vid) {
-        let _ = to_agent.try_send(Message::Text("{\"op\":\"stop\"}".into()));
-    }
+    drop(screen);
     if !thumb {
         tracing::info!("remote: {host} closed");
     }

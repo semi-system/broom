@@ -6,12 +6,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::link::{Answer, Ask, Identity};
+use super::link::{self, Answer, Ask, Identity, Reply};
 use super::{LIVE, data, tell};
 use crate::SharedState;
 use crate::iscsid::games;
 use crate::iscsid::golden::{self, MachineInfo};
 use crate::metrics::Metrics;
+use crate::vnc::Screen;
 
 /// What another server said counts this long: it says it every few seconds.
 const KEEP: Duration = Duration::from_secs(10);
@@ -219,15 +220,20 @@ const PASS_ON: Duration = Duration::from_secs(5);
 /// get it.
 pub(crate) async fn command(l: Vec<(String, String)>) -> Vec<Result<(), &'static str>> {
     let mut out = Vec::new();
-    let mut away: HashMap<String, Vec<(usize, (String, String))>> = HashMap::new();
+    // Server → their places in `l`, and the commands.
+    let mut away: HashMap<String, (Vec<usize>, Vec<_>)> = HashMap::new();
     for (i, (mac, cmd)) in l.into_iter().enumerate() {
         let mac = mac.to_lowercase();
         out.push(match server_of(&mac) {
-            None => Err("no Broom agent connected (off, still starting, or not running Broom's agent)"),
+            None => {
+                Err("no Broom agent connected (off, still starting, or not running Broom's agent)")
+            }
             Some(At::Here) if crate::vnc::command(&mac, &cmd) => Ok(()),
             Some(At::Here) => Err("the agent's connection is busy - try again"),
             Some(At::There(id)) => {
-                away.entry(id).or_default().push((i, (mac, cmd)));
+                let e = away.entry(id).or_default();
+                e.0.push(i);
+                e.1.push((mac, cmd));
                 Err("the server it is connected to did not pass it on - try again")
             }
         });
@@ -235,10 +241,9 @@ pub(crate) async fn command(l: Vec<(String, String)>) -> Vec<Result<(), &'static
     let Some(me) = identity().filter(|_| !away.is_empty()) else {
         return out;
     };
-    let each = away.into_iter().map(|(id, l)| {
+    let each = away.into_iter().map(|(id, (places, cmds))| {
         let me = me.clone();
         async move {
-            let cmds = l.iter().map(|(_, c)| c.clone()).collect();
             let ask = data::ask_member(&me, &id, || Ask::Tell(cmds));
             let got = match tokio::time::timeout(PASS_ON, ask).await {
                 Ok(Ok((Answer::Told(got), _))) => got,
@@ -248,7 +253,7 @@ pub(crate) async fn command(l: Vec<(String, String)>) -> Vec<Result<(), &'static
                 }
                 _ => Vec::new(),
             };
-            let all = l.into_iter().map(|(i, _)| i).zip(got);
+            let all = places.into_iter().zip(got);
             all.filter(|(_, ok)| *ok).map(|(i, _)| i).collect()
         }
     });
@@ -257,6 +262,38 @@ pub(crate) async fn command(l: Vec<(String, String)>) -> Vec<Result<(), &'static
         out[i] = Ok(());
     }
     out
+}
+
+/// PC `mac`'s screen (vnc.rs), whichever server its agent is connected to. None = there is none to be had now.
+pub(crate) async fn screen(mac: &str, start: String, thumb: bool) -> Option<Screen> {
+    let id = match server_of(mac)? {
+        At::Here => return crate::vnc::open(mac, start, thumb).await,
+        At::There(id) => id,
+    };
+    let me = identity()?;
+    let (pin, to) = super::member_at(LIVE.lock().as_ref()?, &id)?;
+    for a in to {
+        let ask = Ask::Screen {
+            mac: mac.into(),
+            start: start.clone(),
+            thumb,
+        };
+        match link::screen(&me, (a, super::PORT).into(), pin, ask).await {
+            Ok(s) => return Some(s),
+            Err(e) => tracing::debug!("cluster: the screen of {mac}: {e}"),
+        }
+    }
+    None
+}
+
+/// Another server's administrator watches PC `mac`.
+pub(super) async fn shown(mac: &str, start: String, thumb: bool) -> Reply {
+    match crate::vnc::open(mac, start, thumb).await {
+        Some(s) => Reply::Screen(s),
+        None => Reply::Say(Answer::No {
+            why: "it is in use, or not connected".into(),
+        }),
+    }
 }
 
 /// What the servers send the PC at `ip` now (sysmon.rs).

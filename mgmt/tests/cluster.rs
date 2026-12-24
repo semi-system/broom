@@ -1425,7 +1425,62 @@ fn the_primary_shows_every_servers_pcs() {
             seen(&t.a, two)["remote"] == false
         });
         assert_eq!(seen(&t.a, one)["remote"], true);
-        assert_eq!(t.a.get("/api/vnc/agents").json().as_array().unwrap().len(), 1);
+        assert_eq!(
+            t.a.get("/api/vnc/agents").json().as_array().unwrap().len(),
+            1
+        );
+    });
+}
+
+/// A PC's screen on the primary's Remote page while its agent is connected to the other server.
+#[test]
+fn the_primary_shows_every_servers_screens() {
+    use common::ws::{Msg, Ws};
+    sandbox("the_primary_shows_every_servers_screens", || {
+        let mut t = two("cl-screens");
+        let (pcs, _) = room(&mut t);
+        let pc = &pcs[1];
+        let mut agent = Agent::start(pc, SRV2, &agent_key(&t, pc)).unwrap();
+        until("its agent on the primary", 15, || {
+            seen(&t.a, pc)["remote"] == true
+        });
+        let s = Duration::from_secs;
+        let watch = |q: &str| Ws::open(&t.a, &format!("/api/vnc/view?host={}{q}", pc.name));
+        assert_eq!(
+            Ws::open(&Http::at(SRV), "/api/vnc/view?host=pc02").err(),
+            Some(401),
+            "signed out"
+        );
+        let mut v = watch("&q=70").unwrap();
+        let c = agent.command(10).unwrap();
+        assert_eq!((&c["op"], &c["q"]), (&json!("start"), &json!(70)));
+        let picture: Vec<u8> = pattern(200_000, 3);
+        agent.ws.bin(&picture);
+        assert_eq!(v.next(s(5)), Some(Msg::Bin(picture)));
+        // The viewer's own commands go on, others do not.
+        v.text(r#"{"op":"power","do":"shutdown","delay":0,"msg":""}"#);
+        v.text(r#"{"op":"mouse","x":5}"#);
+        assert_eq!(agent.command(5).unwrap(), json!({"op": "mouse", "x": 5}));
+        // Somebody controls it: said on the primary's wall, and a thumbnail does not push them out.
+        until("in use", 10, || {
+            t.a.get("/api/vnc/agents").json()[0]["busy"] == true
+        });
+        assert_eq!(watch("&w=320").err(), Some(409));
+        // Another one takes over.
+        let v2 = watch("").unwrap();
+        assert_eq!(v.next(s(5)), Some(Msg::Closed));
+        assert_eq!(agent.command(5).unwrap()["op"], "start");
+        v2.close();
+        assert_eq!(agent.command(5).unwrap(), json!({"op": "stop"}));
+        // The server it is connected to hangs: no picture that stands still for ever.
+        let mut v = watch("").unwrap();
+        assert_eq!(agent.command(5).unwrap()["op"], "start");
+        let b = t.srv_b.as_ref().unwrap();
+        b.signal(libc::SIGSTOP);
+        let at = Instant::now();
+        assert_eq!(v.next(s(25)), Some(Msg::Closed));
+        assert!(at.elapsed() < s(20), "{:?}", at.elapsed());
+        b.signal(libc::SIGCONT);
     });
 }
 
