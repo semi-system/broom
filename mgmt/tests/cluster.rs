@@ -1181,3 +1181,43 @@ fn what_a_server_had_before_is_kept() {
         assert!(n.contains(".aside"), "said to the admin: {n}");
     });
 }
+
+/// A disk deleted and made again under the same name, both with a version 1, while a PC of the second server still reads
+/// the old one: that PC keeps its own, the page says why the new one waits, and once the PC is gone nothing of the old
+/// disk is served any more.
+#[test]
+fn a_disk_made_again_waits_for_the_pcs() {
+    sandbox("a_disk_made_again_waits_for_the_pcs", || {
+        let mut t = two("cluster-again");
+        let pcs = add_pcs(1);
+        let id = ok(
+            &t.a,
+            "/api/machines",
+            json!({"mac": pcs[0].mac, "ip": pcs[0].ip.to_string(), "hostname": "pc01"}),
+        )["id"]
+            .as_i64()
+            .unwrap();
+        let iqn = iqn(&t.home_a);
+        let disk = json!({"name": "steam", "size_gb": 1, "letter": "G"});
+        let (one, two) = (pattern(1 << 20, 3), pattern(1 << 20, 5));
+        ok(&t.a, "/api/games/disk", disk.clone());
+        save_games(&t.a, &iqn, &pcs[0], id, "steam", 0, &one);
+        t.join();
+        until("the first disk", 30, || has(&t.a, "steam", SRV2));
+        let g1 = format!("{iqn}:games-steam.g1");
+        let mut old = Iscsi::login_at(SRV2, &g1).unwrap();
+
+        ok(&t.a, "/api/games/delete", json!({"name": "steam"}));
+        ok(&t.a, "/api/games/disk", disk);
+        save_games(&t.a, &iqn, &pcs[0], id, "steam", 0, &two);
+        until("the reason", 60, || {
+            let o = on(&t.a, "steam", SRV2);
+            o["why"].as_str().is_some_and(|w| w.contains("still use"))
+        });
+        assert!(old.read(0, 512) == one[..256 << 10], "it keeps its own");
+        drop(old);
+        until("the new disk", 60, || has(&t.a, "steam", SRV2));
+        reads(SRV2, &g1, &two);
+        assert!(!t.home_b.0.join("games/steam/copy").exists());
+    });
+}

@@ -1032,7 +1032,10 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
         .into();
     out["servers"] = servers.into();
     let ids: Vec<String> = c.members.iter().map(|m| m.id.clone()).collect();
-    out["disks"] = files::status(&c.primary, &ids);
+    let primary = c.primary.clone();
+    // What answers another server has that list in hand when it needs LIVE.
+    drop(g);
+    out["disks"] = files::status(&primary, &ids);
     Json(out)
 }
 
@@ -1355,4 +1358,4 @@ pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
 
 #[cfg(test)]
 #[path = "../tests/unit/cluster.rs"]
-mod tests;
+pub(crate) mod tests;

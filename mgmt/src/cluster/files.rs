@@ -26,6 +26,8 @@ use crate::SharedState;
 const ASK: Duration = Duration::from_secs(3);
 /// Something that could not be copied is tried again after this long.
 const AGAIN: Duration = Duration::from_secs(20);
+/// So often in a row the primary may fail to answer before a file is begun again.
+const TRIES: u32 = 10;
 /// Bytes a second over the PCs' network when its speed is not known: a third of a gigabit.
 const LAN: u64 = 40 << 20;
 
@@ -327,16 +329,20 @@ fn layered(st: &SharedState, kind: Kind, name: &str, name_new: bool) -> Option<I
     })
 }
 
-/// The names the database has, by kind.
+/// The names the database has, by kind. A list that cannot be read is an error, not an empty one: what is in no list
+/// is deleted.
 fn names(st: &SharedState) -> Result<Vec<Key>, String> {
+    fn list<T: serde::de::DeserializeOwned>(st: &SharedState, key: &str) -> Result<Vec<T>, String> {
+        serde_json::from_str(&st.db.get_config(key, "[]")).map_err(|e| format!("{key}: {e}"))
+    }
     let mut out: Vec<Key> = Vec::new();
     out.extend(st.db.drivers()?.into_iter().map(|d| (Kind::Driver, d.name)));
-    let g = crate::diskless::goldens(st);
+    let g: Vec<crate::diskless::Golden> = list(st, "diskless_goldens")?;
     out.extend(g.into_iter().map(|g| (Kind::Golden, g.name)));
     out.extend(st.db.images()?.into_iter().map(|i| (Kind::Image, i.name)));
-    let g = crate::games::disks(st);
+    let g: Vec<crate::games::Disk> = list(st, "games_disks")?;
     out.extend(g.into_iter().map(|d| (Kind::Games, d.name)));
-    let l = crate::diskless::isos(st);
+    let l: Vec<crate::diskless::Iso> = list(st, "isos")?;
     out.extend(l.into_iter().map(|i| (Kind::Iso, i.name)));
     Ok(out)
 }
@@ -432,7 +438,10 @@ fn find<'a>(l: &'a [Item], kind: Kind, name: &str) -> Option<&'a Item> {
 
 /// Push the disks' settings to the daemon: versions to keep, new versions, disks that are away.
 fn sync(st: &SharedState) {
-    let _ = crate::games::sync(st); // and the goldens; both log their own errors
+    // It does the goldens too, but not when a games disk is in the way. Both log their own errors.
+    if crate::games::sync(st).is_err() {
+        let _ = crate::diskless::sync(st);
+    }
 }
 
 // ---------- on the primary ----------
@@ -473,14 +482,12 @@ fn holders(k: &Key) -> Vec<Holder> {
 }
 
 /// Server `id` has `have`; this one has `mine`. → another version may have to stay, or may go.
-fn note_holds(id: &str, have: &[Have], mine: &[Item]) -> bool {
+fn note_holds(id: &str, have: &[Have], mine: &[Item], members: &HashSet<String>) -> bool {
     let now = crate::now_secs();
     let mut g = HOLDS.lock();
     let all = g.get_or_insert_with(|| read_json("holds.json"));
     // Servers that left do not count any more, nor do disks that are gone.
-    if let Some(l) = LIVE.lock().as_ref() {
-        all.retain(|id, _| l.cluster.member(id).is_some());
-    }
+    all.retain(|id, _| members.contains(id));
     let its = all.entry(id.to_string()).or_default();
     let before = its.clone();
     its.clear();
@@ -527,20 +534,24 @@ pub(super) fn things(st: &SharedState, id: &str, have: Vec<Have>) -> Answer {
             tracing::error!("cluster: {e}");
         }
     }
-    if note_holds(id, &have, &list) {
+    // Before the lists are locked: LIVE is never waited for with one of them in hand (nor the other way round).
+    let (me, members) = {
+        let g = LIVE.lock();
+        let c = g.as_ref().map(|l| &l.cluster);
+        let all = c.map(|c| c.members.iter().map(|m| m.id.clone()).collect());
+        (c.map(|c| c.me.clone()), all.unwrap_or_default())
+    };
+    if note_holds(id, &have, &list, &members) {
         sync(st);
     }
     let all = {
-        let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
         let mut g = HAVE.lock();
         let all = g.get_or_insert_default();
         all.insert(id.to_string(), have);
         if let Some(me) = me {
             all.insert(me, list.iter().map(have_of).collect());
         }
-        if let Some(l) = LIVE.lock().as_ref() {
-            all.retain(|id, _| l.cluster.member(id).is_some());
-        }
+        all.retain(|id, _| members.contains(id));
         all.clone()
     };
     Answer::Things { list, have: all }
@@ -672,7 +683,8 @@ pub(super) async fn fetch(st: SharedState, me: Arc<Identity>) {
         let list = LIST.lock().clone();
         let mut busy = false;
         if let Some(list) = list {
-            if let Err(e) = blocking(&st, clean).await {
+            let l = list.clone();
+            if let Err(e) = blocking(&st, move |st| clean(st, &l)).await {
                 tracing::error!("cluster: {e}");
             }
             for i in list {
@@ -728,12 +740,28 @@ pub(super) async fn fetch(st: SharedState, me: Arc<Identity>) {
 fn finish_all(st: &SharedState) {
     for (kind, name) in names(st).unwrap_or_default() {
         if let Ok((dir, img)) = disk_at(st, kind, &name)
-            && let Err(e) = disk::finish(&dir, img)
+            && let Some(p) = disk::pending(&dir)
+            && let Err(e) = put_whole(st, &key(kind, &name), &dir, img, p.same)
         {
-            tracing::error!("cluster: {name}: {e}");
+            tracing::warn!("cluster: {name}: {e}"); // get_disk tries again
         }
     }
     sync(st);
+}
+
+/// The copy of disk `k` in `dir` is whole: it takes the disk's place. Refused while a PC uses the old one.
+fn put_whole(st: &SharedState, k: &Key, dir: &Path, img: &str, same: bool) -> Result<(), String> {
+    not_served(st, k, || {
+        // First: a PC's layers of the old disk must not be read on the new one, whenever the power goes.
+        if !same {
+            drop_layers(st, k.0, &k.1)?;
+        }
+        disk::finish(dir, img)?;
+        let d = disk::read(dir, img, false).ok_or("no disk")?;
+        note(k, Some(d.id(d.top)))?;
+        tracing::info!("cluster: {}: the disk is here, version g{}", k.1, d.top);
+        Ok(())
+    })
 }
 
 /// Bring `i` one step closer to what the primary has. false = nothing was missing.
@@ -785,11 +813,14 @@ async fn copy_file(
         path: f.path.clone(),
         stamp,
     };
-    let (mut from, limit) = (0, lan_limit());
+    let (mut from, limit, mut tries) = (0, lan_limit(), 0);
     while from < len.div_ceil(copy::BLOCK) {
         let t = Instant::now();
         let o = out.clone();
-        let m = blocking(st, move |_| copy::mine(&o, len, from)).await?;
+        let m = blocking(st, move |_| {
+            crate::dedup::run_idle(|| copy::mine(&o, len, from))
+        })
+        .await?;
         let ask = || Ask::Part {
             what: what.clone(),
             mine: m,
@@ -801,11 +832,18 @@ async fn copy_file(
             }
             Ok((Answer::No { why }, _)) => return Err(Stop::Wrong(why)),
             Ok(_) => return Err(Stop::Changed), // it is not the primary any more
+            // Busy, or gone for a moment: the same piece again. From the start would read all of it once more.
             Err(e) => {
                 tracing::debug!("cluster: files: {e}");
-                return Err(Stop::Changed);
+                tries += 1;
+                if tries >= TRIES {
+                    return Err(Stop::Changed);
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
             }
         };
+        tries = 0;
         let next = p.next;
         if next <= from {
             return Err(Stop::Wrong("the primary's answer makes no sense".into()));
@@ -836,32 +874,42 @@ fn begin(i: &Item, files: &[Info]) {
     *NOW.lock() = Some((key(i.kind, &i.name), 0, all));
 }
 
-/// Run `f` while the daemon does not serve disk `i`. Refused while a PC uses it.
+/// Run `f` while the daemon does not serve disk `k`. Refused while a PC uses it, or versions of it are being merged.
 fn not_served(
     st: &SharedState,
-    i: &Item,
+    k: &Key,
     f: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let k = key(i.kind, &i.name);
     let set = |on: bool| {
         let mut g = AWAY.lock();
         let a = g.get_or_insert_default();
         match on {
             true => a.insert(k.clone()),
-            false => a.remove(&k),
+            false => a.remove(k),
         };
     };
-    let idle = || match in_use(i.kind, &i.name) {
-        0 => Ok(()),
-        n => Err(format!(
-            "{n} PC(s) still use the version here: exchanged once they restart"
-        )),
-    };
-    idle()?;
+    match in_use(k.0, &k.1) {
+        0 => {}
+        n => {
+            return Err(format!(
+                "{n} PC(s) still use the version here: exchanged once they restart"
+            ));
+        }
+    }
+    const MERGE: &str = "versions of it are being merged here: exchanged after that";
+    if served(k.0, &k.1).is_some_and(|d| d.merging) {
+        return Err(MERGE.into());
+    }
     set(true);
     sync(st);
-    // One that logged in just before.
-    let r = idle().and_then(|_| f());
+    let (dir, img) = disk_at(st, k.0, &k.1)?;
+    let r = if served(k.0, &k.1).is_some() {
+        Err("the iSCSI server does not let go of it".into())
+    } else if dir.join("merging").exists() && dir.join(img).exists() {
+        Err(MERGE.into()) // one that was cut off: ended once it is served again
+    } else {
+        f()
+    };
     set(false);
     sync(st);
     r
@@ -887,17 +935,47 @@ fn in_use(kind: Kind, name: &str) -> usize {
     own.max(shared.map_or(0, |i| i.sessions))
 }
 
-/// The PCs' own layers on a disk whose history is another one now: a base layer fits one version of one disk.
-fn drop_layers(st: &SharedState, kind: Kind, name: &str) -> Result<(), String> {
+/// The folder of the PCs' own layers on a disk.
+fn layers_at(st: &SharedState, kind: Kind, name: &str) -> Result<PathBuf, String> {
     let wb = crate::diskless::dir_of(st, "writeback")?;
-    let d = match kind {
+    Ok(match kind {
         Kind::Games => wb.join(format!(".games-{name}")),
         _ => wb.join(name),
-    };
+    })
+}
+
+/// The PCs' own layers on a disk whose history is another one now: a base layer fits one version of one disk.
+fn drop_layers(st: &SharedState, kind: Kind, name: &str) -> Result<(), String> {
+    let d = layers_at(st, kind, name)?;
     match crate::volumes::remove_tree_deep(&d) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", d.display())),
         _ => Ok(()),
     }
+}
+
+/// The PCs' layers in `dir` that were made on versions after `ver`: other versions get those numbers.
+fn layers_after(dir: &Path, ver: u64) -> Result<(), String> {
+    for pc in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for what in ["base", "session"] {
+            let of = |ext: &str| pc.path().join(format!("{what}.{ext}"));
+            let v = std::fs::read_to_string(of("gen")).ok();
+            if v.and_then(|v| v.trim().parse().ok())
+                .is_none_or(|v: u64| v <= ver)
+            {
+                continue;
+            }
+            // The number first: a layer without one is not read.
+            for ext in ["gen", "blocks", "ovl"] {
+                match std::fs::remove_file(of(ext)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("{}: {e}", of(ext).display()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn aside(st: &SharedState, k: &Key, at: &Path) -> Result<(), String> {
@@ -921,8 +999,17 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
     let (l, dir2) = blocking(st, move |_| Ok((disk::read(&dir, img, false), dir))).await?;
     let dir = dir2;
     let k = key(kind, &name);
+    // An exchange that was cut off: this server has no such disk until it is done.
+    let waits = disk::pending(&dir);
+    if let Some(p) = waits.clone().filter(|p| p.moving) {
+        blocking(st, move |st| put_whole(st, &k, &dir, img, p.same)).await?;
+        return Ok(true);
+    }
     // Files that nobody will ask for again.
     let stale = |keep: Option<u64>| {
+        if let Err(e) = disk::no_copy(&dir) {
+            tracing::warn!("cluster: {name}: {e}");
+        }
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             if n.strip_prefix("copy-")
@@ -938,14 +1025,11 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             note(&k, Some(&i.id))?;
             stale(None);
             if l.size < r.size {
-                // The primary's grew: so does this one, empty at its end.
-                let (i, p) = (i.clone(), dir.join(img));
+                let p = dir.join(img);
                 blocking(st, move |st| {
-                    not_served(st, &i, || {
-                        let f = File::options().write(true).open(&p);
-                        f.and_then(|f| f.set_len(r.size))
-                            .map_err(|e| format!("{}: {e}", p.display()))
-                    })
+                    grow(&p, r.size)?;
+                    sync(st);
+                    Ok(())
                 })
                 .await?;
                 return Ok(true);
@@ -973,7 +1057,11 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
                 if served(kind, &name).is_some_and(|d| d.update_connected) {
                     return Err("its maintenance machine is still on".into());
                 }
-                disk::put_layer(&dir, v, &id)?;
+                // Before the version: it may have data where the disk ended until now.
+                grow(&dir.join(img), r.size)?;
+                if disk::put_layer(&dir, v, &id)? {
+                    say_aside(st, &k, &dir);
+                }
                 note(&k, Some(&id))?;
                 sync(st);
                 tracing::info!("cluster: {name}: version g{v} is here");
@@ -983,25 +1071,25 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             Ok(true)
         }
         Need::Back(v) => {
-            let i = i.clone();
+            stale(None);
             blocking(st, move |st| {
-                not_served(st, &i, || disk::back(&dir, v))?;
-                crate::notices::warn(
-                    st,
-                    &format!("cluster:aside:{}", text(&k)),
-                    &format!(
-                        "Servers: this server had versions of {} that the primary does not have. They were set aside \
-                         in {}",
-                        i.name,
-                        dir.join("aside").display()
-                    ),
-                );
+                not_served(st, &k, || {
+                    layers_after(&layers_at(st, k.0, &k.1)?, v)?;
+                    disk::back(&dir, v)
+                })?;
+                say_aside(st, &k, &dir);
                 Ok(())
             })
             .await?;
             Ok(true)
         }
         Need::Whole { same } => {
+            // Whole already, but PCs used the old one.
+            let whole = |p: &disk::Pending| (p.base, &*p.id) == (r.base, r.id(r.base));
+            if let Some(p) = waits.filter(whole) {
+                blocking(st, move |st| put_whole(st, &k, &dir, img, p.same)).await?;
+                return Ok(true);
+            }
             if r.merging {
                 return Err(Stop::Changed);
             }
@@ -1012,18 +1100,24 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             let (len, same2) = (r.size, same);
             blocking(st, move |st| {
                 let k = key(i2.kind, &i2.name);
-                let lost = had && (!known || disk::aside_on(&dir2).is_some());
+                let only_here = || disk::aside_on(&dir2).is_some() || disk::unsaved(&dir2);
+                let lost = had && (!known || only_here());
                 if lost {
-                    not_served(st, &i2, || {
+                    not_served(st, &k, || {
                         aside(st, &k, &dir2)?;
-                        drop_layers(st, i2.kind, &i2.name)
+                        // What its PCs have on it goes with it.
+                        let l = layers_at(st, i2.kind, &i2.name)?;
+                        match std::fs::symlink_metadata(&l) {
+                            Ok(_) => disk::set_aside(&l).map(|_| ()),
+                            Err(_) => Ok(()),
+                        }
                     })?;
                 }
                 new_place(st, i2.kind, &i2.name, &dir2)?;
+                disk::copy_begins(&dir2)?;
                 let to = dir2.join("copy").join(img);
                 if had && !lost && same2 && !to.exists() {
                     let part = to.with_extension("seed");
-                    let _ = std::fs::create_dir_all(dir2.join("copy"));
                     let used = info(&dir2.join(img), String::new()).map_or(0, |i| i.used);
                     if crate::publish::need_space(&dir2, used, "the copy").is_ok() {
                         copy::seed(&dir2.join(img), &part, len)?;
@@ -1044,22 +1138,46 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             if nd.merging || nd.base != r.base || nd.id(nd.base) != r.id(r.base) {
                 return Err(Stop::Changed);
             }
-            let i = i.clone();
             blocking(st, move |st| {
-                disk::ready(&dir, &r)?;
-                not_served(st, &i, || {
-                    disk::finish(&dir, img)?;
-                    if !same {
-                        drop_layers(st, i.kind, &i.name)?;
-                    }
-                    note(&k, Some(r.id(r.base)))
-                })?;
-                tracing::info!("cluster: {}: the disk is here, version g{}", i.name, r.base);
-                Ok(())
+                disk::ready(&dir, &r, same)?;
+                put_whole(st, &k, &dir, img, same)
             })
             .await?;
             Ok(true)
         }
+    }
+}
+
+/// The primary's disk grew: so does this one, empty at its end. PCs that use it keep the size they saw.
+fn grow(p: &Path, size: u64) -> Result<(), String> {
+    let f = File::options().write(true).open(p);
+    f.and_then(|f| match f.metadata()?.len() < size {
+        true => f.set_len(size).and_then(|_| f.sync_all()),
+        false => Ok(()),
+    })
+    .map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn say_aside(st: &SharedState, k: &Key, dir: &Path) {
+    crate::notices::warn(
+        st,
+        &format!("cluster:aside:{}", text(k)),
+        &format!(
+            "Servers: this server had work on {} that the primary does not have. It was set aside in {}",
+            k.1,
+            dir.join("aside").display()
+        ),
+    );
+}
+
+/// `p` is about to be written into: when it is a second name of the file that is served, that file is left alone.
+fn own_file(p: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.nlink() > 1 => {
+            std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1138,8 +1256,19 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
             Kind::Image => at.join("image.img"),
             _ => at.clone(),
         };
-        if file.exists() && !copies().contains_key(&text(&k2)) {
-            aside(st, &k2, &at)?;
+        if !copies().contains_key(&text(&k2)) {
+            if file.exists() {
+                if i2.kind == Kind::Image {
+                    // The daemon serves it under the name the cluster's gets.
+                    if crate::publish::image_in_use(st, &i2.name) {
+                        return Err("PCs still use this server's own image of that name".into());
+                    }
+                    crate::publish::drop_all_targets(st, &i2.name);
+                }
+                aside(st, &k2, &at)?;
+            }
+            // From here on what lies there is a copy, of whatever state.
+            note(&k2, Some(""))?;
         }
         if i2.kind == Kind::Image {
             new_place(st, i2.kind, &i2.name, &at)?;
@@ -1167,6 +1296,7 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
                     return Ok(true);
                 }
             }
+            own_file(&to2)?;
             if let Some(o) = old.filter(|o| o.len > 64 << 20 && !to2.exists())
                 && crate::publish::need_space(&at2, o.used, "the copy").is_ok()
             {
@@ -1190,11 +1320,17 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
     let done = blocking(st, move |st| {
         exchange(st, &i)?;
         // The database may be a moment ahead of the files, or behind them.
-        let now = here(st, &k, false).is_some_and(|l| l.id == i.id);
-        note(&k, now.then_some(&i.id))?;
+        let l = here(st, &k, false);
+        let now = l.as_ref().is_some_and(|l| l.id == i.id);
+        note(&k, Some(if now { &i.id } else { "" }))?;
         if now {
             serve(st, &k)?;
             tracing::info!("cluster: {} is here", text(&k));
+        } else if let Some(l) = l {
+            let stamps = |f: &[Info]| -> Vec<String> { f.iter().map(Info::stamp).collect() };
+            if stamps(&l.files) != stamps(&i.files) {
+                return Err("its files do not look like the primary's after the copy".into());
+            }
         }
         Ok(now)
     })
@@ -1277,17 +1413,21 @@ fn serve(st: &SharedState, k: &Key) -> Result<(), String> {
     }
 }
 
+/// Of the copies `c`: what neither this server's data nor the primary's list has any more.
+fn gone(st: &SharedState, c: &Copies, list: &[Item]) -> Result<Vec<Key>, String> {
+    let keep = names(st)?;
+    let of = |t: &String| {
+        let (kind, name) = t.split_once('/')?;
+        Some(key(serde_json::from_value(kind.into()).ok()?, name))
+    };
+    let there = |k: &Key| keep.contains(k) || find(list, k.0, &k.1).is_some();
+    Ok(c.keys().filter_map(of).filter(|k| !there(k)).collect())
+}
+
 /// What the cluster had and has no more goes here too.
-fn clean(st: &SharedState) -> Result<(), String> {
-    let keep: HashSet<String> = names(st)?.iter().map(text).collect();
-    let gone: Vec<String> = copies().into_keys().filter(|k| !keep.contains(k)).collect();
-    for t in gone {
-        let Some((kind, name)) = t.split_once('/') else {
-            continue;
-        };
-        let Ok(kind) = serde_json::from_value::<Kind>(kind.into()) else {
-            continue;
-        };
+fn clean(st: &SharedState, list: &[Item]) -> Result<(), String> {
+    for k in gone(st, &copies(), list)? {
+        let (kind, name, t) = (k.0, &*k.1, text(&k));
         if matches!(kind, Kind::Golden | Kind::Games) && in_use(kind, name) > 0 {
             continue;
         }
@@ -1296,9 +1436,9 @@ fn clean(st: &SharedState) -> Result<(), String> {
                 sync(st);
                 let (dir, _) = disk_at(st, kind, name)?;
                 // With versions that only this server has: those are for the admin to delete.
-                let r = match disk::aside_on(&dir) {
-                    Some(_) => aside(st, &key(kind, name), &dir),
-                    None => crate::volumes::remove_tree_deep(&dir).map_err(|e| e.to_string()),
+                let r = match disk::aside_on(&dir).is_some() || disk::unsaved(&dir) {
+                    true => aside(st, &k, &dir),
+                    false => crate::volumes::remove_tree_deep(&dir).map_err(|e| e.to_string()),
                 };
                 r.and_then(|_| drop_layers(st, kind, name))
             }
@@ -1318,7 +1458,7 @@ fn clean(st: &SharedState) -> Result<(), String> {
         if let Err(e) = r {
             tracing::warn!("cluster: {t} is gone from the cluster; deleting it here: {e}");
         }
-        note(&key(kind, name), None)?;
+        note(&k, None)?;
         tracing::info!("cluster: {t} deleted, as on the primary");
     }
     Ok(())
@@ -1357,3 +1497,7 @@ pub(super) fn status(primary: &str, ids: &[String]) -> serde_json::Value {
     });
     rows.collect::<Vec<_>>().into()
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/cluster/files.rs"]
+mod tests;

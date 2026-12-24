@@ -12,3 +12,31 @@ fn what_a_secondary_may_change_exists() {
         assert!(there, "{own} is no route");
     }
 }
+
+/// `f` while this process is the primary of a cluster with one more server.
+pub(crate) fn in_a_cluster(f: impl FnOnce()) {
+    let m = |id: &str, n: u8| Member {
+        id: id.into(),
+        name: id.into(),
+        addr: Ipv4Addr::new(10, 0, 0, n),
+        link: None,
+        weight: 100 - n,
+        cert: String::new(),
+    };
+    let mut c = Cluster::new("c".into(), "00".repeat(32), m("me", 1));
+    c.members.push(m("x", 2));
+    *LIVE.lock() = Some(Live {
+        start: 1,
+        cluster: c,
+        identity: None,
+        peers: Peers::default(),
+        invite: None,
+    });
+    f();
+    *LIVE.lock() = None;
+}
+
+pub(crate) async fn page(st: SharedState) {
+    let r = status(Extract(st)).await.0;
+    assert_eq!(r["servers"].as_array().unwrap().len(), 2);
+}

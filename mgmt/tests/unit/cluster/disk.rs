@@ -129,7 +129,10 @@ fn a_layer_joins_whole() {
     d.layer("copy-7", "new");
     std::fs::write(d.0.join("update.ovl"), "unsaved").unwrap();
     std::fs::write(d.0.join("update.blocks"), "unsaved").unwrap();
-    put_layer(&d.0, 7, "a7").unwrap();
+    assert!(
+        put_layer(&d.0, 7, "a7").unwrap(),
+        "said, so that the admin is told"
+    );
     let r = d.read();
     assert_eq!((r.base, r.top), (5, 7));
     assert_eq!(need(Some(&r), &disk("a", 5, 7)), Need::Nothing);
@@ -138,6 +141,21 @@ fn a_layer_joins_whole() {
     assert!(!d.0.join("update.ovl").exists());
     let kept = std::fs::read(d.0.join("aside/update-on-6/update.ovl")).unwrap();
     assert_eq!(kept, b"unsaved");
+    assert_eq!(aside_on(&d.0), Some(6), "it can only be read on version 6");
+    // A second one on the same version, after the first was brought back by hand: both stay.
+    std::fs::write(d.0.join("update.ovl"), "second").unwrap();
+    std::fs::write(d.0.join("update.blocks"), "second").unwrap();
+    assert!(update_aside(&d.0, 6).unwrap());
+    for (n, s) in [("", "unsaved"), ("-2", "second")] {
+        let p = d.0.join(format!("aside/update-on-6{n}/update.ovl"));
+        assert_eq!(std::fs::read_to_string(p).unwrap(), s);
+    }
+    // An update layer nobody wrote into is nothing to keep.
+    let e = Dir::disk("layer0", "a", 5, 6);
+    std::fs::write(e.0.join("update.ovl"), "").unwrap();
+    std::fs::write(e.0.join("update.blocks"), "").unwrap();
+    assert!(!update_aside(&e.0, 6).unwrap());
+    assert!(!e.0.join("aside").exists() && !e.0.join("update.ovl").exists());
     // The id file did not make it to the disk: the layer still says whose it is.
     save_ids(&d.0, &ids("a", 0, 6)).unwrap();
     assert_eq!(d.read().ids[&7], "a7");
@@ -163,7 +181,7 @@ fn a_whole_disk_is_exchanged_or_not() {
         // Before it is ready, nothing happens.
         finish(&d.0, IMG).unwrap();
         assert_eq!(d.read().top, 7);
-        ready(&d.0, &disk("new", 8, 9)).unwrap();
+        ready(&d.0, &disk("new", 8, 9), false).unwrap();
         let mut n = 0;
         let r = exchange(&d.0, IMG, &mut || {
             n += 1;
@@ -194,10 +212,57 @@ fn a_whole_disk_is_exchanged_or_not() {
     assert!(steps >= 6, "{steps}");
 }
 
+/// A copy that is whole waits (PCs use the old disk) and the primary's changes meanwhile: once it is written into again
+/// it is not whole, whatever happens then.
+#[test]
+fn a_copy_that_is_written_into_again_is_not_ready() {
+    let d = Dir::disk("again", "a", 5, 5);
+    assert_eq!(pending(&d.0), None);
+    copy_begins(&d.0).unwrap();
+    std::fs::write(d.0.join("copy").join(IMG), "new").unwrap();
+    assert_eq!(pending(&d.0), None);
+    ready(&d.0, &disk("a", 8, 9), true).unwrap();
+    let p = pending(&d.0).unwrap();
+    assert_eq!((p.base, &*p.id, p.same, p.moving), (8, "a8", true, false));
+    copy_begins(&d.0).unwrap();
+    assert_eq!(pending(&d.0), None);
+    finish(&d.0, IMG).unwrap();
+    assert_eq!(
+        (d.read().base, std::fs::read(d.0.join(IMG)).unwrap()),
+        (5, b"a".to_vec())
+    );
+    assert!(
+        d.0.join("copy").join(IMG).exists(),
+        "what has come is not lost"
+    );
+    // Not needed any more.
+    ready(&d.0, &disk("b", 8, 9), false).unwrap();
+    assert!(!pending(&d.0).unwrap().same);
+    no_copy(&d.0).unwrap();
+    assert!(!d.0.join("copy").exists());
+}
+
+/// Two servers ask for the list at the same moment, just after a version was saved.
+#[test]
+fn a_version_gets_one_id() {
+    for i in 0..20 {
+        let d = Dir::new(&format!("one-{i}"));
+        std::fs::write(d.0.join(IMG), "1").unwrap();
+        let l: Vec<Disk> = std::thread::scope(|s| {
+            let t: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| read(&d.0, IMG, true).unwrap()))
+                .collect();
+            t.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(l.iter().all(|x| x.ids == d.read().ids), "{l:?}");
+    }
+}
+
 #[test]
 fn going_back_keeps_the_versions_nobody_else_has() {
     let d = Dir::disk("back", "a", 5, 8);
     std::fs::write(d.0.join("update.ovl"), "u").unwrap();
+    std::fs::write(d.0.join("update.blocks"), "u").unwrap();
     back(&d.0, 6).unwrap();
     let r = d.read();
     assert_eq!((r.base, r.top), (5, 6));

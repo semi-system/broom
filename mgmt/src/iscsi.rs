@@ -305,6 +305,12 @@ fn daemon_log_tail() -> String {
 }
 
 fn start_daemon() -> Result<(), String> {
+    // Two that need it at the same moment: one starts it, the other finds it running.
+    static STARTING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = STARTING.lock();
+    if call(&Req::Version).is_ok() {
+        return Ok(());
+    }
     let exe = daemon_exe()?;
     let state = crate::home().join("iscsid-targets.json");
     let args = ["iscsid", "--state", &state.to_string_lossy()].map(String::from);

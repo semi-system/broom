@@ -12,6 +12,7 @@
 // first sees it.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// A server that has not had the newest version for this long does not hold layers back any more, in seconds.
@@ -81,16 +82,36 @@ fn load_ids(dir: &Path) -> BTreeMap<u64, String> {
 fn save_ids(dir: &Path, ids: &BTreeMap<u64, String>) -> Result<(), String> {
     let p = dir.join("ids.json");
     let json = serde_json::to_vec(ids).map_err(|e| e.to_string())?;
-    crate::versions::write_durable(&p, &json).map_err(|e| format!("{}: {e}", p.display()))
+    crate::versions::write_durable(&p, &json).map_err(on(&p))?;
+    // Its name too: an id that others know must not be another one after a power cut.
+    File::open(dir).and_then(|d| d.sync_all()).map_err(on(dir))
 }
+
+fn base_of(dir: &Path) -> u64 {
+    std::fs::read_to_string(dir.join("base.gen"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Two servers ask at the same moment: a new version gets one id, not two.
+static NAMING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// The disk in `dir`, its file being `img`. `name_new` (the primary): versions without an id get one.
 pub fn read(dir: &Path, img: &str, name_new: bool) -> Option<Disk> {
+    let _one = NAMING.lock();
+    loop {
+        let d = look(dir, img, name_new)?;
+        // The daemon ended a merge in between: layers that were counted on may be gone.
+        if base_of(dir) == d.base {
+            return Some(d);
+        }
+    }
+}
+
+fn look(dir: &Path, img: &str, name_new: bool) -> Option<Disk> {
     let size = std::fs::metadata(dir.join(img)).ok()?.len();
-    let base = std::fs::read_to_string(dir.join("base.gen"))
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
+    let base = base_of(dir);
     let top = (base..).find(|v| !layer(dir, v + 1).is_dir())?;
     let mut ids = load_ids(dir);
     ids.retain(|v, _| *v <= top);
@@ -139,33 +160,106 @@ fn gone(p: &Path) -> Result<(), String> {
     }
 }
 
-/// Work not saved, on top of version `ver`, goes aside: another version comes on top of that one.
-fn update_aside(dir: &Path, ver: u64) -> Result<(), String> {
-    let to = dir.join("aside").join(format!("update-on-{ver}"));
-    for f in ["update.ovl", "update.blocks"] {
-        let p = dir.join(f);
-        if p.exists() {
-            std::fs::create_dir_all(&to).map_err(on(&to))?;
-            std::fs::rename(&p, to.join(f)).map_err(on(&p))?;
-        }
-    }
-    Ok(())
+/// Somebody worked on it and has not saved that yet.
+pub fn unsaved(dir: &Path) -> bool {
+    std::fs::metadata(dir.join("update.blocks")).is_ok_and(|m| m.len() > 0)
 }
 
-/// copy-<ver>/ is complete and on the disk: it becomes version `ver`.
-pub fn put_layer(dir: &Path, ver: u64, id: &str) -> Result<(), String> {
+/// What lies in aside/ can only be read on version `ver`: it has to stay.
+fn hold_for_aside(dir: &Path, ver: u64) -> Result<(), String> {
+    let aside = dir.join("aside");
+    std::fs::create_dir_all(&aside).map_err(on(&aside))?;
+    let ver = aside_on(dir).map_or(ver, |v| v.min(ver));
+    crate::versions::write_durable(&aside.join("on"), ver.to_string().as_bytes())
+        .map_err(on(&aside))
+}
+
+/// Work not saved, on top of version `ver`, goes aside: another version comes on top of that one. → there was some.
+fn update_aside(dir: &Path, ver: u64) -> Result<bool, String> {
+    let there = unsaved(dir);
+    let mut to = dir.join("aside").join(format!("update-on-{ver}"));
+    if there {
+        hold_for_aside(dir, ver)?;
+        for n in 2.. {
+            if !to.exists() {
+                break;
+            }
+            to.set_file_name(format!("update-on-{ver}-{n}"));
+        }
+        std::fs::create_dir_all(&to).map_err(on(&to))?;
+    }
+    // The list of blocks last: `unsaved` goes by it.
+    for f in ["update.ovl", "update.blocks"] {
+        let p = dir.join(f);
+        match there && p.exists() {
+            true => std::fs::rename(&p, to.join(f)).map_err(on(&p))?,
+            false => gone(&p)?,
+        }
+    }
+    Ok(there)
+}
+
+/// copy-<ver>/ is complete and on the disk: it becomes version `ver`. → work that was not saved went aside.
+pub fn put_layer(dir: &Path, ver: u64, id: &str) -> Result<bool, String> {
     let from = dir.join(format!("copy-{ver}"));
     crate::versions::write_durable(&from.join("id"), id.as_bytes()).map_err(on(&from))?;
-    update_aside(dir, ver - 1)?;
+    let work = update_aside(dir, ver - 1)?;
     std::fs::rename(&from, layer(dir, ver)).map_err(on(&from))?;
     crate::versions::sync_fs(dir)?;
     let mut ids = load_ids(dir);
     ids.insert(ver, id.into());
-    save_ids(dir, &ids)
+    save_ids(dir, &ids)?;
+    Ok(work)
+}
+
+/// copy/ is about to be written into: from here on it is not a whole one, also after a power cut.
+pub fn copy_begins(dir: &Path) -> Result<(), String> {
+    let c = dir.join("copy");
+    std::fs::create_dir_all(&c).map_err(on(&c))?;
+    gone(&c.join("ready"))?;
+    File::open(&c).and_then(|d| d.sync_all()).map_err(on(&c))
+}
+
+/// Nobody needs copy/ any more.
+pub fn no_copy(dir: &Path) -> Result<(), String> {
+    let c = dir.join("copy");
+    if !c.exists() {
+        return Ok(());
+    }
+    copy_begins(dir)?;
+    gone(&c)
+}
+
+/// A copy that is whole and has not taken its place yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pending {
+    pub base: u64,
+    pub id: String,
+    /// The disk it replaces is an older state of the same one.
+    pub same: bool,
+    /// The exchange has begun: the old disk is gone, only `finish` gives this server one again.
+    pub moving: bool,
+}
+
+pub fn pending(dir: &Path) -> Option<Pending> {
+    let c = dir.join("copy");
+    let read = |f: &str| std::fs::read_to_string(c.join(f)).ok();
+    let (how, moving) = match read("moving") {
+        Some(s) => (s, true),
+        None => (read("ready")?, false),
+    };
+    let base = base_of(&c);
+    Some(Pending {
+        base,
+        id: load_ids(&c).remove(&base).unwrap_or_default(),
+        same: how == "same",
+        moving,
+    })
 }
 
 /// copy/<img> is complete and on the disk; it is version `r.base` of `r`. From here on only `finish` is missing.
-pub fn ready(dir: &Path, r: &Disk) -> Result<(), String> {
+/// `same`: Pending::same.
+pub fn ready(dir: &Path, r: &Disk, same: bool) -> Result<(), String> {
     let c = dir.join("copy");
     let ids = r.ids.iter().filter(|(v, _)| **v <= r.base);
     save_ids(&c, &ids.map(|(v, s)| (*v, s.clone())).collect())?;
@@ -175,7 +269,7 @@ pub fn ready(dir: &Path, r: &Disk) -> Result<(), String> {
     };
     put("base.gen", r.base.to_string())?;
     crate::versions::sync_fs(&c)?;
-    put("ready", String::new())?;
+    put("ready", if same { "same" } else { "other" }.into())?;
     crate::versions::sync_fs(&c)
 }
 
@@ -246,11 +340,7 @@ pub fn back(dir: &Path, ver: u64) -> Result<(), String> {
     let top = (ver..).find(|v| !layer(dir, v + 1).is_dir()).unwrap_or(ver);
     update_aside(dir, top)?;
     let aside = dir.join("aside");
-    std::fs::create_dir_all(&aside).map_err(on(&aside))?;
-    // They can only be read on top of `ver`.
-    let held = aside_on(dir).map_or(ver, |v| v.min(ver));
-    crate::versions::write_durable(&aside.join("on"), held.to_string().as_bytes())
-        .map_err(on(&aside))?;
+    hold_for_aside(dir, ver)?;
     for v in (ver + 1..=top).rev() {
         let id = ids.remove(&v).unwrap_or_else(random);
         let to = aside.join(format!("g{v}-{id}"));
