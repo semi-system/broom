@@ -67,11 +67,16 @@ pub(super) async fn stop_copying() {
     }
 }
 
+/// A server that has something only here, and whose cable to the PCs is out, compares again after this long.
+const AGAIN: Duration = Duration::from_secs(10);
+
 /// Look, decide, do: for ever. A change of role holds BUSY: leaving the cluster ends this task only in between.
 pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     // Since when this server's network card to the PCs has a link, by the clock of `Peers`.
     let mut link: Option<Duration> = None;
     let mut said = String::new();
+    // When it was last compared with another primary while its cable was out.
+    let mut met: Option<Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let lan = super::lan_up(&HERE.lock().0.clone());
@@ -103,7 +108,7 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
                     let l = blocking(&st, files::lacking_here).await.unwrap_or_default();
                     if !l.is_empty() {
                         e += &format!(
-                            " Not copied here in time, so PCs cannot use it until {old} is back: {}.",
+                            " Not copied here in time, so PCs cannot use it until {old} is the primary again: {}.",
                             l.join(", ")
                         );
                     }
@@ -111,7 +116,12 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
                 }
                 r
             }
-            Some(Do::Meet(id)) => meet(&st, &me, &id).await,
+            // Nothing new comes of asking every second.
+            Some(Do::Meet(_)) if !lan && met.is_some_and(|t| t.elapsed() < AGAIN) => continue,
+            Some(Do::Meet(id)) => {
+                met = Some(Instant::now());
+                meet(&st, &me, &id, lan).await
+            }
         };
         let e = r.err().unwrap_or_default();
         if !e.is_empty() && e != said {
@@ -280,7 +290,8 @@ pub(super) fn compared(st: &SharedState, trail: &[(i64, i64)], disks: &[files::I
 }
 
 /// Server `id` is the primary with the higher rank: follow it, unless only this server's administrator did something.
-async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str) -> Result<(), String> {
+/// `lan`: this server's cable to the PCs is in.
+async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Result<(), String> {
     doubt(st).await?;
     let (trail, disks) = blocking(st, |st| Ok((st.db.trail()?, files::as_it_is(st)?))).await?;
     let ask = || Ask::Meet { trail, disks };
@@ -297,38 +308,49 @@ async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str) -> Result<(), Stri
     if list.primary != id {
         return Err("the server that said it is the primary is not".into());
     }
-    let (own, ahead) = blocking(st, move |st| {
-        Ok((
-            st.db.own_changes(common)?.len(),
-            files::ahead_of(st, &disks)?,
-        ))
+    let (own, ahead, whole) = blocking(st, move |st| {
+        let own = st.db.own_changes(common)?.len();
+        let mut ahead = files::ahead_of(st, &disks)?;
+        // Both know the same of it, and only this server has it.
+        let whole = match own {
+            0 => files::only_whole_here(&mut ahead, &disks),
+            _ => Vec::new(),
+        };
+        Ok((own, ahead, whole))
     })
     .await?;
     let term = LIVE.lock().as_ref().map_or(0, |l| l.cluster.term);
     tracing::info!(
         "cluster: compared with {id}: changes here {own}, there {changes}, disks only here {}, common {common:?}",
-        ahead.len()
+        ahead.len() + whole.len()
     );
-    match lead::outcome(common.is_some(), own + ahead.len(), changes) {
+    let mine = own + ahead.len() + whole.len();
+    match lead::outcome(common.is_some(), mine, changes, lan) {
         Outcome::Lead => {
             take_lead(st, list.term.max(term) + 1).await?;
             let e = "Servers: another server was the primary for a while, but nothing was changed there. This server \
                      has the later changes and is the primary again.";
             crate::notices::warn(st, "cluster:role", e);
         }
-        Outcome::Follow => give_way(st, me, common, list, ahead).await?,
+        Outcome::Wait => {
+            return Err(
+                "something was changed only here, and this server reaches no PC: it waits for its cable".into(),
+            );
+        }
+        Outcome::Follow => give_way(st, me, common, list, ahead, whole).await?,
     }
     Ok(())
 }
 
 /// Follow the primary of `list`, which has this server's changes up to `common`. `ahead`: disks that only this server
-/// has like this. BUSY is held.
+/// has like this. `whole`: those of the cluster that only this server has whole. BUSY is held.
 async fn give_way(
     st: &SharedState,
     me: &Arc<Identity>,
     common: Option<Head>,
     list: List,
     ahead: Vec<files::Item>,
+    whole: Vec<String>,
 ) -> Result<(), String> {
     let disks: Vec<String> = ahead.iter().map(|i| i.name.clone()).collect();
     let n = blocking(st, move |st| {
@@ -369,8 +391,15 @@ async fn give_way(
             disks.join(", ")
         );
     }
+    if !whole.is_empty() {
+        text += &format!(
+            " {who} does not have these whole: {}. PCs can use them when this server is the primary again (\"Make \
+             primary\" on the Servers page).",
+            whole.join(", ")
+        );
+    }
     tracing::warn!("{text}");
-    if n > 0 || !disks.is_empty() {
+    if n > 0 || !disks.is_empty() || !whole.is_empty() {
         crate::notices::warn(st, "cluster:role", &text);
     }
     Ok(())
@@ -487,7 +516,7 @@ async fn hand_now(st: &SharedState, me: &Arc<Identity>, id: &str, term: u64) -> 
         .0
     {
         Answer::List(l) if l.primary == id && l.term == term => {
-            give_way(st, me, Some(head), l, Vec::new()).await
+            give_way(st, me, Some(head), l, Vec::new(), Vec::new()).await
         }
         Answer::No { why } => Err(why),
         a => Err(format!("{a:?}")),

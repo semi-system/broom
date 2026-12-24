@@ -75,6 +75,9 @@ fn next(all: &[Server], tag: &str, at: Option<(&str, Duration)>) -> Do {
 /// What a server says about updates of itself (tell::Own).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Said {
+    /// What says this. Empty: nobody has looked yet.
+    #[serde(default)]
+    version: String,
     /// The release that could not be installed, or did not stay up, and why.
     #[serde(default)]
     failed: Option<(String, String)>,
@@ -83,6 +86,9 @@ pub struct Said {
     /// What a restart would cut off.
     #[serde(default)]
     busy: Vec<Busy>,
+    /// It is the primary, and all servers are being updated.
+    #[serde(default)]
+    all: bool,
 }
 
 /// What could not be installed since this server started.
@@ -92,10 +98,50 @@ static FAILED: Mutex<Option<(String, String)>> = Mutex::new(None);
 pub(super) fn said(st: &SharedState) -> Said {
     let failed = FAILED.lock().clone();
     Said {
+        version: crate::VERSION.into(),
         failed: failed.or_else(crate::update::rolled_back),
         proving: crate::update::proving(),
         busy: crate::update::activity(st),
+        all: running(),
     }
+}
+
+/// What server `s`, told to install release `tag`, said since then. The word of a process that runs no more says
+/// nothing about this one.
+fn heard(s: &mut Server, said: Option<&Said>, tag: &str) {
+    let said = said.filter(|o| o.version == s.version);
+    s.proving = said.is_none_or(|o| o.proving);
+    let failed = said.and_then(|o| o.failed.clone());
+    s.why = failed.filter(|(t, _)| t == tag).map(|(_, why)| why);
+}
+
+/// Another server is at an update: why this one does not begin with its own now. Two at once could both be gone.
+pub(crate) fn elsewhere() -> Option<String> {
+    if running() {
+        return Some(
+            "all servers are being updated, one after the other: see the Servers page".into(),
+        );
+    }
+    let mut all = false;
+    tell::each_other(NEWS, |_, o| all |= o.update.all);
+    match all {
+        true => Some("the primary is updating all servers, one after the other".into()),
+        false => just_updated(),
+    }
+}
+
+/// Another server has not shown yet that it stays up: that is said.
+fn just_updated() -> Option<String> {
+    let mut which = None;
+    tell::each_other(NEWS, |id, o| {
+        if o.update.proving {
+            which = Some(id.to_string());
+        }
+    });
+    let name = super::name_of(&which?);
+    Some(format!(
+        "{name} has just been updated, and has to show first that it stays up: try again in a minute"
+    ))
 }
 
 /// The primary says: install release `tag`. The answer comes at once; how it went is in `said`, or in this server's
@@ -158,9 +204,7 @@ fn others(tag: &str, at: Option<&(String, Instant)>) -> Option<Vec<Server>> {
     // LIVE is not held while tell's list is read.
     let l: Vec<(Server, State)> = {
         let g = LIVE.lock();
-        let l = g
-            .as_ref()
-            .filter(|l| super::leads(l) && !super::role::handing())?;
+        let l = g.as_ref().filter(|l| super::leads(l))?;
         let of = |m: &super::Member| {
             let state = l.peers.state(&m.id);
             let s = Server {
@@ -179,12 +223,9 @@ fn others(tag: &str, at: Option<&(String, Instant)>) -> Option<Vec<Server>> {
         // What it said before it was told is not about this.
         if let Some((_, t)) = at.filter(|(id, _)| *id == s.id) {
             let own = tell::since(&s.id, *t + NEWS);
+            heard(&mut s, own.as_ref().map(|o| &o.update), tag);
             // One of a later protocol cannot be asked: that it is heard has to do.
-            s.proving = state != State::Newer && own.as_ref().is_none_or(|o| o.update.proving);
-            s.why = own
-                .and_then(|o| o.update.failed)
-                .filter(|(t, _)| t == tag)
-                .map(|(_, why)| why);
+            s.proving &= state != State::Newer;
         }
         s
     });
@@ -242,6 +283,12 @@ pub(crate) fn start(st: &SharedState, rel: &Release, by_itself: bool) -> Result<
             .clone()
             .ok_or("no certificate")?
     };
+    if crate::update::at_it() {
+        return Err("an update is already running".into());
+    }
+    if let Some(why) = just_updated() {
+        return Err(why);
+    }
     {
         let mut g = RUN.lock();
         match g.as_ref() {
@@ -259,6 +306,11 @@ pub(crate) fn start(st: &SharedState, rel: &Release, by_itself: bool) -> Result<
             at: None,
             stopped: None,
         });
+    }
+    // After `RUN` is set, as role.rs looks at that after `Handing`: one of the two sees the other.
+    if super::role::handing() {
+        *RUN.lock() = None;
+        return Err("another server becomes the primary now: try again in a moment".into());
     }
     tracing::warn!("cluster: updating all servers to {}", rel.tag);
     tokio::spawn(run(st.clone(), me, rel.clone()));

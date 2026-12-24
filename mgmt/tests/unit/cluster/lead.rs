@@ -297,10 +297,13 @@ fn who_leads_when_two_meet() {
         (false, 0, 0, Follow),
     ] {
         assert_eq!(
-            outcome(common, mine, theirs),
+            outcome(common, mine, theirs, true),
             then,
             "{common} {mine} {theirs}"
         );
+        // One that reaches no PC never takes the role: it would lose it again at once.
+        let then = if then == Lead { Wait } else { then };
+        assert_eq!(outcome(common, mine, theirs, false), then);
     }
 }
 
@@ -308,7 +311,7 @@ fn who_leads_when_two_meet() {
 #[test]
 fn two_that_meet_do_not_both_lead() {
     for (x, y) in [(0, 0), (0, 2), (2, 0), (1, 1)] {
-        let both = [outcome(true, x, y), outcome(true, y, x)];
+        let both = [outcome(true, x, y, true), outcome(true, y, x, true)];
         assert_ne!(both, [Outcome::Lead, Outcome::Lead], "{x} {y}");
     }
 }

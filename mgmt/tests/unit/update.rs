@@ -528,6 +528,7 @@ struct Fake {
     latest: Result<Release, String>,
     installed: RefCell<Vec<String>>,
     asked: Cell<usize>,
+    bad: Option<String>,
 }
 impl Fake {
     fn new(latest_tag: &str) -> Fake {
@@ -536,6 +537,7 @@ impl Fake {
             latest: Ok(release("http://x", latest_tag)),
             installed: RefCell::new(vec![]),
             asked: Cell::new(0),
+            bad: None,
         }
     }
 }
@@ -550,10 +552,33 @@ impl Deps for Fake {
         self.asked.set(self.asked.get() + 1);
         self.latest.clone()
     }
-    fn install(&self, rel: &Release) -> Result<(), String> {
+    fn install(&self, rel: &Release, _auto: bool) -> Result<(), String> {
         self.installed.borrow_mut().push(rel.tag.clone());
         Ok(())
     }
+    fn bad(&self) -> Option<String> {
+        self.bad.clone()
+    }
+}
+
+/// A release that did not stay up here comes back only when somebody wants it: by a schedule, or the button.
+#[test]
+fn a_release_that_was_rolled_back_is_not_installed_again() {
+    let new = "2999-01-01T00-00-00Z";
+    let (auto, at) = (true, Some(20_000));
+    let mut f = Fake::new(new);
+    f.bad = Some(new.into());
+    let mut bg = Bg::default();
+    let on = Settings { auto, at: None };
+    for t in [10_000, 10_060, 13_700] {
+        assert_eq!(tick(&on, t, &f, &mut bg), Did::Nothing);
+    }
+    assert!(f.installed.borrow().is_empty());
+    let did = tick(&Settings { auto, at }, 20_000, &f, &mut bg);
+    assert_eq!(did, Did::ScheduleInstalled(new.into()));
+    // The one after it is another one.
+    f.latest = Ok(release("http://x", "2999-01-02T00-00-00Z"));
+    assert!(matches!(tick(&on, 30_000, &f, &mut bg), Did::Installed(_)));
 }
 
 fn busy_one() -> Vec<Busy> {

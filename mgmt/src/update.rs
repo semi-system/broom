@@ -741,7 +741,10 @@ pub(crate) struct Bg {
 pub(crate) trait Deps {
     fn activity(&self) -> Vec<Busy>;
     fn latest(&self) -> Result<Release, String>;
-    fn install(&self, rel: &Release) -> Result<(), String>;
+    /// `auto`: nobody asked for it, now or by a schedule.
+    fn install(&self, rel: &Release, auto: bool) -> Result<(), String>;
+    /// The release that did not stay up here: the automatic mode leaves it alone.
+    fn bad(&self) -> Option<String>;
     /// The running version (a test says which).
     fn version(&self) -> String {
         crate::VERSION.to_string()
@@ -792,7 +795,7 @@ pub(crate) fn tick(s: &Settings, now: u64, d: &dyn Deps, bg: &mut Bg) -> Did {
                 return match d.latest() {
                     Err(e) => Did::Error(e),
                     Ok(rel) if decide(&d.version(), &Target::Latest, &rel.tag) == Step::Install => {
-                        match d.install(&rel) {
+                        match d.install(&rel, false) {
                             Ok(()) => Did::ScheduleInstalled(rel.tag),
                             Err(e) => Did::Error(e),
                         }
@@ -813,6 +816,7 @@ pub(crate) fn tick(s: &Settings, now: u64, d: &dyn Deps, bg: &mut Bg) -> Did {
         bg.checked = Some(now);
         match d.latest() {
             Err(e) => return Did::Error(e),
+            Ok(rel) if d.bad().as_ref() == Some(&rel.tag) => {}
             Ok(rel) if decide(&d.version(), &Target::Latest, &rel.tag) == Step::Install => {
                 bg.waiting = Some(rel)
             }
@@ -823,7 +827,7 @@ pub(crate) fn tick(s: &Settings, now: u64, d: &dyn Deps, bg: &mut Bg) -> Did {
         && d.activity().is_empty()
     {
         bg.waiting = None;
-        return match d.install(&rel) {
+        return match d.install(&rel, true) {
             Ok(()) => Did::Installed(rel.tag),
             Err(e) => Did::Error(e),
         };
@@ -847,6 +851,8 @@ use std::sync::{Mutex, OnceLock};
 const KEY_AUTO: &str = "update_auto";
 const KEY_AT: &str = "update_at";
 const KEY_NOTE: &str = "update_note";
+/// The tag of the last release that was rolled back here. It outlives the message about it.
+const KEY_BAD: &str = "update_bad";
 
 pub fn routes() -> Router<SharedState> {
     Router::new()
@@ -932,6 +938,11 @@ pub(crate) fn run_locked(rel: &Release, step: &Step) -> Result<(), String> {
     Ok(())
 }
 
+/// This server is installing a release now.
+pub(crate) fn at_it() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
 /// The primary wants release `tag` here: nothing speaks against it. What came of the last update is forgotten.
 pub(crate) fn may_begin(tag: &str) -> Result<(), String> {
     if !valid_tag(tag) {
@@ -974,11 +985,14 @@ impl Deps for Real {
     fn latest(&self) -> Result<Release, String> {
         fetch_latest()
     }
-    fn install(&self, rel: &Release) -> Result<(), String> {
+    fn install(&self, rel: &Release, auto: bool) -> Result<(), String> {
         match crate::cluster::leads_others() {
-            true => crate::cluster::update::start(&self.0, rel, true),
+            true => crate::cluster::update::start(&self.0, rel, auto),
             false => run_locked(rel, &Step::Install),
         }
+    }
+    fn bad(&self) -> Option<String> {
+        Some(self.0.db.get_config(KEY_BAD, "")).filter(|t| !t.is_empty())
     }
 }
 
@@ -993,6 +1007,13 @@ fn cfg_settings(st: &SharedState) -> Settings {
 pub(crate) async fn background(st: SharedState) {
     let mut bg = Bg::default();
     loop {
+        // Before the first minute is over: the administrator may dismiss the message.
+        if let Some((tag, _)) = rolled_back()
+            && st.db.get_config(KEY_BAD, "") != tag
+            && let Err(e) = st.db.set_config(KEY_BAD, &tag)
+        {
+            tracing::error!("update: {e}");
+        }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         let s = cfg_settings(&st);
         // A secondary is told by the primary.
@@ -1127,6 +1148,9 @@ async fn apply(
     blocking(move || {
         if RUNNING.load(Ordering::SeqCst) {
             return Err((StatusCode::LOCKED, "an update is already running".into()));
+        }
+        if let Some(why) = crate::cluster::update::elsewhere() {
+            return Err((StatusCode::LOCKED, why));
         }
         let rel = fetch_release(&target).map_err(bad)?;
         let step = decide(crate::VERSION, &target, &rel.tag);

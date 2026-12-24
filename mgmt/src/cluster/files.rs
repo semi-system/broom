@@ -522,6 +522,14 @@ fn ahead(mine: &[Item], theirs: &[Item], known: &Copies) -> Vec<Item> {
     mine.iter().filter(ahead).cloned().collect()
 }
 
+/// Take out of `ahead` the files that the other server (`theirs`) should have like this and has not whole: they are the
+/// cluster's, and stay so here. Their names.
+pub(super) fn only_whole_here(ahead: &mut Vec<Item>, theirs: &[Item]) -> Vec<String> {
+    let lacks = |i: &Item| find(theirs, i.kind, &i.name).is_some_and(|t| t.id.is_empty());
+    let whole = |i: &mut Item| i.disk.is_none() && i.id != BUSY && lacks(i);
+    ahead.extract_if(.., whole).map(|i| i.name).collect()
+}
+
 /// This server is about to copy another one's disks over its own. They all are the cluster's, but for `ahead`: nobody
 /// else has those, so they are set aside like files from before it joined.
 pub(super) fn known_but(st: &SharedState, ahead: &[Item]) -> Result<(), String> {
@@ -1682,7 +1690,8 @@ fn clean(st: &SharedState, list: &[Item]) -> Result<(), String> {
 
 // ---------- the Servers page ----------
 
-/// Each thing and which of the servers `ids` have it, for GET /api/cluster.
+/// Each thing and which of the servers `ids` have it, for GET /api/cluster. What the primary should have and only others
+/// have whole is there too.
 pub(super) fn status(primary: &str, ids: &[String]) -> serde_json::Value {
     let g = HAVE.lock();
     let Some(all) = g.as_ref() else {
@@ -1691,7 +1700,15 @@ pub(super) fn status(primary: &str, ids: &[String]) -> serde_json::Value {
     let Some(top) = all.get(primary) else {
         return serde_json::json!([]);
     };
-    let rows = top.iter().map(|t| {
+    let others = ids.iter().filter(|id| *id != primary);
+    let mut only: Vec<&Have> = Vec::new();
+    for h in others.filter_map(|id| all.get(id)).flatten() {
+        let same = |x: &&Have| x.kind == h.kind && x.name == h.name;
+        if !h.id.is_empty() && !top.iter().any(|x| same(&x)) && !only.iter().any(same) {
+            only.push(h);
+        }
+    }
+    let rows = top.iter().chain(only).map(|t| {
         let on = ids.iter().map(|id| {
             let h = all
                 .get(id)

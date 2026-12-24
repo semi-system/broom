@@ -12,8 +12,9 @@ mod common;
 use common::*;
 use serde_json::json;
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ const TAG_OLD: &str = "2026-12-19T10-00-00Z";
 const TAG_NEW: &str = "2026-12-20T10-00-00Z";
 
 struct Releases {
+    /// How long a download takes.
+    slow: Duration,
     latest: String,
     bins: HashMap<String, Vec<u8>>,
 }
@@ -47,6 +50,10 @@ fn serve_releases(rel: Arc<Mutex<Releases>>) -> u16 {
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let base = format!("http://{CLI}:{port}");
+                if path.ends_with("/bootrom-mgmt") {
+                    let slow = rel.lock().unwrap().slow;
+                    std::thread::sleep(slow);
+                }
                 let r = rel.lock().unwrap();
                 let release_json = |tag: &str| {
                     json!({"tag_name": tag, "assets": [
@@ -145,16 +152,19 @@ fn versions(h: &common::clients::Http) -> Option<(String, String, serde_json::Va
     Some((of(SRV)?, of(SRV2)?, c))
 }
 
-#[test]
-fn every_server_of_a_cluster_is_updated() {
-    let Some(new_bin) = std::env::var_os("E2E_NEW_BIN") else {
-        eprintln!("skipped: E2E_NEW_BIN is not set (see the header of this file)");
-        return;
-    };
-    sandbox("every_server_of_a_cluster_is_updated", move || {
-        const BAD: &str = "2026-12-21T10-00-00Z";
+/// Two servers that run the old release, and a pretend GitHub that has the new one.
+struct Pair {
+    homes: [Home; 2],
+    bins: [PathBuf; 2],
+    rel: Arc<Mutex<Releases>>,
+    api: String,
+    prove: &'static str,
+}
+
+impl Pair {
+    fn new(name: &str, new_bin: &OsStr, prove: &'static str) -> Pair {
         two_servers();
-        let homes = [Home::new("up-a"), Home::new("up-b")];
+        let homes = ["a", "b"].map(|x| Home::new(&format!("{name}-{x}")));
         let bins = homes.each_ref().map(|h| {
             std::fs::create_dir_all(h.0.join("bin")).unwrap();
             let b = h.0.join("bin/bootrom-mgmt");
@@ -162,44 +172,149 @@ fn every_server_of_a_cluster_is_updated() {
             b
         });
         let new = homes[0].0.join("new");
-        stripped(Path::new(&new_bin), &new);
+        stripped(Path::new(new_bin), &new);
         let rel = Arc::new(Mutex::new(Releases {
+            slow: Duration::ZERO,
             latest: TAG_NEW.into(),
-            bins: HashMap::from([
-                (TAG_NEW.to_string(), read(&new)),
-                (BAD.to_string(), read(&new)),
-            ]),
+            bins: HashMap::from([(TAG_NEW.to_string(), read(&new))]),
         }));
         let api = format!("http://{CLI}:{}", serve_releases(rel.clone()));
+        Pair {
+            homes,
+            bins,
+            rel,
+            api,
+            prove,
+        }
+    }
+
+    fn start(&self, n: usize) -> Server {
         let env = [
-            ("BROOM_UPDATE_API", api.as_str()),
-            ("BROOM_UPDATE_PROVE_SECS", "4"),
+            ("BROOM_UPDATE_API", self.api.as_str()),
+            ("BROOM_UPDATE_PROVE_SECS", self.prove),
         ];
-        let _a = Server::start_bin(&homes[0], &bins[0], &[], &env);
-        let mut srv_b = Server::start_bin_second(&homes[1], &bins[1], &env);
-        let a = admin(&homes[0]);
+        match n {
+            0 => Server::start_bin(&self.homes[0], &self.bins[0], &[], &env),
+            _ => Server::start_bin_second(&self.homes[1], &self.bins[1], &env),
+        }
+    }
+
+    /// Both in one cluster, until they hear each other: the first one's admin, and what it says.
+    fn join(&self) -> (common::clients::Http, serde_json::Value) {
+        let a = admin(&self.homes[0]);
         configure_network(&a);
-        let b = admin_via(&homes[1], &common::clients::Http::at(SRV2));
+        let b = admin_via(&self.homes[1], &common::clients::Http::at(SRV2));
         let own =
             json!({"mode": "off", "iface": SRV_IF, "server_ip": SRV2, "netmask": "255.255.255.0"});
         assert_eq!(b.post("/api/dhcp", &own).status, 200);
         let code = a.post("/api/cluster/invite", &json!({})).json()["code"].clone();
         let r = b.post("/api/cluster/join", &json!({"addr": SRV, "code": code}));
         assert_eq!(r.status, 200, "{}", r.text());
-        // Until both hear each other.
         let t = Instant::now();
-        let first = loop {
+        loop {
             if let Some((x, y, c)) = versions(&a)
                 && y == TAG_OLD
                 && c["servers"][1]["state"] == "live"
                 && c["servers"][1]["behind"] == 0
             {
                 assert_eq!(x, TAG_OLD);
-                break c;
+                return (a, c);
             }
             assert!(t.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(200));
-        };
+        }
+    }
+
+    /// Server `n` has a release that has not shown yet that it stays up.
+    fn pending(&self, n: usize) -> Option<String> {
+        std::fs::read_to_string(self.homes[n].0.join("bin/bootrom-mgmt.pending")).ok()
+    }
+
+    /// Until the new release runs there.
+    fn begins(&self, n: usize, secs: u64) {
+        let t = Instant::now();
+        while !self.pending(n).is_some_and(|p| p.contains("\"starts\":1")) {
+            assert!(t.elapsed() < Duration::from_secs(secs), "server {n}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn new_bin() -> Option<OsString> {
+    let b = std::env::var_os("E2E_NEW_BIN");
+    if b.is_none() {
+        eprintln!("skipped: E2E_NEW_BIN is not set (see the header of this file)");
+    }
+    b
+}
+
+/// Over a real line a download takes a while: the primary still waits until the other server has shown that it stays
+/// up. Meanwhile nobody updates one of the two by hand.
+#[test]
+fn the_next_server_waits_for_the_proof() {
+    let Some(new_bin) = new_bin() else { return };
+    sandbox("the_next_server_waits_for_the_proof", move || {
+        let p = Pair::new("up-slow", &new_bin, "25");
+        let _servers = [p.start(0), p.start(1)];
+        let (a, _) = p.join();
+        p.rel.lock().unwrap().slow = Duration::from_secs(12);
+        assert_eq!(a.post("/api/cluster/update", &json!({})).status, 200);
+        std::thread::sleep(Duration::from_secs(5));
+        let own = json!({"confirm": true});
+        let r = a.post("/api/update/apply", &own);
+        assert_eq!(r.status, 423, "{}", r.text());
+        let b = pw::sign_in_via(common::clients::Http::at(SRV2), "admin", PASSWORD).unwrap();
+        let r = b.post("/api/update/apply", &own);
+        assert_eq!(r.status, 423, "{}", r.text());
+        p.begins(1, 40);
+        let t = Instant::now();
+        let first = p.homes[0].0.join("bin/bootrom-mgmt.new");
+        while !first.exists() && p.pending(0).is_none() {
+            assert!(t.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(p.pending(1).is_none(), "begun after {:?}", t.elapsed());
+        assert!(t.elapsed() > Duration::from_secs(20), "{:?}", t.elapsed());
+    });
+}
+
+/// The automatic update, and a release that does not stay up on the primary: once is enough.
+#[test]
+fn a_release_that_was_rolled_back_stays_away() {
+    let Some(new_bin) = new_bin() else { return };
+    sandbox("a_release_that_was_rolled_back_stays_away", move || {
+        let p = Pair::new("up-auto", &new_bin, "6");
+        let (a, _b) = (p.start(0), p.start(1));
+        let (h, _) = p.join();
+        let r = h.post("/api/update/settings", &json!({"auto": true}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        p.begins(0, 150);
+        a.crash();
+        let _a = p.start(0);
+        let h = login();
+        assert_eq!(h.get("/api/update/status").json()["version"], TAG_OLD);
+        assert_eq!(h.post("/api/update/dismiss", &json!({})).status, 200);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(130) {
+            assert!(p.pending(0).is_none(), "again after {:?}", t.elapsed());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // Somebody who wants it gets it.
+        let r = h.post("/api/cluster/update", &json!({"confirm": true}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        p.begins(0, 30);
+    });
+}
+
+#[test]
+fn every_server_of_a_cluster_is_updated() {
+    let Some(new_bin) = new_bin() else { return };
+    sandbox("every_server_of_a_cluster_is_updated", move || {
+        const BAD: &str = "2026-12-21T10-00-00Z";
+        let p = Pair::new("up", &new_bin, "4");
+        let (bins, rel) = (&p.bins, &p.rel);
+        let (_a, mut srv_b) = (p.start(0), p.start(1));
+        let (a, first) = p.join();
 
         let r = a.post("/api/cluster/update", &json!({}));
         assert_eq!(r.status, 200, "{}", r.text());
@@ -232,20 +347,21 @@ fn every_server_of_a_cluster_is_updated() {
         assert_eq!(read(&bins[0]), read(&bins[1]));
 
         // A release that crashes: it ends at the first server that gets it.
-        rel.lock().unwrap().latest = BAD.into();
+        {
+            let mut r = rel.lock().unwrap();
+            let new = r.bins[TAG_NEW].clone();
+            r.bins.insert(BAD.into(), new);
+            r.latest = BAD.into();
+        }
         std::thread::sleep(Duration::from_secs(5)); // the first one has to prove itself too
         let a = login();
         let r = a.post("/api/cluster/update", &json!({"confirm": true}));
         assert_eq!(r.status, 200, "{}", r.text());
         let t = Instant::now();
-        let pending = homes[1].0.join("bin/bootrom-mgmt.pending");
-        while !std::fs::read_to_string(&pending).is_ok_and(|p| p.contains("\"starts\":1")) {
-            assert!(t.elapsed() < Duration::from_secs(20));
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        p.begins(1, 20);
         srv_b.kill();
         drop(srv_b);
-        let _b = Server::start_bin_second(&homes[1], &bins[1], &env);
+        let _b = p.start(1);
         let c = loop {
             assert!(t.elapsed() < Duration::from_secs(60), "{:?}", versions(&a));
             std::thread::sleep(Duration::from_millis(500));
@@ -266,10 +382,7 @@ fn every_server_of_a_cluster_is_updated() {
 
 #[test]
 fn update_e2e() {
-    let Some(new_bin) = std::env::var_os("E2E_NEW_BIN") else {
-        eprintln!("update_e2e skipped: E2E_NEW_BIN is not set (see the header of this file)");
-        return;
-    };
+    let Some(new_bin) = new_bin() else { return };
     sandbox("update_e2e", move || {
         let home = Home::new("update_e2e");
         let bindir = home.0.join("bin");
@@ -283,6 +396,7 @@ fn update_e2e() {
         assert_ne!(old_bytes, new_bytes, "E2E_NEW_BIN must be another build");
 
         let rel = Arc::new(Mutex::new(Releases {
+            slow: Duration::ZERO,
             latest: TAG_NEW.into(),
             bins: HashMap::from([(TAG_NEW.to_string(), new_bytes.clone())]),
         }));

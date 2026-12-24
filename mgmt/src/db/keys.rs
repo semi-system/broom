@@ -98,6 +98,7 @@ const KEYS: [(Kind, &[&str]); 3] = [
             "update_auto",
             "update_at",
             "update_note",
+            "update_bad",
             "zram_reserve_mb",
             "golden_streams",
             "diag_golden",

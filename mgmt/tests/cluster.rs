@@ -2172,6 +2172,84 @@ fn the_role_stays_while_something_is_being_made() {
     });
 }
 
+/// The new primary lacks an image, and an administrator changed something there: the old one follows, still has the image
+/// and says so, and brings it back when it gets the role.
+#[test]
+fn an_image_only_the_old_primary_has_is_not_lost() {
+    sandbox("an_image_only_the_old_primary_has_is_not_lost", || {
+        let (mut t, mut g) = with_image("cl-only", "disk");
+        std::thread::sleep(Duration::from_secs(3));
+        publish_again(&t.a, &mut g, true);
+        std::thread::sleep(Duration::from_millis(300));
+        t.srv_a.take().unwrap().crash();
+        assert!(image_at(&t.home_b) != g.disk, "the test came too late");
+        until("a new primary", 50, || role(&t.b) == "primary");
+        add_pc(&t.b, 7);
+        t.srv_a = Some(Server::start(&t.home_a));
+        led_by(&t, SRV2, 40);
+        until("the old one has it", 30, || has(&t.b, "ubuntu", SRV));
+        assert!(!has(&t.b, "ubuntu", SRV2));
+        let said = t.a.get("/api/notices").text();
+        assert!(said.contains("does not have these whole: ubuntu"), "{said}");
+        let c = cluster(&t.b);
+        let l = c["servers"].as_array().unwrap();
+        let id = json!({"id": l.iter().find(|s| s["addr"] == SRV).unwrap()["id"]});
+        ok(&t.b, "/api/cluster/primary", id);
+        led_by(&t, SRV, 40);
+        until("the image on both", 60, || {
+            has(&t.a, "ubuntu", SRV) && has(&t.a, "ubuntu", SRV2)
+        });
+        assert!(image_at(&t.home_a) == g.disk && image_at(&t.home_b) == g.disk);
+        assert!(names(&t.a).contains(&"pc7".into()));
+    });
+}
+
+/// A cable from server to server, besides the PCs' network.
+fn direct_cable(t: &Two) {
+    sh("ip -n srv link add d0 type veth peer name d0 netns srv2
+        ip -n srv addr add 10.77.0.1/24 dev d0
+        ip -n srv2 addr add 10.77.0.2/24 dev d0
+        ip -n srv link set d0 up
+        ip -n srv2 link set d0 up");
+    let c = cluster(&t.a);
+    let all = c["servers"].as_array().unwrap();
+    for (s, link) in all.iter().zip(["10.77.0.1", "10.77.0.2"]) {
+        let m = json!({"id": s["id"], "weight": s["weight"], "link": link});
+        ok(&t.a, "/api/cluster/server", m);
+    }
+    std::thread::sleep(Duration::from_secs(4));
+}
+
+/// As below, and the primary has an image that the other one could not copy: it does not take the role back while it
+/// reaches no PC, or the two would change places for ever.
+#[test]
+fn a_primary_without_its_cable_does_not_come_back() {
+    sandbox("a_primary_without_its_cable_does_not_come_back", || {
+        let (t, mut g) = with_image("cl-tofro", "disk");
+        direct_cable(&t);
+        // The copy cannot be made, as with a full drive.
+        let block = t.home_b.0.join("images/ubuntu/copy");
+        std::fs::write(&block, b"x").unwrap();
+        publish_again(&t.a, &mut g, true);
+        std::thread::sleep(Duration::from_secs(2));
+        sh(&format!("ip -n srv link set {SRV_IF} down"));
+        until("the other one is the primary", 60, || {
+            role(&t.b) == "primary"
+        });
+        let term = cluster(&t.b)["term"].clone();
+        for _ in 0..80 {
+            let c = cluster(&t.b);
+            assert_eq!((&c["role"], &c["term"]), (&json!("primary"), &term), "{c}");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        // In again: only it was changed, so it is the primary, and the copy goes on.
+        sh(&format!("ip -n srv link set {SRV_IF} up"));
+        led_by(&t, SRV, 40);
+        std::fs::remove_file(block).unwrap();
+        until("the image on both", 90, || has(&t.a, "ubuntu", SRV2));
+    });
+}
+
 /// The primary's cable to the PCs is out, and the two servers still hear each other over the direct one.
 #[test]
 fn a_primary_without_its_cable_is_replaced() {
@@ -2179,18 +2257,7 @@ fn a_primary_without_its_cable_is_replaced() {
         let mut t = two("cl-cable");
         t.join();
         led_by(&t, SRV, 5);
-        sh("ip -n srv link add d0 type veth peer name d0 netns srv2
-            ip -n srv addr add 10.77.0.1/24 dev d0
-            ip -n srv2 addr add 10.77.0.2/24 dev d0
-            ip -n srv link set d0 up
-            ip -n srv2 link set d0 up");
-        let c = cluster(&t.a);
-        let all = c["servers"].as_array().unwrap();
-        for (s, link) in all.iter().zip(["10.77.0.1", "10.77.0.2"]) {
-            let m = json!({"id": s["id"], "weight": s["weight"], "link": link});
-            ok(&t.a, "/api/cluster/server", m);
-        }
-        std::thread::sleep(Duration::from_secs(4));
+        direct_cable(&t);
         sh(&format!("ip -n srv link set {SRV_IF} down"));
         until("its cable is out", 10, || state_of(&t.b, SRV) == "lan_down");
         until("the other one is the primary", 45, || {

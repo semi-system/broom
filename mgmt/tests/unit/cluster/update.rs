@@ -54,6 +54,36 @@ fn what_is_passed_over() {
     assert_eq!(next(&l[..2], NEW, Some(("d", S(9)))), Do::Itself);
 }
 
+/// Its word counts only when the process that runs now said it: while it downloaded, the old one had nothing to prove,
+/// and one that has just started has not looked yet.
+#[test]
+fn an_earlier_word_proves_nothing() {
+    let word = |version: &str, proving, failed: Option<&str>| Said {
+        version: version.into(),
+        proving,
+        failed: failed.map(|why| (NEW.into(), why.into())),
+        ..Default::default()
+    };
+    let seen = |said: Option<&Said>| {
+        let mut c = s("c", 50, NEW);
+        heard(&mut c, said, NEW);
+        (c.proving, c.why)
+    };
+    assert_eq!(seen(Some(&word(OLD, false, None))), (true, None));
+    assert_eq!(seen(Some(&Said::default())), (true, None));
+    assert_eq!(seen(None), (true, None));
+    assert_eq!(seen(Some(&word(NEW, true, None))), (true, None));
+    assert_eq!(seen(Some(&word(NEW, false, None))), (false, None));
+    // Rolled back: the old one runs again.
+    let mut c = s("c", 50, OLD);
+    heard(&mut c, Some(&word(OLD, false, Some("rolled back"))), NEW);
+    assert_eq!(c.why.as_deref(), Some("rolled back"));
+    // Another release's failure.
+    let mut c = s("c", 50, OLD);
+    heard(&mut c, Some(&word(OLD, false, Some("rolled back"))), LATER);
+    assert_eq!(c.why, None);
+}
+
 #[test]
 fn a_release_that_does_not_work_stops_there() {
     let bad = Server {

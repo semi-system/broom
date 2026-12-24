@@ -136,14 +136,17 @@ pub enum Outcome {
     Follow,
     /// Only here something was changed: be the primary, with the next term.
     Lead,
+    /// The same, but this server reaches no PC: compare again later.
+    Wait,
 }
 
 /// `common`: they know the last change both have. `mine`, `theirs`: things an administrator changed since, on each.
-pub fn outcome(common: bool, mine: usize, theirs: usize) -> Outcome {
-    if common && mine > 0 && theirs == 0 {
-        Outcome::Lead
-    } else {
-        Outcome::Follow
+/// `lan`: this server's cable to the PCs is in. Without it, it would be replaced again after half a minute, for ever.
+pub fn outcome(common: bool, mine: usize, theirs: usize, lan: bool) -> Outcome {
+    match common && mine > 0 && theirs == 0 {
+        true if lan => Outcome::Lead,
+        true => Outcome::Wait,
+        false => Outcome::Follow,
     }
 }
 
