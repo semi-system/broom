@@ -9,9 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::beat::State;
 use super::data::{self, blocking};
 use super::files::{self, Info, Kind};
 use super::link::{Answer, Ask, Identity};
+use super::role::{self, Lost};
 use super::route::{self, Facts, Homes};
 use super::state::Role;
 use super::{HERE, LIVE, Live};
@@ -46,6 +48,9 @@ pub struct Own {
     /// Why base layers could not be copied here.
     #[serde(default)]
     pub why: Option<String>,
+    /// What was changed there while another server was the primary too.
+    #[serde(default)]
+    pub asides: Vec<Lost>,
 }
 
 /// What each server said last and when, this one included. A server that died stays as it was.
@@ -78,6 +83,14 @@ fn own(st: &SharedState) -> Own {
         done,
         agents: crate::vnc::macs(),
         why: super::bases::why(),
+        asides: role::asides(st),
+    }
+}
+
+/// The administrator has seen list `id` of server `server`.
+pub(super) fn forget_aside(server: &str, id: i64) {
+    if let Some((o, _)) = TOLD.lock().as_mut().and_then(|t| t.get_mut(server)) {
+        o.asides.retain(|a| a.id != id);
     }
 }
 
@@ -146,10 +159,19 @@ pub(crate) fn agent_elsewhere(mac: &str, keep: Duration) -> bool {
 /// This server answers DHCP now. True for a server in no cluster.
 pub(crate) fn answers_dhcp() -> bool {
     LIVE.lock().as_ref().is_none_or(|l| {
+        let c = &l.cluster;
+        if c.role() == Role::Primary {
+            return super::leads(l);
+        }
         let lan = || super::lan_up(&HERE.lock().0.clone());
+        // The primary is there, but does not know yet whether it is one: it answers nobody.
+        let unsure =
+            |id: &str| *id == c.primary && l.peers.state(id) == State::Live && !l.peers.claims(id);
+        let absent = |id: &str| l.peers.absent(id) || unsure(id);
+        // Another one took over, and this server does not have its list yet.
+        let new = |m: &super::Member| l.peers.claims(&m.id) && !l.peers.absent(&m.id);
         // One that has no copy of the data yet knows no PC.
-        l.cluster.role() == Role::Primary
-            || (data::head().uid != 0 && route::leads(&l.cluster, lan(), |id| l.peers.absent(id)))
+        data::head().uid != 0 && !c.others().any(new) && route::leads(c, lan(), absent)
     })
 }
 
@@ -165,7 +187,7 @@ pub(super) fn note_dhcp(st: &SharedState) {
             "cluster:dhcp",
             "Servers: the primary does not serve the PCs now. This server starts them in its place.",
         );
-    } else {
+    } else if super::secondary() {
         tracing::info!("cluster: the primary starts the PCs again");
     }
 }
@@ -353,7 +375,7 @@ fn edit_homes(
     st: &SharedState,
     f: impl FnOnce(&mut Homes) -> Result<(), String>,
 ) -> Result<(), String> {
-    if super::primary_of().is_some() {
+    if super::secondary() {
         return Err("only the primary can change this".into());
     }
     crate::db::edit_json(&*st.db, HOMES, f)??;
@@ -427,7 +449,7 @@ pub(super) async fn spread_web(
 pub(super) fn settle_homes(st: &SharedState) -> Result<(), String> {
     let (all, ready) = {
         let g = LIVE.lock();
-        let Some(l) = g.as_ref().filter(|l| l.cluster.role() == Role::Primary) else {
+        let Some(l) = g.as_ref().filter(|l| super::leads(l) && !role::handing()) else {
             return Ok(());
         };
         let c = &l.cluster;
@@ -457,7 +479,7 @@ pub(super) fn settle_homes(st: &SharedState) -> Result<(), String> {
         return Ok(());
     }
     // An administrator may be changing it at the same moment: as one step, on what is there.
-    crate::db::edit_json(&*st.db, HOMES, |h: &mut Homes| {
+    crate::db::edit_json_auto(&*st.db, HOMES, |h: &mut Homes| {
         h.spread(&pcs, &all, &ready);
         Ok::<_, String>(())
     })?
@@ -485,7 +507,13 @@ pub(super) fn status(st: &SharedState) -> serde_json::Value {
         .flatten()
         .filter_map(|(id, (o, _))| Some((id, o.why.as_ref()?)))
         .collect();
+    let asides = told.iter().flatten().flat_map(|(id, (o, _))| {
+        let of = o.asides.iter();
+        of.map(move |a| serde_json::json!({"server": id, "list": a}))
+    });
+    let asides: Vec<_> = asides.collect();
     serde_json::json!({
+        "asides": asides,
         "homes": n,
         "groups": h.groups,
         "pcs": h.pcs,

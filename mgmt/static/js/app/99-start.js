@@ -22,7 +22,7 @@ const ACTIONS={
   dvNext,loadDiag,dgStart,dgGolden,dgPower,dgCancel,dgDelete,dgOpen,dgPickOne,dgPickGroup,dgPickNone,dgBatch,dgBatchEnd,loadMaint,mtForm,mtPcChanged,mtStart,mtAskDone,mtPower,mtWake,mtEndAsk,mtSave,mtDiscard,mtSaveAll,editGolden,isoOs,delIso,setPlace,uploadIso,dlUploadGolden,
   loadDrivers,uploadDriver,saveDrvTargets,delDriver,
   loadGroups,editGroup,closeGroup,saveGroup,createGroup,renameGroup,deleteGroup,saveNewMachines,
-  loadServer,loadServers,svInvite,svJoin,svEdit,svClose,svSave,svRemove,svLeave,svHome,svHomeAuto,svSpread,loadBench,loadBenchHist,logsReload,logsFollow,logsSearch,benchServer,benchRequest:()=>benchAsk(false),benchCancel:()=>benchAsk(true),bSelAll,
+  loadServer,loadServers,svInvite,svJoin,svEdit,svClose,svSave,svRemove,svLeave,svHome,svHomeAuto,svSpread,svLead,svAsideDone,loadBench,loadBenchHist,logsReload,logsFollow,logsSearch,benchServer,benchRequest:()=>benchAsk(false),benchCancel:()=>benchAsk(true),bSelAll,
   pkInstall,applyDhcp,applyHostIp,rollbackHostIp,savePw,saveCafe,updCheck,updNow,updTag,updAuto,updSchedule,updUnschedule,updDismiss,setTimeout_,setPcMenu,setBootDebug,tlsOn,tlsUpload,tlsSelfSigned,setZramReserve,setAlert,setSsd,gsMode,setGoldenStreams,logout,
   remoteTo,rmGo,rmConnect,rmClose,rmBack,rmWallSize,rmWallFilter,rmWallPrev,rmWallNext,rmQuality,rmFull,rmSas,rmWin,rmAltTab,rmPaste,loadRemote,
 };

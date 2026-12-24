@@ -146,6 +146,15 @@ pub(super) fn forget() {
     }
 }
 
+/// Another server is the primary now, or this one: the old one's list, and who has what, are not right any more.
+pub(super) fn another_primary() {
+    *LIST.lock() = None;
+    *HOLDS.lock() = None;
+    *NOW.lock() = None;
+    *WRONG.lock() = None;
+    let _ = std::fs::remove_file(super::dir().join("holds.json"));
+}
+
 fn key(kind: Kind, name: &str) -> Key {
     (kind, name.to_string())
 }
@@ -391,6 +400,52 @@ fn items(st: &SharedState, lead: bool) -> Result<Vec<Item>, String> {
         .collect();
     l.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
     Ok(l)
+}
+
+/// Everything a primary has.
+pub(super) fn all(st: &SharedState) -> Result<Vec<Item>, String> {
+    items(st, true)
+}
+
+/// Of `mine`: what the other server should have and has not, or has in an older state or a different one.
+pub(super) fn ahead(mine: &[Item], theirs: &[Item]) -> Vec<Item> {
+    let ahead = |m: &&Item| {
+        let Some(t) = find(theirs, m.kind, &m.name) else {
+            return true;
+        };
+        match (&m.disk, &t.disk) {
+            (Some(m), Some(t)) => {
+                let same = m.id(m.top) == t.id(m.top);
+                // Merged there long ago, under an id nobody remembers.
+                let forgotten = m.top < t.base && t.id(m.top).is_empty();
+                m.top > t.top || !(same || forgotten)
+            }
+            _ => m.id != t.id,
+        }
+    };
+    mine.iter().filter(ahead).cloned().collect()
+}
+
+/// This server is about to copy another one's disks over its own. They all are the cluster's, but for `ahead`: nobody
+/// else has those, so they are set aside like files from before it joined.
+pub(super) fn known_but(st: &SharedState, ahead: &[Item]) -> Result<(), String> {
+    for i in all(st)? {
+        let k = key(i.kind, &i.name);
+        let known = find(ahead, i.kind, &i.name).is_none();
+        note(&k, known.then_some(i.id.as_str()))?;
+    }
+    Ok(())
+}
+
+/// The names of what server `id` does not have as this one does.
+pub(super) fn lacks(st: &SharedState, id: &str) -> Result<Vec<String>, String> {
+    let has = haves().remove(id).unwrap_or_default();
+    let there = |i: &Item| {
+        let same = |h: &Have| (h.kind, &h.name, &h.id) == (i.kind, &i.name, &i.id);
+        has.iter().any(same)
+    };
+    let l = all(st)?.into_iter().filter(|i| !there(i));
+    Ok(l.map(|i| i.name).collect())
 }
 
 fn have_of(i: &Item) -> Have {

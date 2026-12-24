@@ -9,9 +9,10 @@
 // This file connects them to the sockets, the database and the web API.
 //   cluster/route.rs  who answers DHCP, which PC belongs to which server, in what order a PC tries them
 //   cluster/tell.rs   what servers tell each other for that; cluster/bases.rs  a PC's own set-up on two servers
+//   cluster/lead.rs   which server is the primary: the decision; cluster/role.rs  what a change of it takes
 // - One server is the primary: it answers DHCP and its list is the one that counts. The others are secondaries: they
-//   listen for DHCP too, and one of them answers while no PC can count on the primary.
-// - What is NOT here yet: a new primary.
+//   listen for DHCP too, and one of them answers while no PC can count on the primary. When it stays away, one of them
+//   becomes the primary.
 // - A server in no cluster opens no port and sends nothing.
 use axum::{
     Json, Router,
@@ -36,7 +37,9 @@ mod data;
 mod disk;
 pub(crate) mod files;
 mod join;
+mod lead;
 mod link;
+mod role;
 mod route;
 mod state;
 mod tell;
@@ -57,10 +60,14 @@ const KEY: &str = "cluster";
 const NOT_IN: &str = "this server is not in a cluster";
 /// How often a secondary asks a primary it does not hear whether it is still a member.
 const ASK_AGAIN: Duration = Duration::from_secs(10);
+/// The longest that question may take: one that is off must not hold up the news of the others.
+const ASK_FOR: Duration = Duration::from_secs(4);
 
 /// The cluster this server is in, while it runs.
 struct Live {
     cluster: Cluster,
+    /// For the primary: it is one without doubt. Not while it starts, nor once it heard of a later one (lead.rs).
+    sure: bool,
     /// The start number in its heartbeats: `cluster.start`, or higher (Beat::heard).
     start: u64,
     /// None = its files could not be read: no traffic with the others.
@@ -89,11 +96,14 @@ static LEAVING: AtomicBool = AtomicBool::new(false);
 /// This server's boot interface and address, read by `watch`.
 static HERE: Mutex<(String, Option<Ipv4Addr>)> = Mutex::new((String::new(), None));
 
-/// This server is in a cluster and another one is its primary.
+/// It is the primary, and no other one is.
+fn leads(l: &Live) -> bool {
+    l.cluster.role() == Role::Primary && l.sure
+}
+
+/// This server is in a cluster and not its primary now: another one is, or it does not know yet.
 pub(crate) fn secondary() -> bool {
-    LIVE.lock()
-        .as_ref()
-        .is_some_and(|l| l.cluster.role() == Role::Secondary)
+    LIVE.lock().as_ref().is_some_and(|l| !leads(l))
 }
 
 /// Server `id` is not there now.
@@ -105,10 +115,10 @@ fn away(id: &str) -> bool {
 pub(crate) fn leads_others() -> bool {
     LIVE.lock()
         .as_ref()
-        .is_some_and(|l| l.cluster.role() == Role::Primary && l.cluster.members.len() > 1)
+        .is_some_and(|l| leads(l) && l.cluster.members.len() > 1)
 }
 
-/// On a secondary: the primary's address. None = this server's data is its own to change.
+/// On a secondary: the primary's address.
 pub(crate) fn primary_of() -> Option<Ipv4Addr> {
     let g = LIVE.lock();
     let l = g.as_ref()?;
@@ -153,11 +163,21 @@ pub(crate) fn refuses(path: &str) -> Option<String> {
         true => path.starts_with(*o),
         false => path == *o,
     };
-    let p = primary_of().filter(|_| !OWN.iter().any(own))?;
-    Some(format!(
-        "this server is a secondary: make the change on the primary, {p}"
-    ))
+    if OWN.iter().any(own) {
+        return None;
+    }
+    if let Some(p) = primary_of() {
+        return Some(format!(
+            "this server is a secondary: make the change on the primary, {p}"
+        ));
+    }
+    if secondary() {
+        return Some(ASKING.into());
+    }
+    role::handing().then(|| "another server becomes the primary now: try again in a moment".into())
 }
+
+const ASKING: &str = "this server asks the others first whether there is another primary: try again in a few seconds";
 
 /// The addresses of Broom's servers — this one, and the others of its cluster: never a PC's.
 pub(crate) fn addresses(db: &dyn crate::db::Db) -> Vec<Ipv4Addr> {
@@ -226,6 +246,11 @@ fn mode_of(c: &Cluster) -> Mode {
     }
 }
 
+/// At its start a primary asks the others whether there is another one now. Nobody else → no question.
+fn sure_at_start(c: &Cluster) -> bool {
+    c.role() == Role::Primary && c.members.len() < 2
+}
+
 fn set_mode(st: &SharedState, m: Mode) -> Result<(), String> {
     st.db.set_mode(m)?;
     data::reset();
@@ -271,7 +296,13 @@ pub fn load(st: &SharedState) {
             Err(e) => tracing::error!("cluster: the old database could not be kept: {e}"),
         }
     }
-    mode(mode_of(&c));
+    let sure = sure_at_start(&c);
+    if sure || c.role() == Role::Secondary || st.db.mode() == Mode::Alone {
+        mode(mode_of(&c));
+    }
+    if !sure {
+        mode(Mode::Follows);
+    }
     let identity = Identity::load(&dir())
         .inspect_err(|e| *TROUBLE.lock() = Some(e.clone()))
         .ok()
@@ -279,6 +310,7 @@ pub fn load(st: &SharedState) {
     *LIVE.lock() = Some(Live {
         start: c.start,
         cluster: c,
+        sure,
         identity,
         peers: Peers::default(),
         invite: None,
@@ -361,11 +393,9 @@ fn begin(
     t.push(tokio::spawn(follow(st.clone(), me.clone())));
     t.push(tokio::spawn(tell::watch(st.clone(), me.clone())));
     t.push(tokio::spawn(bases::fetch(st.clone(), me.clone())));
+    t.push(tokio::spawn(role::watch(st.clone(), me.clone())));
     if c.role() == Role::Secondary {
-        t.push(tokio::spawn(data::pull(st.clone(), me.clone())));
-        t.push(tokio::spawn(data::report(st.clone(), me.clone())));
-        t.push(tokio::spawn(files::watch(st.clone(), me.clone())));
-        t.push(tokio::spawn(files::fetch(st.clone(), me.clone())));
+        role::copy_from_primary(st, me);
     }
     *TROUBLE.lock() = None;
     on_stop();
@@ -413,6 +443,7 @@ fn enter(
         }
         *LIVE.lock() = Some(Live {
             start: c.start,
+            sure: c.role() == Role::Primary,
             cluster: c,
             identity: Some(me.clone()),
             peers: Peers::default(),
@@ -436,6 +467,7 @@ async fn exit(st: &SharedState) -> Result<(), String> {
         }
         *LIVE.lock() = None;
     }
+    role::stop_copying().await;
     let tasks = std::mem::take(&mut *TASKS.lock());
     for t in tasks {
         t.abort();
@@ -550,7 +582,7 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     hears: l.peers.heard(&m.id),
                     link,
                     term: c.term,
-                    primary: c.role() == Role::Primary,
+                    primary: leads(l),
                     weight: me.weight,
                     rev: c.rev,
                     data: data::head(),
@@ -665,7 +697,7 @@ fn look(st: &SharedState, said: &mut String) {
             .filter_map(|(id, was, is)| Some((l.cluster.member(&id)?.clone(), was, is)))
             .collect();
         let mut moved: Vec<(String, Ipv4Addr)> = Vec::new();
-        if l.cluster.role() == Role::Primary {
+        if leads(l) {
             moved.extend(own.map(|a| (l.cluster.me.clone(), a)));
             for id in ids {
                 if matches!(l.peers.state(&id), State::Live | State::LanDown)
@@ -749,37 +781,39 @@ fn pcs(st: &SharedState, own: Option<Ipv4Addr>) -> u32 {
     who.len() as u32
 }
 
-/// A secondary keeps the primary's list: asked for when a heartbeat shows another number, and every ASK_AGAIN while the
-/// primary is not heard (it does not send to a server it removed).
+/// A secondary keeps the primary's list: asked for when a heartbeat shows another number or another primary. And every
+/// ASK_AGAIN each server that is not heard is asked: a primary does not send to one it removed.
 async fn follow(st: SharedState, me: Arc<Identity>) {
     let mut asked: Option<Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let Some((pin, to)) = to_ask(asked) else {
+        let ids = to_ask(asked);
+        if ids.is_empty() {
             continue;
-        };
+        }
         asked = Some(Instant::now());
-        for a in to {
-            let l = match link::call(&me, SocketAddr::from((a, PORT)), Some(pin), |_| Ask::List)
-                .await
-            {
-                Ok((Answer::List(l), _)) => Some(l),
-                Ok((Answer::NotMember, _)) => None,
-                Ok((a, _)) => {
-                    tracing::warn!("cluster: the primary's answer makes no sense: {a:?}");
+        let each = ids.iter().map(|id| {
+            let ask = data::ask_member(&me, id, || Ask::List);
+            async move { (id, tokio::time::timeout(ASK_FOR, ask).await) }
+        });
+        for (id, a) in futures_util::future::join_all(each).await {
+            let r = match a {
+                Ok(Ok((Answer::List(l), _))) => {
+                    let (st, id) = (st.clone(), id.clone());
+                    tokio::task::spawn_blocking(move || edit(&st, |c| Ok(news(c, &id, &l))))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                }
+                Ok(Ok((Answer::NotMember, _))) => Ok(Followed::Gone),
+                Ok(Ok((a, _))) => {
+                    tracing::debug!("cluster: {id}: {a:?}");
                     continue;
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::debug!("cluster: {e}");
                     continue;
                 }
-            };
-            let st2 = st.clone();
-            let r = match l {
-                Some(l) => tokio::task::spawn_blocking(move || edit(&st2, |c| Ok(c.follow(&l))))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string())),
-                None => Ok(Followed::Gone),
+                Err(_) => continue,
             };
             match r {
                 Ok(Followed::Gone) => {
@@ -791,32 +825,41 @@ async fn follow(st: SharedState, me: Arc<Identity>) {
                 Ok(Followed::Same) => {}
                 Err(e) => tracing::error!("cluster: {e}"),
             }
-            break;
         }
     }
 }
 
-/// The primary's certificate and the addresses to ask it at, when there is something to ask.
-fn to_ask(asked: Option<Instant>) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
+/// Server `id` sent `l`. Only a primary's own list counts, only a secondary takes one, and never an earlier primary's.
+fn news(c: &mut Cluster, id: &str, l: &state::List) -> Followed {
+    if c.role() == Role::Primary || l.primary != id || l.term < c.term {
+        return Followed::Same;
+    }
+    c.follow(l)
+}
+
+/// The servers to ask for their list now.
+fn to_ask(asked: Option<Instant>) -> Vec<String> {
     let g = LIVE.lock();
-    let l = g.as_ref()?;
-    let c = &l.cluster;
-    if c.role() == Role::Primary {
-        return None;
-    }
-    let p = c.member(&c.primary)?;
-    let now = Instant::now();
-    let heard = matches!(l.peers.state(&p.id), State::Live | State::LanDown);
-    let last = l.peers.last(&p.id);
-    let due = if heard {
-        last.is_some_and(|b| (b.term, b.rev) != (c.term, c.rev))
-    } else {
-        asked.is_none_or(|t| now.saturating_duration_since(t) >= ASK_AGAIN)
+    let Some(l) = g.as_ref() else {
+        return Vec::new();
     };
-    if !due {
-        return None;
+    let c = &l.cluster;
+    if c.role() == Role::Secondary {
+        let top = c.others().filter(|m| l.peers.claims(&m.id));
+        let top = top.filter_map(|m| l.peers.last(&m.id));
+        if let Some(b) = top.max_by_key(|b| (b.term, b.weight, &b.id)) {
+            let new = (&b.id, b.term, b.rev) != (&c.primary, c.term, c.rev);
+            return match new && b.term >= c.term {
+                true => vec![b.id.clone()],
+                false => Vec::new(),
+            };
+        }
     }
-    member_at(l, &c.primary)
+    if asked.is_some_and(|t| t.elapsed() < ASK_AGAIN) {
+        return Vec::new();
+    }
+    let silent = c.others().filter(|m| !l.peers.heard(&m.id));
+    silent.map(|m| m.id.clone()).collect()
 }
 
 /// The certificate and addresses of server `id`.
@@ -831,8 +874,12 @@ fn member_at(l: &Live, id: &str) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
 /// The primary removed this server.
 async fn removed(st: SharedState) {
     let _one = BUSY.lock().await;
-    if !secondary() {
+    if LIVE.lock().is_none() {
         return;
+    }
+    // Also one that was a primary itself, cut off from the others: it leaves like a secondary, without a DHCP server.
+    if let Err(e) = data::blocking(&st, |st| st.db.set_mode(Mode::Follows)).await {
+        return tracing::error!("cluster: leaving: {e}");
     }
     match exit(&st).await {
         Ok(()) => crate::notices::warn(
@@ -867,6 +914,18 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
+        (Ask::Meet { trail }, Some(_)) if !secondary() && !role::handing() => {
+            tokio::task::spawn_blocking(move || role::compared(&st, &trail))
+                .await
+                .unwrap_or_else(|e| Answer::No { why: e.to_string() })
+        }
+        (Ask::Lead { term, head }, Some(id)) => role::given(st, id, term, head).await,
+        (Ask::AsideDone { id }, Some(_)) => {
+            match data::blocking(&st, move |st| st.db.aside_done(id)).await {
+                Ok(()) => Answer::Ok,
+                Err(why) => Answer::No { why },
+            }
+        }
         (Ask::Own, Some(_)) => {
             let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
             tell::answer(&me.unwrap_or_default())
@@ -885,7 +944,7 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
 /// The requests about the cluster itself.
 fn answer_short(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
     let no = |why: String| Answer::No { why };
-    let Some(c) = LIVE.lock().as_ref().map(|l| l.cluster.clone()) else {
+    let Some((c, leads)) = (LIVE.lock().as_ref()).map(|l| (l.cluster.clone(), leads(l))) else {
         return no(NOT_IN.into());
     };
     let cert = crate::pwproof::hex(&who);
@@ -901,7 +960,7 @@ fn answer_short(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
             no(why)
         }),
         Ask::List if caller.is_some() => Answer::List(c.list()),
-        Ask::Leave if caller.is_some() && c.role() == Role::Primary => {
+        Ask::Leave if caller.is_some() && leads && !role::handing() => {
             let m = caller.expect("checked");
             match edit(st, |c| c.remove(&m.id)) {
                 Ok(m) => {
@@ -911,7 +970,7 @@ fn answer_short(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 Err(e) => no(e),
             }
         }
-        _ if c.role() == Role::Primary => Answer::NotMember,
+        _ if leads && caller.is_none() => Answer::NotMember,
         _ => no("this server is not the primary".into()),
     }
 }
@@ -937,6 +996,9 @@ fn admit(
         return Err(format!(
             "that server is not the primary — use the primary's address, {p}"
         ));
+    }
+    if secondary() || role::handing() {
+        return Err("that server is not the primary at this moment — try again in a minute".into());
     }
     if let Some(why) = not_ready(st) {
         return Err(format!("the primary cannot take a server now: {why}"));
@@ -1044,6 +1106,8 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/cluster/server", post(edit_web))
         .route("/api/cluster/remove", post(remove_web))
         .route("/api/cluster/leave", post(leave_web))
+        .route("/api/cluster/primary", post(primary_web))
+        .route("/api/cluster/aside", post(aside_web))
         .route("/api/cluster/home", post(tell::home_web))
         .route("/api/cluster/spread", post(tell::spread_web))
 }
@@ -1123,6 +1187,10 @@ fn describe(st: &SharedState) -> serde_json::Value {
     out["me"] = c.me.clone().into();
     out["role"] = serde_json::json!(c.role());
     out["term"] = c.term.into();
+    // When another server became the primary last; 0 = never.
+    out["since"] = c.since.into();
+    // false: the primary, but it asks the others first whether there is another one.
+    out["sure"] = (c.role() == Role::Secondary || l.sure).into();
     out["code_left"] = l
         .invite
         .as_ref()
@@ -1254,10 +1322,15 @@ async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Valu
 /// The name of the next file `keep` writes: joining a second time must not take the place of the first one, which has
 /// what this server had by itself.
 fn free_name() -> String {
-    std::iter::once("before-joining.db".to_string())
-        .chain((2..1000).map(|n| format!("before-joining-{n}.db")))
+    free_file("before-joining")
+}
+
+/// A name for a copy of the database that no file in Broom's folder has.
+fn free_file(what: &str) -> String {
+    std::iter::once(format!("{what}.db"))
+        .chain((2..1000).map(|n| format!("{what}-{n}.db")))
         .find(|n| !crate::home().join(n).exists())
-        .unwrap_or_else(|| "before-joining-1000.db".into())
+        .unwrap_or_else(|| format!("{what}-1000.db"))
 }
 
 /// This server's database as it is now, in a file of its own: the shared data is about to be replaced.
@@ -1318,6 +1391,7 @@ async fn join_now(
                 me: id,
                 primary: list.primary,
                 term: list.term,
+                since: list.since,
                 rev: list.rev,
                 start: 0,
                 members: list.members,
@@ -1357,6 +1431,12 @@ fn as_primary<R>(
     st: &SharedState,
     f: impl FnOnce(&mut Cluster) -> Result<R, String>,
 ) -> Result<R, ApiError> {
+    if role::handing() {
+        return Err(bad("another server becomes the primary now"));
+    }
+    if secondary() && primary_of().is_none() {
+        return Err(bad(ASKING));
+    }
     edit(st, |c| match c.role() {
         Role::Primary => f(c),
         Role::Secondary => Err("only the primary can change this".into()),
@@ -1411,6 +1491,60 @@ async fn remove_web(
     Ok(ok())
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+#[schema(as = ClusterPrimaryBody)]
+struct PrimaryBody {
+    id: String,
+}
+
+/// POST /api/cluster/primary (owner, on the primary) — another server becomes the primary, and this one a secondary. No
+/// PC is disturbed. 400 when that server is not ready for it: nothing has changed then.
+#[utoipa::path(post, path = "/api/cluster/primary", tag = "Servers", request_body = PrimaryBody, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn primary_web(
+    Extract(st): Extract<SharedState>,
+    Json(b): Json<PrimaryBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    whole(role::hand(st, b.id)).await?;
+    Ok(ok())
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[schema(as = ClusterAsideBody)]
+struct AsideBody {
+    /// The server that has the list.
+    server: String,
+    id: i64,
+}
+
+/// POST /api/cluster/aside (owner) — a list of changes that were set aside has been dealt with: it is not shown any
+/// more. The copy of the database stays.
+#[utoipa::path(post, path = "/api/cluster/aside", tag = "Servers", request_body = AsideBody, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn aside_web(
+    Extract(st): Extract<SharedState>,
+    Json(b): Json<AsideBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (own, me) = {
+        let g = LIVE.lock();
+        let l = g.as_ref().ok_or_else(|| bad(NOT_IN))?;
+        (l.cluster.me == b.server, l.identity.clone())
+    };
+    let id = b.id;
+    if own {
+        let r = data::blocking(&st, move |st| st.db.aside_done(id)).await;
+        r.map_err(ise)?;
+    } else {
+        let me = me.ok_or_else(|| ise("no certificate"))?;
+        match data::ask_member(&me, &b.server, || Ask::AsideDone { id }).await {
+            Ok((Answer::Ok, _)) => {}
+            Ok((Answer::No { why }, _)) => return Err(ise(why)),
+            Ok((a, _)) => return Err(ise(format!("{a:?}"))),
+            Err(e) => return Err(bad(format!("that server does not answer: {e}"))),
+        }
+    }
+    tell::forget_aside(&b.server, id);
+    Ok(ok())
+}
+
 /// POST /api/cluster/leave (owner) — this server goes on alone. A secondary tells its primary when it can (`told`:
 /// false = it could not: remove it there). A primary can only end a cluster that has no other server.
 #[utoipa::path(post, path = "/api/cluster/leave", tag = "Servers", responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
@@ -1420,7 +1554,8 @@ async fn leave_web(Extract(st): Extract<SharedState>) -> Result<Json<serde_json:
 
 async fn leave(st: SharedState) -> Result<Json<serde_json::Value>, ApiError> {
     let _one = BUSY.lock().await;
-    if leads_others() {
+    let others = |l: &Live| l.cluster.role() == Role::Primary && l.cluster.members.len() > 1;
+    if LIVE.lock().as_ref().is_some_and(others) {
         return Err(bad("remove the other servers first"));
     }
     let (primary, me) = {
@@ -1455,6 +1590,8 @@ async fn leave(st: SharedState) -> Result<Json<serde_json::Value>, ApiError> {
     edit_web,
     remove_web,
     leave_web,
+    primary_web,
+    aside_web,
     tell::home_web,
     tell::spread_web
 ))]

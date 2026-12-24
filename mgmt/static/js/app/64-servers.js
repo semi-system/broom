@@ -53,7 +53,7 @@ function svLink(s){if(!s.link)return '';
   const up=s.me?null:s.link_ago!=null&&s.link_ago<6;
   return `<span class="mono">${esc(s.link)}</span>${up==null?'':` <span class="badge ${up?'text-bg-success':'text-bg-danger'}">${esc(up?_t('sv_connected','connected'):_t('sv_not_connected','not connected'))}</span>`}`;}
 function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('sv_in'))return;
-  const lead=d.role==='primary',others=(d.servers||[]).filter(s=>!s.me);
+  const lead=d.role==='primary'&&d.sure,others=(d.servers||[]).filter(s=>!s.me);
   $('sv_trouble').hidden=!d.trouble;$('sv_trouble').textContent=d.trouble||'';
   $('sv_alone').hidden=d.in;$('sv_in').hidden=!d.in;
   $('sv_not_ready').textContent=d.not_ready||'';$('sv_first').disabled=!!d.not_ready;
@@ -62,9 +62,11 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   $('sv_codebox').hidden=!svCode;
   if(svCode){$('sv_codetext').textContent=svCode;
     $('sv_codeleft').textContent=_t('sv_code_help','On the new server: Servers page, Join a cluster, with this address and this code:')+' '+d.addr+' · '+_t('sv_minutes_left','minutes left:')+' '+Math.ceil(d.code_left/60);}
-  if(!d.in){$('sv_disks').hidden=$('sv_homes').hidden=true;svClose();return;}
-  $('sv_more').hidden=!lead;$('sv_primary').hidden=lead;
-  $('sv_leave').hidden=lead&&others.length>0;
+  if(!d.in){$('sv_disks').hidden=$('sv_homes').hidden=$('sv_asides').hidden=true;svClose();return;}
+  $('sv_more').hidden=!lead;$('sv_primary').hidden=d.role==='primary';
+  $('sv_leave').hidden=d.role==='primary'&&others.length>0;
+  $('sv_asks').hidden=d.sure;
+  $('sv_since').textContent=d.since?_t('sv_since','The primary changed last:')+' '+dgWhen(d.since):'';
   const p=d.servers.find(s=>s.primary);
   if(p)$('sv_primary').href=location.protocol+'//'+p.addr+'/servers';
   document.querySelector('#sv_list tbody').innerHTML=d.servers.map(s=>`<tr>
@@ -72,12 +74,24 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
     <td class="mono">${esc(s.addr)}</td><td>${esc(s.weight)}</td>
     <td>${s.primary?'<span class="badge text-bg-primary">'+esc(_t('primary','primary'))+'</span>':esc(_t('secondary','secondary'))}</td>
     <td>${svState(s)}</td><td>${svData(s)}</td><td>${svLink(s)}</td><td>${s.state==='live'?esc(s.pcs):''}</td><td class="mono small">${esc(s.version)}</td>
-    <td>${lead?`<div class="d-flex gap-1"><button class="btn btn-sm btn-outline-secondary" ${act('svEdit',s.id)}>${esc(_t('edit','Edit'))}</button>${s.me?'':` <button class="btn btn-sm btn-outline-danger" ${act('svRemove',s.id)}>${esc(_t('remove','Remove'))}</button>`}</div>`:''}</td></tr>`).join('');
+    <td>${lead?`<div class="d-flex gap-1"><button class="btn btn-sm btn-outline-secondary" ${act('svEdit',s.id)}>${esc(_t('edit','Edit'))}</button>${s.me?'':` <button class="btn btn-sm btn-outline-secondary" ${s.state==='live'?'':'disabled'} ${act('svLead',s.id)}>${esc(_t('sv_make_primary','Make primary'))}</button> <button class="btn btn-sm btn-outline-danger" ${act('svRemove',s.id)}>${esc(_t('remove','Remove'))}</button>`}</div>`:''}</td></tr>`).join('');
   const disks=d.servers.length>1?d.disks||[]:[];
   $('sv_disks').hidden=!disks.length;
   document.querySelector('#sv_disks tbody').innerHTML=disks.map(svDisk).join('');
-  svHomes(d,lead);
+  svHomes(d,lead);svAsides(d.homes?.asides||[]);
   if(svEditId&&!svById(svEditId))svClose();}
+// Changes made on a server while another one was the primary too: they did not go to the others (cluster/role.rs).
+const SV_WHAT={machines:()=>_t('machine','Machine'),images:()=>_t('sv_k_image','Image'),drivers:()=>_t('sv_k_driver','Driver package'),config:()=>_t('sv_setting','Setting')};
+function svAsides(all){const box=document.getElementById('sv_asides');box.hidden=!all.length;
+  const want=JSON.stringify(all);if(box.dataset.of===want)return;box.dataset.of=want; // an open list stays open
+  document.getElementById('sv_alist').innerHTML=all.map(({server,list:l})=>`<details class="mb-2"><summary><b>${esc(svName(server))}</b> · ${esc(dgWhen(l.at))} · ${esc(_t('sv_changes','changes:')+' '+l.n)}</summary>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-2 mt-2"><thead><tr><th>${esc(_t('when','When'))}</th><th>${esc(_t('sv_who','Who'))}</th><th>${esc(_t('what','What'))}</th><th>${esc(_t('sv_was_here','What it was on that server'))}</th></tr></thead>
+    <tbody>${l.changes.map(c=>`<tr><td class="text-nowrap">${esc(dgWhen(c.at))}</td><td>${esc(c.who||'Broom')}</td><td>${esc((SV_WHAT[c.what]||SV_WHAT.config)())} <b>${esc(c.name)}</b></td><td class="mono small text-break">${esc(c.now??_t('sv_deleted','deleted'))}</td></tr>`).join('')}</tbody></table></div>
+    <div class="small mb-2">${esc(_t('sv_aside_file','The whole database as it was is on that server, in the Broom folder:')+' '+l.file)}</div>
+    <button class="btn btn-sm btn-outline-secondary" ${act('svAsideDone',server,l.id)}>${esc(_t('sv_aside_done','Done, do not show it any more'))}</button></details>`).join('');}
+async function svAsideDone(server,id){post('/api/cluster/aside',{server,id},'sv_amsg',()=>_t('saved','Saved'),loadServers);}
+async function svLead(id){const s=svById(id);if(!s||!await sure(s.name+' ('+s.addr+'): '+_t('sv_lead_sure','make this server the primary? PCs go on working. From then on changes are made on its page.')))return;
+  post('/api/cluster/primary',{id},'sv_msg',()=>s.name+' '+_t('sv_leads_now','is the primary now'),loadServers);}
 async function svInvite(){try{const r=await j('/api/cluster/invite',mk({}));svCode=r.code;}catch(e){toast(e.message,true);}loadServers();}
 async function svJoin(){const m=document.getElementById('sv_jmsg'),b=document.getElementById('sv_join'),body={addr:v('sv_addr'),code:v('sv_code')};
   if(!await sure(_t('sv_join_replaces','In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. Afterwards sign in with an account of the primary. Join?')+'\n\n'+_t('sv_keeps','The database it has now is kept in the Broom folder as')+' '+(svNow?.keeps||'')))return;

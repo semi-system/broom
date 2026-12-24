@@ -667,6 +667,7 @@ pub async fn guard(State(st): State<SharedState>, mut req: Request<Body>, next: 
         {
             tracing::info!("{}: {m} {path}", w.name);
         }
+        let name = w.name.clone();
         req.extensions_mut().insert(w);
         if m == axum::http::Method::GET || m == axum::http::Method::HEAD {
             return next.run(req).await;
@@ -674,7 +675,7 @@ pub async fn guard(State(st): State<SharedState>, mut req: Request<Body>, next: 
         // The answer to a change comes once the other servers have it too.
         let before = crate::cluster::before_change(&st);
         let r = next.run(req).await;
-        crate::cluster::settle(&st, before).await;
+        crate::cluster::settle(&st, before, &name).await;
         return r;
     }
     // A browser navigating to a page → send it to the login page. An API/XHR/SSE call → 401 (the app's JS then

@@ -150,6 +150,10 @@ struct Peer {
     heard: HashMap<Link, ((u64, u64), Option<Duration>)>,
     /// When it said it is going down.
     left: Option<Duration>,
+    /// When it last said that it is the primary and PCs can reach it.
+    led: Option<Duration>,
+    /// Its start number, and when it was first heard with it.
+    came: Option<(u64, Duration)>,
     newer: Option<(String, Duration)>,
     /// The state `changes` told last.
     told: Option<State>,
@@ -207,6 +211,12 @@ impl Peers {
         e.newer = None;
         if proven {
             e.left = b.leaving.then(|| e.left.unwrap_or(now));
+            if e.came.is_none_or(|(n, _)| n != b.start) {
+                e.came = Some((b.start, now));
+            }
+            if b.primary && b.lan {
+                e.led = Some(now);
+            }
         }
         // The same second's packet comes over each link: what the newest one says counts.
         if e.last.as_ref().is_none_or(|l| n >= (l.start, l.seq)) {
@@ -264,18 +274,26 @@ impl Peers {
         }
     }
 
-    /// How long this server has not heard `id`, or since it said it goes down. None = it is heard.
-    #[cfg_attr(not(test), expect(dead_code, reason = "a new primary counts from it"))]
-    pub fn gone(&self, id: &str) -> Option<Duration> {
-        if !self.absent(id) {
-            return None;
-        }
-        let e = self.all.get(id)?;
-        let last = e.heard.values().filter_map(|(_, t)| *t).max();
-        Some(
-            self.clock
-                .saturating_sub(e.left.or(last).unwrap_or(e.since)),
-        )
+    /// Since when `id` does not say that it is the primary, to PCs that can reach it. None = never heard to.
+    pub fn quiet(&self, id: &str) -> Option<Duration> {
+        let t = self.all.get(id)?.led?;
+        Some(self.clock.saturating_sub(t))
+    }
+
+    /// Since when `id` is heard, counted from its last start. None = not heard yet.
+    pub fn back(&self, id: &str) -> Option<Duration> {
+        let (_, t) = self.all.get(id)?.came?;
+        Some(self.clock.saturating_sub(t))
+    }
+
+    /// It is heard, and says that it is the primary.
+    pub fn claims(&self, id: &str) -> bool {
+        self.heard(id) && self.last(id).is_some_and(|b| b.primary)
+    }
+
+    /// How long this server has listened.
+    pub fn up(&self) -> Duration {
+        self.clock
     }
 
     /// Heard now, and it hears this server too.
@@ -285,11 +303,11 @@ impl Peers {
 
     /// Heard over any link lately, whatever it says of itself.
     pub fn heard(&self, id: &str) -> bool {
-        self.up(id, Link::Lan) || self.up(id, Link::Direct)
+        self.over(id, Link::Lan) || self.over(id, Link::Direct)
     }
 
     /// Heard over `link` lately.
-    pub fn up(&self, id: &str, link: Link) -> bool {
+    pub fn over(&self, id: &str, link: Link) -> bool {
         self.ago(id, link).is_some_and(|t| t < SILENT)
     }
 

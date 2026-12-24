@@ -4,7 +4,7 @@
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
-use super::repl::{self, Changes, Dump, Entry, Head, Mode, Report};
+use super::repl::{self, Aside, Changes, Dump, Entry, Head, Met, Mine, Mode, Report};
 use super::{BenchRow, Db, DbResult, Driver, Image, Lease, Machine, NewImage, keys};
 
 /// Newline-separated list column → items (empty lines dropped).
@@ -307,7 +307,7 @@ impl Sqlite {
                     Ok((r, report.is_some()))
                 })?
             } else {
-                (f(&t)?.0, false)
+                (repl::by_itself(&t, f)?.0, false)
             };
             t.commit().map_err(e)?;
             Ok((r, waits))
@@ -387,6 +387,25 @@ impl Db for Sqlite {
             return self.reported(false, |t| Ok(((), step(t)?.map(|v| of_key(key, v)))));
         }
         self.tx(step).map(|_| ())
+    }
+
+    fn update_config_auto(
+        &self,
+        key: &str,
+        default: &str,
+        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+    ) -> DbResult<()> {
+        keys::check(key);
+        self.tx(|t| {
+            let cur: Option<String> = t
+                .query_row("SELECT value FROM config WHERE key=?1", [key], |r| r.get(0))
+                .optional()
+                .map_err(e)?;
+            match f(cur.as_deref().unwrap_or(default))? {
+                Some(new) => repl::by_itself(t, |t| repl::set(t, key, &new)),
+                None => Ok(()),
+            }
+        })
     }
 
     fn delete_config(&self, key: &str) -> DbResult<()> {
@@ -891,6 +910,47 @@ impl Db for Sqlite {
         repl::sync(&self.c(), m)
     }
 
+    fn turn(&self, m: Mode, cluster: &str) -> DbResult<()> {
+        self.tx(|t| {
+            repl::set(t, "cluster", cluster)?;
+            repl::set_mode(t, m)
+        })?;
+        repl::sync(&self.c(), m)
+    }
+
+    fn trail(&self) -> DbResult<Vec<(i64, i64)>> {
+        repl::trail(&self.c())
+    }
+
+    fn meet(&self, trail: &[(i64, i64)]) -> DbResult<Met> {
+        repl::meet(&self.c(), trail)
+    }
+
+    fn own_changes(&self, since: Option<Head>) -> DbResult<Vec<Mine>> {
+        repl::own_changes(&self.c(), since)
+    }
+
+    fn name_changes(&self, after: i64, upto: i64, who: &str) -> DbResult<()> {
+        repl::name_changes(&self.c(), after, upto, who)
+    }
+
+    fn step_down(&self, common: Option<Head>, file: &str, cluster: &str) -> DbResult<usize> {
+        let n = self.tx(|t| {
+            repl::set(t, "cluster", cluster)?;
+            repl::step_down(t, common, file)
+        })?;
+        repl::sync(&self.c(), Mode::Follows)?;
+        Ok(n)
+    }
+
+    fn asides(&self) -> DbResult<Vec<Aside>> {
+        repl::asides(&self.c())
+    }
+
+    fn aside_done(&self, id: i64) -> DbResult<()> {
+        self.run("DELETE FROM aside WHERE id=?1", [id])
+    }
+
     fn head(&self) -> DbResult<Head> {
         repl::head(&self.c())
     }
@@ -926,7 +986,7 @@ impl Db for Sqlite {
     }
 
     fn take_reports(&self, list: &[Report]) -> DbResult<()> {
-        self.tx(|t| list.iter().try_for_each(|r| repl::take(t, r)))
+        self.tx(|t| repl::by_itself(t, |t| list.iter().try_for_each(|r| repl::take(t, r))))
     }
 
     fn once_used(&self, machine: i64, until: u64) -> DbResult<()> {

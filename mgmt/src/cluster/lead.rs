@@ -1,0 +1,143 @@
+// cluster/lead.rs — which server is the primary. Decisions only (`next`, `outcome`), from what the caller knows: no
+// sockets, no clock, no database. role.rs does what is decided here.
+// - A server that says it is the primary has a rank: its term, which each new primary raises, then its weight. Of two
+//   that hear each other the lower one gives way — after they compared what each changed meanwhile.
+// - A primary that has just started, or heard a later term, is in doubt: it says so to nobody, and changes nothing until
+//   it knows.
+use std::time::Duration;
+
+use super::beat::State;
+
+/// No server says that it is the primary for this long: another one becomes it. A Broom that crashed is back by then.
+pub const PROMOTE: Duration = Duration::from_secs(30);
+/// A primary that starts asks the others for this long.
+pub const ASK: Duration = Duration::from_secs(10);
+/// A better one that does nothing is waited for this long.
+const PATIENCE: Duration = Duration::from_secs(90);
+
+/// Another server.
+#[derive(Clone, Debug)]
+pub struct Other {
+    pub id: String,
+    pub weight: u8,
+    pub state: State,
+    /// It is heard, and says it is the primary.
+    pub claims: bool,
+    /// What it said last. 0 = not heard since this server started.
+    pub term: u64,
+    /// The number of its last change.
+    pub seq: i64,
+    /// It has a whole copy of the data.
+    pub copy: bool,
+    /// Since when it does not say that it is the primary, to PCs that can reach it. None = never heard to.
+    pub quiet: Option<Duration>,
+    /// Since when it is heard, counted from its last start. None = not heard yet.
+    pub back: Option<Duration>,
+}
+
+#[derive(Clone, Debug)]
+pub struct View {
+    pub me: String,
+    pub weight: u8,
+    /// Who is the primary, as this server knows it.
+    pub primary: String,
+    pub term: u64,
+    /// This server is the primary, without doubt.
+    pub sure: bool,
+    pub seq: i64,
+    pub copy: bool,
+    /// How long its own network card to the PCs has had a link. Zero = it has none.
+    pub lan: Duration,
+    /// How long it has listened.
+    pub up: Duration,
+    pub others: Vec<Other>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Do {
+    Nothing,
+    /// Stop being the primary until this server knows more.
+    Doubt,
+    /// Be the primary again, with the same term.
+    Sure,
+    /// Become the primary, with this term.
+    Promote(u64),
+    /// That one is the primary: compare with it, then follow it or not (`outcome`).
+    Meet(String),
+}
+
+pub fn next(v: &View) -> Do {
+    let top = v.others.iter().filter(|o| o.claims);
+    let top = top.max_by_key(|o| (o.term, o.weight, &o.id));
+    let later = |o: &&Other| o.term > v.term;
+    if v.primary == v.me {
+        if let Some(o) = top.filter(|o| (o.term, o.weight, &o.id) > (v.term, v.weight, &v.me)) {
+            return Do::Meet(o.id.clone());
+        }
+        if v.sure {
+            let there = |o: &&Other| matches!(o.state, State::Live | State::LanDown);
+            return match v.others.iter().filter(there).any(|o| later(&o)) {
+                true => Do::Doubt,
+                false => Do::Nothing,
+            };
+        }
+        if !v.others.iter().any(|o| later(&o)) {
+            let known = v.others.iter().all(|o| o.state != State::Never);
+            return match known || v.up >= ASK {
+                true => Do::Sure,
+                false => Do::Nothing,
+            };
+        }
+        // There was a later one, and it is gone: like any other server from here on.
+    }
+    if top.is_some() || v.lan < PROMOTE || !v.copy {
+        return Do::Nothing;
+    }
+    // What a later version does is not known here.
+    if v.others.iter().any(|o| o.state == State::Newer) {
+        return Do::Nothing;
+    }
+    let old = v.others.iter().find(|o| o.id == v.primary);
+    if old.is_some_and(|o| matches!(o.state, State::Never | State::Leaving)) {
+        return Do::Nothing;
+    }
+    let quiet = v.others.iter().filter_map(|o| o.quiet).min();
+    // Just back from a restart: it asks first (`ASK`), and is let ask.
+    let quiet = quiet
+        .unwrap_or(v.up)
+        .min(old.and_then(|o| o.back).unwrap_or(v.up));
+    // The primary itself had its time: it is there, and does not say that it is one.
+    let better = |o: &Other| {
+        o.state == State::Live
+            && o.id != v.primary
+            && o.copy
+            && (o.term, o.seq, o.weight, &o.id) > (v.term, v.seq, v.weight, &v.me)
+    };
+    if quiet < PROMOTE || (quiet < PATIENCE && v.others.iter().any(better)) {
+        return Do::Nothing;
+    }
+    let last = v.others.iter().map(|o| o.term).max().unwrap_or(0);
+    Do::Promote(last.max(v.term) + 1)
+}
+
+/// What the lower one of two primaries that met does.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    /// Follow the other one. What an administrator changed here is set aside.
+    Follow,
+    /// Only here something was changed: be the primary, with the next term.
+    Lead,
+}
+
+/// `common`: they know the last change both have. `mine`, `theirs`: things an administrator changed since, on each.
+pub fn outcome(common: bool, mine: usize, theirs: usize) -> Outcome {
+    if common && mine > 0 && theirs == 0 {
+        Outcome::Lead
+    } else {
+        Outcome::Follow
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/cluster/lead.rs"]
+mod tests;

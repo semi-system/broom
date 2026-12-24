@@ -248,16 +248,17 @@ fn leaving_is_known_at_once() {
     t.pass(&mut p, 500);
     heard(&mut p, bye(3));
     assert_eq!((p.state("a"), p.absent("a")), (State::Leaving, true));
-    assert_eq!(p.gone("a"), Some(Duration::from_millis(500)));
+    assert_eq!(
+        p.quiet("a"),
+        Some(Duration::ZERO),
+        "still the primary until it is gone"
+    );
     t.pass(&mut p, 119_400);
     assert_eq!(p.state("a"), State::Leaving);
     t.pass(&mut p, 100);
     assert_eq!(p.state("a"), State::Silent);
     heard(&mut p, beat("a", 6, 1, Link::Lan));
-    assert_eq!(
-        (p.state("a"), p.absent("a"), p.gone("a")),
-        (State::Live, false, None)
-    );
+    assert_eq!((p.state("a"), p.absent("a")), (State::Live, false));
 }
 
 /// Who no PC can count on: also a server not heard since this one started, after the usual silence.
@@ -277,5 +278,44 @@ fn absent_after_six_seconds() {
     assert!(!p.absent("a"));
     t.pass(&mut p, 6000);
     assert!(p.absent("a"));
-    assert_eq!(p.gone("a"), Some(Duration::from_secs(6)));
+    assert_eq!(p.quiet("a"), Some(Duration::from_secs(6)));
+}
+
+/// Who says that it is the primary, and since when nobody does.
+#[test]
+fn the_last_word_of_a_primary() {
+    let (mut t, mut p) = Now::new();
+    p.changes(&["a".to_string()]);
+    assert_eq!((p.claims("a"), p.quiet("a")), (false, None));
+    let says = |seq, primary, lan| Beat {
+        primary,
+        lan,
+        ..beat("a", 5, seq, Link::Lan)
+    };
+    heard(&mut p, says(1, true, true));
+    assert_eq!((p.claims("a"), p.quiet("a")), (true, Some(Duration::ZERO)));
+    // No PC reaches it: it is one still, but its time runs.
+    t.pass(&mut p, 1000);
+    heard(&mut p, says(2, true, false));
+    assert_eq!(
+        (p.claims("a"), p.quiet("a")),
+        (true, Some(Duration::from_secs(1)))
+    );
+    t.pass(&mut p, 1000);
+    heard(&mut p, says(3, false, true));
+    assert_eq!(
+        (p.claims("a"), p.quiet("a")),
+        (false, Some(Duration::from_secs(2)))
+    );
+    // Silent: what it said last is no claim any more.
+    heard(&mut p, says(4, true, true));
+    t.pass(&mut p, 6000);
+    assert!(!p.claims("a"));
+    assert_eq!(p.up(), Duration::from_secs(8));
+    // Its next start counts anew.
+    assert_eq!(p.back("a"), Some(Duration::from_secs(8)));
+    heard(&mut p, beat("a", 6, 1, Link::Lan));
+    t.pass(&mut p, 500);
+    heard(&mut p, beat("a", 6, 2, Link::Lan));
+    assert_eq!(p.back("a"), Some(Duration::from_millis(500)));
 }

@@ -152,3 +152,58 @@ pub(crate) fn have(name: &str, on: &[(&str, u64)]) {
     let all = on.iter().map(|(s, v)| (s.to_string(), vec![h(*v)]));
     *HAVE.lock() = Some(all.collect());
 }
+
+/// Two that both were the primary: which disks one of them has and the other does not know.
+#[test]
+fn disks_made_on_one_side_only() {
+    let disk = |name: &str, base: u64, ids: &[(u64, &str)]| {
+        let top = ids.last().unwrap();
+        Item {
+            kind: Kind::Games,
+            name: name.into(),
+            id: top.1.into(),
+            files: Vec::new(),
+            disk: Some(Disk {
+                base,
+                top: top.0,
+                ids: ids.iter().map(|(v, i)| (*v, i.to_string())).collect(),
+                ..Disk::default()
+            }),
+        }
+    };
+    let image = |id: &str| Item {
+        kind: Kind::Image,
+        name: "ubuntu".into(),
+        id: id.into(),
+        files: Vec::new(),
+        disk: None,
+    };
+    let is = |mine: Item, theirs: &[Item]| !ahead(&[mine], theirs).is_empty();
+    let g = |base, ids: &[(u64, &str)]| disk("g", base, ids);
+    assert!(!is(
+        g(0, &[(0, "a"), (1, "b")]),
+        &[g(0, &[(0, "a"), (1, "b")])]
+    ));
+    assert!(
+        !is(g(0, &[(0, "a")]), &[g(0, &[(0, "a"), (1, "b")])]),
+        "behind"
+    );
+    assert!(
+        is(g(0, &[(0, "a"), (1, "b")]), &[g(0, &[(0, "a")])]),
+        "newer"
+    );
+    assert!(is(
+        g(0, &[(0, "a"), (1, "b")]),
+        &[g(0, &[(0, "a"), (1, "c")])]
+    ));
+    assert!(is(
+        g(0, &[(0, "a"), (1, "b")]),
+        &[g(0, &[(0, "a"), (1, "c"), (2, "d")])]
+    ));
+    assert!(
+        !is(g(0, &[(1, "b")]), &[g(5, &[(5, "e")])]),
+        "merged long ago"
+    );
+    assert!(is(g(0, &[(0, "a")]), &[disk("other", 0, &[(0, "a")])]));
+    assert!(!is(image("x"), &[image("x")]) && is(image("x"), &[image("y")]));
+}

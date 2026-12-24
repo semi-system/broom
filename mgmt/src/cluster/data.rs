@@ -12,7 +12,6 @@ use tokio::sync::Notify;
 
 use super::beat::{Link, State};
 use super::link::{self, Answer, Ask, Identity};
-use super::state::Role;
 use super::{LIVE, PORT};
 use crate::SharedState;
 use crate::db::{Changes, Entry, Head, repl};
@@ -63,7 +62,17 @@ pub(super) async fn blocking<R: Send + 'static>(
 fn mine(id: &str) -> bool {
     LIVE.lock()
         .as_ref()
-        .is_some_and(|l| l.cluster.role() == Role::Primary && l.cluster.member(id).is_some())
+        .is_some_and(|l| super::leads(l) && l.cluster.member(id).is_some())
+}
+
+/// Another server is the primary: who has which change is not known yet.
+pub(super) fn nobody_has_it() {
+    *ACKED.lock() = None;
+}
+
+/// Server `id` said that `h` is its last change.
+pub(super) fn has(id: &str, h: Head) -> bool {
+    ACKED.lock().as_ref().and_then(|a| a.get(id)) == Some(&h)
 }
 
 fn acked(id: &str, h: Head) {
@@ -147,11 +156,15 @@ pub(crate) fn before_change(st: &SharedState) -> Option<Head> {
 
 /// After a request that may have changed something since `before`: wait until every live secondary has it, but not for
 /// longer than SETTLE — one that does not answer must not stop the administrator.
-pub(crate) async fn settle(st: &SharedState, before: Option<Head>) {
+/// `who` made the request: the changes are noted as this account's.
+pub(crate) async fn settle(st: &SharedState, before: Option<Head>, who: &str) {
     let Some(before) = before else { return };
     let Ok(now) = st.db.head() else { return };
     if now == before {
         return;
+    }
+    if let Err(e) = st.db.name_changes(before.seq, now.seq, who) {
+        tracing::error!("cluster: {e}");
     }
     let all = async {
         loop {
@@ -196,8 +209,8 @@ pub(super) fn behind(l: &super::Live, own: Head, id: &str) -> Option<i64> {
     }
     let has = match c.role() {
         // What it confirmed, not what it says every second.
-        Role::Primary => ACKED.lock().as_ref()?.get(id).copied()?,
-        Role::Secondary => lead(id)?,
+        super::Role::Primary => ACKED.lock().as_ref()?.get(id).copied()?,
+        super::Role::Secondary => lead(id)?,
     };
     match has.uid {
         0 => Some(-1),
@@ -288,9 +301,11 @@ async fn came(st: &SharedState, keys: Option<&[String]>) {
         crate::boot::pc_menu_init(st);
         crate::boot::boot_debug_init(st);
     }
-    // TFTP and DNS run on every server.
+    // TFTP and DNS run on every server. In a task of its own: this one ends when the role changes, and must not end
+    // between the old listeners and the new ones.
     if any(|k| k.starts_with("dhcp_") || k.starts_with("dns_") || k == "ipxe_signed") {
-        super::restart_net(st).await;
+        let st = st.clone();
+        let _ = tokio::spawn(async move { super::restart_net(&st).await }).await;
     }
 }
 
@@ -331,7 +346,7 @@ pub(super) async fn ask(
     let p = {
         let g = LIVE.lock();
         let c = &g.as_ref().ok_or(super::NOT_IN)?.cluster;
-        if c.role() == Role::Primary {
+        if c.role() == super::Role::Primary {
             return Err("this server is the primary".into());
         }
         c.primary.clone()
@@ -371,7 +386,7 @@ pub(super) fn addresses(l: &super::Live, m: &super::Member) -> Vec<std::net::Ipv
     let direct = m.link.filter(|_| own_link.is_some());
     let mut to = Vec::new();
     for a in [
-        direct.filter(|_| l.peers.up(&m.id, Link::Direct)),
+        direct.filter(|_| l.peers.over(&m.id, Link::Direct)),
         l.peers.last(&m.id).map(|b| b.addr),
         Some(m.addr),
         direct,

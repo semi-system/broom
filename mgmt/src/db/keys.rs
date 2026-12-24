@@ -136,9 +136,18 @@ pub fn by_pc(key: &str) -> bool {
 
 /// The SQL condition "`col` is a key every server has": Shared or Report.
 pub fn sql(col: &str) -> String {
+    sql_of(col, |k| k != Kind::Server)
+}
+
+/// The SQL condition "a PC's report changes `col`".
+pub fn reported(col: &str) -> String {
+    sql_of(col, |k| k == Kind::Report)
+}
+
+fn sql_of(col: &str, which: fn(Kind) -> bool) -> String {
     let all = || {
         KEYS.iter()
-            .filter(|(k, _)| *k != Kind::Server)
+            .filter(|(k, _)| which(*k))
             .flat_map(|(_, l)| l.iter())
     };
     let whole: Vec<String> = all()

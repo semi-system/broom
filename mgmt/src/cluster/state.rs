@@ -30,6 +30,9 @@ pub struct Member {
 pub struct List {
     pub primary: String,
     pub term: u64,
+    /// When it became the primary, by its clock (unix seconds). 0 = it always was.
+    #[serde(default)]
+    pub since: u64,
     pub rev: u64,
     pub members: Vec<Member>,
 }
@@ -42,7 +45,10 @@ pub struct Cluster {
     /// This server's id.
     pub me: String,
     pub primary: String,
+    /// Raised by each new primary.
     pub term: u64,
+    #[serde(default)]
+    pub since: u64,
     pub rev: u64,
     /// This server's last start number (`next_start`).
     #[serde(default)]
@@ -70,6 +76,7 @@ impl Cluster {
             me: me.id.clone(),
             primary: me.id.clone(),
             term: 1,
+            since: 0,
             rev: 1,
             start: 0,
             members: vec![Member {
@@ -99,9 +106,17 @@ impl Cluster {
         List {
             primary: self.primary.clone(),
             term: self.term,
+            since: self.since,
             rev: self.rev,
             members: self.members.clone(),
         }
+    }
+
+    /// This server is the primary from now on (`unix`).
+    pub fn lead(&mut self, term: u64, unix: u64) {
+        self.primary = self.me.clone();
+        self.term = term;
+        self.since = unix;
     }
 
     /// The number of this start, higher than every one before it. It also follows the clock (`unix`), so a server put
@@ -220,6 +235,7 @@ impl Cluster {
         }
         self.primary = l.primary.clone();
         self.term = l.term;
+        self.since = l.since;
         self.rev = l.rev;
         self.members = l.members.clone();
         Followed::Changed

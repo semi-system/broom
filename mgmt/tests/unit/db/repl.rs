@@ -237,6 +237,8 @@ fn a_servers_own_setting_is_not_taken() {
     row.insert("value".into(), "[1]".into());
     let at = b.head().unwrap();
     b.apply(&[Entry {
+        at: 0,
+        auto: false,
         seq: at.seq + 1,
         uid: 77,
         tbl: "config".into(),
@@ -726,4 +728,230 @@ fn another_version_starts_over() {
     assert_ne!(b.head().unwrap().uid, 0);
     drop(b);
     file("version");
+}
+
+// ---------- two servers that ran apart ----------
+
+fn auto(d: &Sqlite) -> Vec<(String, bool)> {
+    let Changes::Next(l) = d.changes(first(d)).unwrap() else {
+        return Vec::new();
+    };
+    let of = |e: Entry| (if e.tbl == "config" { e.key } else { e.tbl }, e.auto);
+    l.into_iter().map(of).collect()
+}
+
+/// The oldest entry of the journal.
+fn first(d: &Sqlite) -> Head {
+    let (seq, uid) = d.trail().unwrap()[0];
+    Head { seq, uid }
+}
+
+/// `pair` with a PC, both the primary now.
+fn apart() -> (Sqlite, Sqlite) {
+    let (a, b) = with_pc();
+    b.set_mode(Mode::Leads).unwrap();
+    (a, b)
+}
+
+#[test]
+fn what_no_administrator_did_is_marked() {
+    let a = open();
+    a.set_mode(Mode::Leads).unwrap();
+    a.add_machine(A, None, None).unwrap();
+    a.set_license(1, Some("KEY-12345")).unwrap();
+    a.take_license(1).unwrap();
+    a.put_lease(&lease(A, "10.0.0.50", 1)).unwrap();
+    a.prune_leases(5).unwrap();
+    a.put_machine_hw(A, &["x".into()], 5).unwrap();
+    a.set_config(&format!("inventory:{A}"), r#"{"at":1}"#)
+        .unwrap();
+    a.take_reports(&[Report::LicenseResult {
+        mac: A.into(),
+        generation: 1,
+        text: "activated".into(),
+    }])
+    .unwrap();
+    a.update_config_auto("homes", "", &mut |_| Ok(Some("{}".into())))
+        .unwrap();
+    a.set_config("groups", "[]").unwrap();
+    let want = [
+        ("machines", false),
+        ("machines", false),
+        ("machines", true),
+        ("leases", true),
+        ("leases", true),
+        ("machine_hw", true),
+        ("inventory:aa:aa:aa:aa:aa:01", true),
+        ("machines", true),
+        ("homes", true),
+        ("groups", false),
+    ];
+    assert_eq!(auto(&a), want.map(|(t, x)| (t.to_string(), x)));
+}
+
+#[test]
+fn a_secondary_keeps_when_and_by_whom_not_who() {
+    let (a, b) = pair();
+    let was = b.head().unwrap();
+    a.add_machine(A, None, None).unwrap();
+    let now = a.head().unwrap();
+    a.name_changes(was.seq, now.seq, "anna").unwrap();
+    a.put_lease(&lease(A, "10.0.0.50", 1)).unwrap();
+    follow(&a, &b);
+    assert_eq!(auto(&a), auto(&b));
+    let (x, y) = (a.own_changes(Some(was)), b.own_changes(Some(was)));
+    let (x, y) = (x.unwrap(), y.unwrap());
+    assert_eq!((x.len(), y.len()), (1, 1), "{x:?}");
+    assert_eq!(
+        (x[0].who.as_deref(), y[0].who.as_deref()),
+        (Some("anna"), None)
+    );
+    assert!(x[0].at > 1_700_000_000);
+    assert_eq!(x[0].at, y[0].at);
+}
+
+#[test]
+fn the_last_change_both_have() {
+    let (a, b) = apart();
+    let both = a.head().unwrap();
+    // Nobody changed anything.
+    let m = a.meet(&b.trail().unwrap()).unwrap();
+    assert_eq!((m.common, m.changes), (Some(both), 0));
+    // One did.
+    b.set_config("groups", "[\"x\"]").unwrap();
+    b.set_config("groups", "[\"y\"]").unwrap();
+    b.put_lease(&lease(A, "10.0.0.60", 5)).unwrap();
+    let m = a.meet(&b.trail().unwrap()).unwrap();
+    assert_eq!((m.common, m.changes), (Some(both), 0));
+    let m = b.meet(&a.trail().unwrap()).unwrap();
+    assert_eq!((m.common, m.changes), (Some(both), 1), "one thing, twice");
+    // Both did: the same numbers, other changes.
+    a.set_config("boot_timeout", "7").unwrap();
+    let m = a.meet(&b.trail().unwrap()).unwrap();
+    assert_eq!((m.common, m.changes), (Some(both), 1));
+    // The journal does not go back that far.
+    for i in 0..5 {
+        a.set_config("boot_timeout", &i.to_string()).unwrap();
+    }
+    a.trim_for_test(2, i64::MAX);
+    assert_eq!(a.meet(&b.trail().unwrap()).unwrap().common, None);
+    assert_eq!(a.meet(&[]).unwrap().common, None);
+}
+
+/// The one that gives way: what PCs told it goes to the other, what an administrator changed is listed, and the rest
+/// becomes the other's.
+#[test]
+fn giving_way() {
+    let (a, b) = apart();
+    let both = a.head().unwrap();
+    a.set_config("groups", "[\"a\"]").unwrap();
+    a.set_config("dns_mode", "on").unwrap();
+    b.set_config("groups", "[\"b\"]").unwrap();
+    b.name_changes(both.seq, b.head().unwrap().seq, "bob")
+        .unwrap();
+    b.set_config("dns_mode", "on").unwrap(); // both the same
+    b.set_config("dns_upstream", "7").unwrap();
+    b.delete_config("dns_upstream").unwrap();
+    b.put_lease(&lease(A, "10.0.0.60", 50)).unwrap();
+    b.put_machine_hw(A, &["x".into()], 5).unwrap();
+    b.set_config(&format!("inventory:{A}"), r#"{"at":9}"#)
+        .unwrap();
+    b.take_license(1).unwrap();
+    b.set_license_result(1, "activated").unwrap();
+
+    let n = b.step_down(Some(both), "set-aside-1.db", "{}").unwrap();
+    assert_eq!(n, 3);
+    assert_eq!(b.mode(), Mode::Follows);
+    assert_eq!(b.get_config("cluster", ""), "{}");
+    let l = b.asides().unwrap();
+    assert_eq!((l.len(), l[0].list.len()), (1, 3));
+    assert_eq!(l[0].file, "set-aside-1.db");
+    let g = l[0].list.iter().find(|m| m.key == "groups").unwrap();
+    assert_eq!(g.who.as_deref(), Some("bob"));
+    assert_eq!(g.row.as_ref().unwrap()["value"], "[\"b\"]");
+    let t = l[0].list.iter().find(|m| m.key == "dns_upstream").unwrap();
+    assert_eq!(t.row, None);
+
+    assert!(follow(&a, &b), "all of the other's data");
+    deliver(&a, &b);
+    assert_eq!(b.get_config("groups", ""), "[\"a\"]");
+    let l = b.asides().unwrap();
+    let left: Vec<_> = l[0].list.iter().map(|m| &*m.key).collect();
+    assert_eq!(left, ["groups"], "the rest is as on the other server");
+    // What the PCs told it is on the new primary.
+    assert_eq!(a.leases().unwrap()[0].expires, 50);
+    assert_eq!(a.machine_hw().unwrap()[0].1, ["x"]);
+    assert_eq!(a.get_config(&format!("inventory:{A}"), ""), r#"{"at":9}"#);
+    let m = &a.machines().unwrap()[0];
+    assert_eq!(m.license_state.as_deref(), Some("sent"));
+    assert_eq!(m.license_result.as_deref(), Some("activated"));
+
+    // Done by hand on the primary: no need to say it is done.
+    a.set_config("groups", "[\"b\"]").unwrap();
+    follow(&a, &b);
+    assert_eq!(b.asides().unwrap(), []);
+}
+
+#[test]
+fn a_list_that_is_done_goes() {
+    let (a, b) = apart();
+    let both = a.head().unwrap();
+    b.set_config("groups", "[\"b\"]").unwrap();
+    b.step_down(Some(both), "f", "{}").unwrap();
+    let id = b.asides().unwrap()[0].id;
+    b.aside_done(id + 1).unwrap();
+    assert_eq!(b.asides().unwrap().len(), 1);
+    b.aside_done(id).unwrap();
+    assert_eq!(b.asides().unwrap(), []);
+    // Nothing changed: no list.
+    b.turn(Mode::Leads, "{}").unwrap();
+    assert_eq!(b.step_down(Some(b.head().unwrap()), "f", "{}").unwrap(), 0);
+    assert_eq!(b.asides().unwrap(), []);
+}
+
+/// What waited for the old primary goes to the third server through the new one's journal.
+#[test]
+fn a_new_primary_passes_on_what_waited() {
+    let (a, b) = with_pc();
+    let c = open();
+    c.set_mode(Mode::Follows).unwrap();
+    follow(&a, &c);
+    a.set_config("boot_once", r#"{"1":{"what":"shell","until":9}}"#)
+        .unwrap();
+    follow(&a, &b);
+    follow(&a, &c);
+    b.put_lease(&lease(A, "10.0.0.60", 50)).unwrap();
+    b.put_lease(&lease(B, "10.0.0.61", 50)).unwrap();
+    b.delete_lease(B).unwrap();
+    b.put_machine_hw(A, &["x".into()], 5).unwrap();
+    b.set_config(&format!("inventory:{A}"), r#"{"at":9}"#)
+        .unwrap();
+    b.take_license(1).unwrap();
+    b.once_used(1, 9).unwrap();
+    b.turn(Mode::Leads, "{\"x\":1}").unwrap();
+    assert_eq!(b.get_config("cluster", ""), "{\"x\":1}");
+    assert_eq!(b.outbox(1 << 20).unwrap().1, []);
+    assert!(auto(&b).iter().rev().take(5).all(|(_, x)| *x));
+    assert!(!follow(&b, &c), "it goes on from where the old one was");
+    assert_eq!(tables(&b), tables(&c));
+    assert_eq!(c.leases().unwrap()[0].expires, 50);
+    assert_eq!(c.get_config("boot_once", ""), "{}");
+}
+
+/// A primary that has just started changes nothing until it knows that it still is one; what PCs tell it meanwhile is
+/// not lost.
+#[test]
+fn a_primary_that_waits_goes_on_with_its_history() {
+    let (a, b) = pair();
+    a.add_machine(A, None, None).unwrap();
+    follow(&a, &b);
+    let was = a.head().unwrap();
+    a.set_mode(Mode::Follows).unwrap();
+    assert!(a.set_config("groups", "[]").is_err());
+    a.put_lease(&lease(A, "10.0.0.50", 5)).unwrap();
+    assert_eq!(a.head().unwrap(), was);
+    a.set_mode(Mode::Leads).unwrap();
+    assert!(!follow(&a, &b));
+    assert_eq!(tables(&a), tables(&b));
+    assert_eq!(b.leases().unwrap().len(), 1);
 }

@@ -7,7 +7,7 @@ pub mod keys;
 pub mod repl;
 mod sqlite;
 
-pub use repl::{Changes, Dump, Entry, Head, Mode, Report};
+pub use repl::{Aside, Changes, Dump, Entry, Head, Met, Mine, Mode, Report};
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -123,6 +123,13 @@ pub trait Db: Send + Sync {
         default: &str,
         f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
     ) -> DbResult<()>;
+    /// `update_config` by Broom itself: no administrator's change.
+    fn update_config_auto(
+        &self,
+        key: &str,
+        default: &str,
+        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+    ) -> DbResult<()>;
 
     // --- images ---
     /// All images, by id.
@@ -221,6 +228,21 @@ pub trait Db: Send + Sync {
     }
     /// Alone → Leads or Follows starts a new history; back to Alone forgets it.
     fn set_mode(&self, m: Mode) -> DbResult<()>;
+    /// `set_mode`, and config `cluster` = `cluster`, as one step.
+    fn turn(&self, m: Mode, cluster: &str) -> DbResult<()>;
+    /// The numbers (seq, uid) of this server's journal, oldest first.
+    fn trail(&self) -> DbResult<Vec<(i64, i64)>>;
+    /// Another server's `trail` beside this one's.
+    fn meet(&self, trail: &[(i64, i64)]) -> DbResult<Met>;
+    /// What administrators changed here after `since`; None = all the journal has.
+    fn own_changes(&self, since: Option<Head>) -> DbResult<Vec<Mine>>;
+    /// The changes `after`..=`upto` were made by a request of account `who`.
+    fn name_changes(&self, after: i64, upto: i64, who: &str) -> DbResult<()>;
+    /// Become a secondary of a server that has the changes up to `common`, and config `cluster` = `cluster`, as one
+    /// step. What administrators changed since goes into a list (`asides`), which names `file`. → how many.
+    fn step_down(&self, common: Option<Head>, file: &str, cluster: &str) -> DbResult<usize>;
+    fn asides(&self) -> DbResult<Vec<Aside>>;
+    fn aside_done(&self, id: i64) -> DbResult<()>;
     /// The last change of the shared data.
     fn head(&self) -> DbResult<Head>;
     /// On the primary: what comes after `after`.
@@ -256,9 +278,34 @@ pub fn edit_json<T, R, E>(
 where
     T: serde::de::DeserializeOwned + Serialize + Default,
 {
+    edit_with(|k, f| db.update_config(k, "", f), key, f)
+}
+
+/// `edit_json` by Broom itself: no administrator's change.
+pub fn edit_json_auto<T, R, E>(
+    db: &dyn Db,
+    key: &str,
+    f: impl FnOnce(&mut T) -> Result<R, E>,
+) -> DbResult<Result<R, E>>
+where
+    T: serde::de::DeserializeOwned + Serialize + Default,
+{
+    edit_with(|k, f| db.update_config_auto(k, "", f), key, f)
+}
+
+type Step<'a> = &'a mut dyn FnMut(&str) -> Result<Option<String>, String>;
+
+fn edit_with<T, R, E>(
+    update: impl FnOnce(&str, Step) -> DbResult<()>,
+    key: &str,
+    f: impl FnOnce(&mut T) -> Result<R, E>,
+) -> DbResult<Result<R, E>>
+where
+    T: serde::de::DeserializeOwned + Serialize + Default,
+{
     let mut f = Some(f);
     let mut out: Option<Result<R, E>> = None;
-    db.update_config(key, "", &mut |cur| {
+    update(key, &mut |cur| {
         let Some(f) = f.take() else {
             return Ok(None);
         };

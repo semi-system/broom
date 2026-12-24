@@ -666,7 +666,13 @@ fn a_secondary_has_the_primarys_data() {
         // Each kind of change, and nothing to wait for after the answer.
         let now = |what: &str, r: common::clients::Resp| {
             assert_eq!(r.status, 200, "{what}: {}", r.text());
-            let (a, b) = (shared(&t.home_a), shared(&t.home_b));
+            // Broom shares the PCs out by itself, a moment later: that may be on the first server alone just now.
+            let asked = |home| {
+                let mut l = shared(home);
+                l.retain(|r| !r.starts_with("repl [") && !r.starts_with("config [Text(\"homes\")"));
+                l
+            };
+            let (a, b) = (asked(&t.home_a), asked(&t.home_b));
             assert_eq!(a, b, "{what}\n{}", differences(&a, &b));
         };
         let m = json!({"mac": "02:00:00:00:01:02", "hostname": "pc2", "ip": "10.99.0.50"});
@@ -773,6 +779,7 @@ fn a_secondary_that_was_away_catches_up() {
         }
         std::fs::rename(old, db_a).unwrap();
         t.srv_a = Some(Server::start(&t.home_a));
+        until("the primary again", 5, || role(&t.a) == "primary");
         add_pc(&t.a, 61);
         t.copied(15);
         let names = t.b.get("/api/status").text();
@@ -988,8 +995,20 @@ fn iqn(home: &Home) -> String {
 
 /// PC `pc` updates the games disk `name`: `data` at its start becomes a new version.
 fn save_games(h: &Http, iqn: &str, pc: &Pc, id: i64, name: &str, ver: u64, data: &[u8]) {
+    save_games_at((h, SRV), iqn, (pc, id), name, ver, data);
+}
+
+/// The same on the server at `to`.
+fn save_games_at(
+    (h, to): (&Http, &str),
+    iqn: &str,
+    (pc, id): (&Pc, i64),
+    name: &str,
+    ver: u64,
+    data: &[u8],
+) {
     ok(h, "/api/games/update", json!({"name": name, "id": id}));
-    let mut d = Iscsi::login_from(pc.ip, &format!("{iqn}:games-{name}.g{ver}")).unwrap();
+    let mut d = Iscsi::login_from_to(pc.ip, to, &format!("{iqn}:games-{name}.g{ver}")).unwrap();
     for (i, b) in data.chunks(64 << 10).enumerate() {
         d.write(i as u32 * 128, b);
     }
@@ -1463,12 +1482,7 @@ fn both_answer_when_cut() {
         let known = dhcp.exchange(DISCOVER, MAC, 1, &[]);
         assert_eq!(take(MAC, 2, &known).msg_type(), ACK);
         t.copied(3);
-        let cut = |on: &str| {
-            sh(&format!(
-                "for p in p2 p3; do ip -n sw link set $p type bridge_slave isolated {on}; done"
-            ))
-        };
-        cut("on");
+        apart(true);
         until("cut", 15, || {
             state_of(&t.a, SRV2) == "silent" && state_of(&t.b, SRV) == "silent"
         });
@@ -1487,7 +1501,7 @@ fn both_answer_when_cut() {
             assert!(!given.contains(&r.yiaddr), "{} twice", r.yiaddr);
             given.push(r.yiaddr);
         }
-        cut("off");
+        apart(false);
         until("together again", 15, || {
             state_of(&t.a, SRV2) == "live" && state_of(&t.b, SRV) == "live"
         });
@@ -1517,5 +1531,324 @@ fn a_restart_is_announced() {
         assert!(!t.b.get("/api/notices").text().contains("is not answering"));
         t.srv_a = Some(Server::start(&t.home_a));
         until("back", 8, || state_of(&t.b, SRV) == "live");
+    });
+}
+
+// ---------- a new primary ----------
+
+/// The servers stop hearing each other, or hear each other again. The PCs' side hears both.
+fn apart(yes: bool) {
+    let on = if yes { "on" } else { "off" };
+    sh(&format!(
+        "for p in p2 p3; do ip -n sw link set $p type bridge_slave isolated {on}; done"
+    ));
+}
+
+fn role(h: &Http) -> String {
+    let c = cluster(h);
+    match c["sure"].as_bool() {
+        Some(false) => "asks".into(),
+        _ => c["role"].as_str().unwrap_or("none").into(),
+    }
+}
+
+/// Both servers agree who is the primary: the one at `addr`.
+fn led_by(t: &Two, addr: &str, secs: u64) -> Duration {
+    until(&format!("{addr} is the primary"), secs, || {
+        [&t.a, &t.b].iter().all(|h| {
+            let c = cluster(h);
+            let l = c["servers"].as_array().unwrap();
+            let p: Vec<_> = l.iter().filter(|s| s["primary"] == true).collect();
+            let both = l.iter().all(|s| s["state"] == "live");
+            both && p.len() == 1 && p[0]["addr"] == addr && c["sure"] == true
+        })
+    })
+}
+
+fn names(h: &Http) -> Vec<String> {
+    let l = h.get("/api/status").json();
+    let mut l: Vec<_> = (l.as_array().unwrap().iter())
+        .filter_map(|m| m["hostname"].as_str().map(String::from)) // others only got an address
+        .collect();
+    l.sort();
+    l
+}
+
+/// The primary's power cord: half a minute later the other server takes changes. The first one comes back as a
+/// secondary, with them.
+#[test]
+fn another_server_becomes_the_primary() {
+    sandbox("another_server_becomes_the_primary", || {
+        let mut t = two("cluster-new");
+        t.join();
+        add_pc(&t.a, 1);
+        led_by(&t, SRV, 5);
+        let m = json!({"mac": "02:00:00:00:01:02", "hostname": "pc2"});
+        let r = t.b.post("/api/machines", &m);
+        assert!(r.status == 409 && r.text().contains(SRV), "{}", r.text());
+
+        t.srv_a.take().unwrap().crash();
+        let took = until("a new primary", 45, || role(&t.b) == "primary");
+        assert!(took > Duration::from_secs(27), "after {took:?}");
+        add_pc(&t.b, 2);
+        until("a notice", 3, || {
+            let n = t.b.get("/api/notices").text();
+            n.contains("This server is the primary now")
+        });
+        let dhcp = Dhcp::open();
+        let o = dhcp.exchange(DISCOVER, MAC, 1, &[]);
+        assert_eq!(o.siaddr.to_string(), SRV2);
+
+        // The old one is back: at no moment two that give addresses or take changes.
+        t.srv_a = Some(Server::start(&t.home_a));
+        let m = json!({"mac": "02:00:00:00:01:03", "hostname": "pc3"});
+        until("the first server follows", 15, || {
+            let r = t.a.post("/api/machines", &m);
+            assert_eq!(r.status, 409, "{}", r.text());
+            for o in dhcp.offers([2, 0, 0, 0, 9, 4], 5, Duration::from_millis(300)) {
+                assert_eq!(o.siaddr.to_string(), SRV2);
+            }
+            role(&t.a) == "secondary"
+        });
+        led_by(&t, SRV2, 5);
+        t.copied(10);
+        assert_eq!(names(&t.a), ["pc1", "pc2"]);
+        assert_eq!(cluster(&t.a)["homes"]["asides"], json!([]));
+        assert!(cluster(&t.a)["since"].as_u64().unwrap() > 0);
+
+        // And the other way round.
+        t.srv_b.take().unwrap().crash();
+        until("the first one again", 45, || role(&t.a) == "primary");
+        add_pc(&t.a, 3);
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        led_by(&t, SRV, 15);
+        t.copied(10);
+        assert_eq!(names(&t.b), ["pc1", "pc2", "pc3"]);
+    });
+}
+
+/// The network between them is cut, an administrator works on both. Together again: one primary, and what was changed on
+/// the other one is in a list and in a file.
+#[test]
+fn a_split_sets_one_side_aside() {
+    sandbox("a_split_sets_one_side_aside", || {
+        let mut t = two("cluster-split");
+        t.join();
+        add_pc(&t.a, 1);
+        led_by(&t, SRV, 5);
+        t.copied(3);
+        apart(true);
+        until("two primaries", 50, || role(&t.b) == "primary");
+        assert_eq!(role(&t.a), "primary");
+        add_pc(&t.a, 2);
+        ok(&t.a, "/api/groups/create", json!({"name": "row1"}));
+        add_pc(&t.b, 3);
+        apart(false);
+        led_by(&t, SRV2, 20);
+        t.copied(10);
+        assert_eq!(names(&t.a), ["pc1", "pc3"]);
+        let lists = || cluster(&t.b)["homes"]["asides"].clone();
+        until("the list, on the primary's page", 10, || {
+            lists().as_array().is_some_and(|l| l.len() == 1)
+        });
+        let l = lists();
+        let list = &l[0]["list"];
+        let changes = list["changes"].as_array().unwrap();
+        let what: Vec<_> = (changes.iter())
+            .map(|c| (c["who"].clone(), c["name"].clone()))
+            .collect();
+        assert_eq!(
+            what,
+            [
+                (json!("admin"), json!("pc2")),
+                (json!("admin"), json!("groups"))
+            ],
+            "{l}"
+        );
+        let file = t.home_a.0.join(list["file"].as_str().unwrap());
+        let db = rusqlite::Connection::open(&file).unwrap();
+        let n: i64 = db
+            .query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "the first server's data as it was");
+        for h in [&t.a, &t.b] {
+            let text = h.get("/api/cluster").text();
+            assert!(!text.contains("stored") && !text.contains("salt"), "{text}");
+        }
+        until("a notice", 3, || {
+            let n = t.a.get("/api/notices").text();
+            n.contains("the list is on the Servers page")
+        });
+        // Dealt with: gone for good, the file stays.
+        let done = json!({"server": l[0]["server"], "id": list["id"]});
+        ok(&t.b, "/api/cluster/aside", done);
+        assert_eq!(lists(), json!([]));
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(lists(), json!([]));
+        assert!(file.exists());
+    });
+}
+
+/// The old primary took a change that the new one never got, and nobody did anything on the new one: nothing is lost.
+#[test]
+fn a_change_only_the_old_primary_had_is_kept() {
+    sandbox("a_change_only_the_old_primary_had_is_kept", || {
+        let mut t = two("cluster-kept");
+        t.join();
+        add_pc(&t.a, 1);
+        led_by(&t, SRV, 5);
+        t.copied(3);
+        apart(true);
+        until("the other one is silent", 10, || {
+            state_of(&t.a, SRV2) == "silent"
+        });
+        add_pc(&t.a, 2);
+        // A PC that only the new one served.
+        until("two primaries", 45, || role(&t.b) == "primary");
+        t.srv_a.take().unwrap().crash();
+        let dhcp = Dhcp::open();
+        let o = dhcp.exchange(DISCOVER, MAC, 1, &[]);
+        let (ip, srv) = (o.yiaddr.octets(), o.siaddr.octets());
+        let r = dhcp.exchange(REQUEST, MAC, 2, &[(50, &ip), (54, &srv)]);
+        assert_eq!((r.msg_type(), o.siaddr.to_string()), (ACK, SRV2.into()));
+        apart(false);
+        t.srv_a = Some(Server::start(&t.home_a));
+        led_by(&t, SRV, 20);
+        t.copied(10);
+        assert_eq!(names(&t.b), ["pc1", "pc2"]);
+        assert_eq!(cluster(&t.a)["homes"]["asides"], json!([]));
+        until("the PC's address, on both", 5, || {
+            let l = shared(&t.home_a);
+            l.iter()
+                .any(|l| l.starts_with("leases") && l.contains(&o.yiaddr.to_string()))
+        });
+        t.copied(3);
+    });
+}
+
+/// From the Servers page, while everything runs.
+#[test]
+fn the_administrator_chooses_another_primary() {
+    sandbox("the_administrator_chooses_another_primary", || {
+        let mut t = two("cluster-choose");
+        t.join();
+        add_pc(&t.a, 1);
+        led_by(&t, SRV, 5);
+        let id = |n: usize| json!({"id": cluster(&t.a)["servers"][n]["id"]});
+        let (first, second) = (id(0), id(1));
+        let r = t.b.post("/api/cluster/primary", &second);
+        assert_eq!(r.status, 400, "only on the primary: {}", r.text());
+        let r = t.a.post("/api/cluster/primary", &first);
+        assert_eq!(r.status, 400, "it is the primary: {}", r.text());
+        until("handed over", 5, || {
+            let r = t.a.post("/api/cluster/primary", &second);
+            assert!(r.status == 200 || r.status == 400, "{}", r.text());
+            r.status == 200
+        });
+        assert_eq!(
+            (role(&t.a), role(&t.b)),
+            ("secondary".into(), "primary".into())
+        );
+        add_pc(&t.b, 2);
+        led_by(&t, SRV2, 5);
+        t.copied(5);
+        // Not to one that is off. The role stays where it is, and works.
+        t.srv_a.take().unwrap().stop();
+        until("it is gone", 10, || state_of(&t.b, SRV) != "live");
+        let r = t.b.post("/api/cluster/primary", &first);
+        assert_eq!(r.status, 400, "{}", r.text());
+        add_pc(&t.b, 3);
+        t.srv_a = Some(Server::start(&t.home_a));
+        led_by(&t, SRV2, 15);
+        until("and back", 10, || {
+            t.b.post("/api/cluster/primary", &first).status == 200
+        });
+        led_by(&t, SRV, 5);
+        t.copied(5);
+        assert_eq!(names(&t.a), ["pc1", "pc2", "pc3"]);
+    });
+}
+
+/// An update, a crash that systemd repairs: the primary stays the primary.
+#[test]
+fn a_restart_keeps_the_role() {
+    sandbox("a_restart_keeps_the_role", || {
+        let mut t = two("cluster-role");
+        t.join();
+        led_by(&t, SRV, 5);
+        t.srv_a.take().unwrap().stop();
+        // Longer than a dead one is waited for.
+        std::thread::sleep(Duration::from_secs(40));
+        assert_eq!(role(&t.b), "secondary");
+        t.srv_a = Some(Server::start(&t.home_a));
+        let took = led_by(&t, SRV, 10);
+        assert!(took < Duration::from_secs(6), "{took:?}");
+        add_pc(&t.a, 1);
+        t.srv_a.take().unwrap().crash();
+        std::thread::sleep(Duration::from_secs(10));
+        t.srv_a = Some(Server::start(&t.home_a));
+        led_by(&t, SRV, 10);
+        add_pc(&t.a, 2);
+        // Alone after a power cut: it asks for a moment, and then goes on.
+        t.srv_b.take().unwrap().crash();
+        t.srv_a.take().unwrap().crash();
+        t.srv_a = Some(Server::start(&t.home_a));
+        let took = until("the primary again", 20, || role(&t.a) == "primary");
+        assert!(took > Duration::from_secs(5), "{took:?}");
+        add_pc(&t.a, 3);
+    });
+}
+
+/// The disks when the role goes over: the new primary's versions reach the old one, and what both made apart is never
+/// mixed nor lost.
+#[test]
+fn disks_follow_the_new_primary() {
+    sandbox("disks_follow_the_new_primary", || {
+        let mut t = two("cluster-roledisk");
+        let pcs = add_pcs(1);
+        let m = json!({"mac": pcs[0].mac, "ip": pcs[0].ip.to_string(), "hostname": "pc01"});
+        let id = ok(&t.a, "/api/machines", m)["id"].as_i64().unwrap();
+        let iqn = iqn(&t.home_a);
+        let pc = (&pcs[0], id);
+        let steam = json!({"name": "steam", "size_gb": 1, "letter": "G"});
+        ok(&t.a, "/api/games/disk", steam);
+        let data = |n: u32| pattern(1 << 20, n as _);
+        save_games_at((&t.a, SRV), &iqn, pc, "steam", 0, &data(1));
+        t.join();
+        until("version 1 on both", 30, || {
+            on(&t.a, "steam", SRV2)["ver"] == 1 && has(&t.a, "steam", SRV2)
+        });
+        let server = |t: &Two, n: usize| json!({"id": cluster(&t.a)["servers"][n]["id"]});
+
+        ok(&t.a, "/api/cluster/primary", server(&t, 1));
+        until("it takes an update", 10, || {
+            Iscsi::login_at(SRV2, &format!("{iqn}:games-steam.g1")).is_ok()
+        });
+        save_games_at((&t.b, SRV2), &iqn, pc, "steam", 1, &data(2));
+        until("version 2 on the first server", 30, || {
+            on(&t.b, "steam", SRV)["ver"] == 2 && has(&t.b, "steam", SRV)
+        });
+        reads(SRV, &format!("{iqn}:games-steam.g2"), &data(2));
+        ok(&t.b, "/api/cluster/primary", server(&t, 0));
+        led_by(&t, SRV, 10);
+
+        // Each makes its own version 3.
+        apart(true);
+        until("two primaries", 50, || role(&t.b) == "primary");
+        save_games_at((&t.a, SRV), &iqn, pc, "steam", 2, &data(3));
+        save_games_at((&t.b, SRV2), &iqn, pc, "steam", 2, &data(4));
+        apart(false);
+        led_by(&t, SRV2, 20);
+        until("one version 3", 40, || has(&t.b, "steam", SRV));
+        for to in [SRV, SRV2] {
+            reads(to, &format!("{iqn}:games-steam.g3"), &data(4));
+            reads(to, &format!("{iqn}:games-steam.g2"), &data(2));
+        }
+        let n = t.a.get("/api/notices").text();
+        assert!(n.contains("only here") && n.contains("steam"), "{n}");
+        let aside = t.home_a.0.join("games/steam/aside");
+        let kept = std::fs::read_dir(&aside).unwrap().flatten();
+        let kept: Vec<_> = kept.map(|e| e.file_name()).collect();
+        assert!(!kept.is_empty(), "the first server's version 3");
     });
 }

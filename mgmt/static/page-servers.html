@@ -1,7 +1,7 @@
 <section id="page-servers">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-4"><h1 class="h4 mb-0 me-auto" data-i18n="servers">Servers</h1>
     <button class="btn btn-sm btn-outline-secondary" data-click="loadServers" title="Refresh" data-i18n-title="refresh" aria-label="Refresh" data-i18n-aria-label="refresh"><svg class="ic" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
-  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. When one is down, its PCs start from another.</p>
+  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. When one is down, its PCs start from another; when the primary stays away for half a minute, another server becomes the primary.</p>
   <div class="alert alert-danger" id="sv_trouble" role="alert" hidden></div>
   <div class="row g-3 mb-3" id="sv_alone" hidden>
   <div class="col-lg-6"><div class="card card-body h-100">
@@ -21,6 +21,13 @@
     </div>
   </div></div>
   </div>
+  <div class="alert alert-warning" id="sv_asks" role="status" hidden data-i18n="sv_asks">This server was the primary. It asks the others first whether there is another one now; until then nothing can be changed here.</div>
+  <div class="card card-body mb-3 border-warning" id="sv_asides" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="sv_asides">Changes that were set aside</h2>
+    <p class="small" data-i18n="sv_asides_help">For a while two servers were the primary, because they could not reach each other. The changes below were made on the one that is a secondary now, and did not go to the others. Make those you still need again.</p>
+    <div id="sv_alist"></div>
+    <div><span id="sv_amsg" class="msg"></span></div>
+  </div>
   <div class="card card-body mb-3" id="sv_in" hidden>
     <div class="table-responsive"><table class="table table-sm table-hover align-middle" id="sv_list">
       <thead><tr><th data-i18n="server">Server</th><th data-i18n="address">Address</th><th data-i18n="weight">Weight</th><th data-i18n="role">Role</th><th data-i18n="state">State</th><th data-i18n="sv_data">Data</th><th data-i18n="sv_direct_cable">Direct cable</th><th data-i18n="sv_pcs">PCs</th><th data-i18n="version">Version</th><th></th></tr></thead>
@@ -30,6 +37,7 @@
       <a class="btn btn-sm btn-outline-primary" id="sv_primary" data-i18n="open_the_primary">Open the primary's page</a>
       <button class="btn btn-sm btn-outline-danger" id="sv_leave" data-click="svLeave" data-i18n="leave_the_cluster">Leave the cluster</button>
       <span id="sv_msg" class="msg"></span>
+      <span id="sv_since" class="small text-body-secondary ms-auto"></span>
     </div>
   </div>
   <div class="card card-body mb-3" id="sv_disks" hidden>
@@ -68,6 +76,6 @@
       <button class="btn btn-sm btn-outline-secondary" data-click="svClose" data-i18n="cancel">Cancel</button>
       <span id="sv_emsg" class="msg align-self-center"></span>
     </div>
-    <div class="form-text" data-i18n="sv_weight_help">The higher weight goes first when a server has to take over. A direct cable between the servers has a network of its own; each server needs its address on it.</div>
+    <div class="form-text" data-i18n="sv_weight_help">The higher weight goes first when a server has to take over; it never takes the role from a primary that works. A direct cable between the servers has a network of its own; each server needs its address on it.</div>
   </div>
 </section>

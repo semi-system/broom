@@ -7,6 +7,8 @@
 // - `outbox`: what PCs reported to a secondary and the primary does not have yet. It is applied here at once, and again
 //   after each copied change, which may be older than it.
 // - A server in no cluster (Mode::Alone) writes no journal: the triggers do nothing.
+// - Two that both were the primary for a while compare their journals (`meet`). What an administrator changed on the one
+//   that gives way is kept in `aside`, for the Servers page (`step_down`).
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter, types};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -44,7 +46,8 @@ pub(super) const SCHEMA: &str = "
         mode  INTEGER NOT NULL DEFAULT 0,
         quiet INTEGER NOT NULL DEFAULT 0, -- 1 only inside a transaction: the triggers do nothing
         seq   INTEGER NOT NULL DEFAULT 0,
-        uid   INTEGER NOT NULL DEFAULT 0
+        uid   INTEGER NOT NULL DEFAULT 0,
+        auto  INTEGER NOT NULL DEFAULT 0  -- 1 only inside a transaction: no administrator's change
     );
     INSERT OR IGNORE INTO repl(id) VALUES(1);
     CREATE TABLE IF NOT EXISTS journal(
@@ -52,7 +55,16 @@ pub(super) const SCHEMA: &str = "
         uid INTEGER NOT NULL,             -- random: the same number in another history has another one
         tbl TEXT NOT NULL,                -- '' = only a starting point
         key TEXT NOT NULL,
-        row TEXT                          -- the new row, JSON; NULL = deleted
+        row TEXT,                         -- the new row, JSON; NULL = deleted
+        at  INTEGER NOT NULL DEFAULT 0,   -- when, by the clock of the server it was made on
+        auto INTEGER NOT NULL DEFAULT 0,  -- 1 = by a PC or Broom itself
+        who TEXT                          -- the account, only on the server it was made on
+    );
+    CREATE TABLE IF NOT EXISTS aside(     -- this server's own
+        id   INTEGER PRIMARY KEY AUTOINCREMENT,
+        at   INTEGER NOT NULL,
+        file TEXT NOT NULL,
+        list TEXT NOT NULL                -- [Mine], JSON
     );
     CREATE TABLE IF NOT EXISTS outbox(
         id     INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,6 +100,41 @@ pub struct Entry {
     pub key: String,
     /// None = deleted.
     pub row: Option<Cells>,
+    #[serde(default)]
+    pub at: i64,
+    /// By a PC or Broom itself, not by an administrator.
+    #[serde(default)]
+    pub auto: bool,
+}
+
+/// What an administrator changed on this server while another one was the primary too.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Mine {
+    pub at: i64,
+    pub who: Option<String>,
+    pub tbl: String,
+    pub key: String,
+    /// As it was last on this server. None = deleted.
+    pub row: Option<Cells>,
+}
+
+/// Such changes that did not go to the other servers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aside {
+    pub id: i64,
+    pub at: i64,
+    /// The whole database as it was.
+    pub file: String,
+    pub list: Vec<Mine>,
+}
+
+/// This server's journal beside another one's.
+#[derive(Debug, PartialEq)]
+pub struct Met {
+    /// The last change both have.
+    pub common: Option<Head>,
+    /// Things an administrator changed here after it.
+    pub changes: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -192,11 +239,17 @@ fn triggers(c: &Connection) -> DbResult<Vec<(String, String)>> {
                 "DELETE" => "NULL".into(),
                 _ => json_of(&cols, "NEW."),
             };
+            let auto = match t {
+                "leases" | "machine_hw" => "1".into(),
+                "config" => format!("auto OR {}", keys::reported(&format!("{of}.key"))),
+                _ => "auto".to_string(),
+            };
             let sql = format!(
                 "CREATE TRIGGER {name} AFTER {op} ON {t} WHEN (SELECT mode<>0 AND quiet=0 FROM repl){mine}{also} BEGIN \
                  SELECT RAISE(ABORT,'{REFUSED}') FROM repl WHERE mode=2; \
                  UPDATE repl SET seq=seq+1, uid=random()|1; \
-                 INSERT INTO journal(seq,uid,tbl,key,row) SELECT seq,uid,'{t}',{of}.\"{k}\",{row} FROM repl; END"
+                 INSERT INTO journal(seq,uid,tbl,key,row,at,auto) \
+                 SELECT seq,uid,'{t}',{of}.\"{k}\",{row},unixepoch(),{auto} FROM repl; END"
             );
             out.push((name, sql));
         }
@@ -204,8 +257,22 @@ fn triggers(c: &Connection) -> DbResult<Vec<(String, String)>> {
     Ok(out)
 }
 
+/// The columns a version before had not.
+const LATER: [(&str, &str, &str); 4] = [
+    ("repl", "auto", "INTEGER NOT NULL DEFAULT 0"),
+    ("journal", "at", "INTEGER NOT NULL DEFAULT 0"),
+    ("journal", "auto", "INTEGER NOT NULL DEFAULT 0"),
+    ("journal", "who", "TEXT"),
+];
+
 /// At each open, in the transaction that made the tables.
 pub(super) fn install(t: &Transaction) -> DbResult<()> {
+    for (tbl, col, kind) in LATER {
+        if !columns(t, tbl)?.iter().any(|c| c == col) {
+            t.execute_batch(&format!("ALTER TABLE {tbl} ADD COLUMN {col} {kind}"))
+                .map_err(e)?;
+        }
+    }
     let want = triggers(t)?;
     let have: Vec<(String, String)> = {
         let mut s = t
@@ -251,6 +318,17 @@ pub(super) fn quietly<R>(
     t.execute("UPDATE repl SET quiet=1", []).map_err(e)?;
     let r = f(t)?; // an error ends the transaction, and `quiet` with it
     t.execute("UPDATE repl SET quiet=0", []).map_err(e)?;
+    Ok(r)
+}
+
+/// `f`, whose changes are a PC's or Broom's own.
+pub(super) fn by_itself<R>(
+    t: &Transaction,
+    f: impl FnOnce(&Transaction) -> DbResult<R>,
+) -> DbResult<R> {
+    t.execute("UPDATE repl SET auto=1", []).map_err(e)?;
+    let r = f(t)?;
+    t.execute("UPDATE repl SET auto=0", []).map_err(e)?;
     Ok(r)
 }
 
@@ -328,6 +406,58 @@ pub(super) fn set_mode(t: &Transaction, m: Mode) -> DbResult<()> {
         t.execute("UPDATE repl SET mode=?1", [m as i64])
             .map(|_| ())
             .map_err(e)
+    })?;
+    if (was, m) == (Mode::Follows, Mode::Leads) {
+        if head(t)?.uid == 0 {
+            start_at(t, new_history(t, 1)?)?;
+        }
+        announce(t)?;
+    }
+    Ok(())
+}
+
+/// The reports that waited for a primary are in this server's rows, but in no journal. Now that it is the primary they
+/// are changes like any other.
+fn announce(t: &Transaction) -> DbResult<()> {
+    let mut done = Vec::new();
+    for r in waiting(t)? {
+        for (tbl, key) in touched(t, &r)? {
+            if done.contains(&(tbl, key.clone())) {
+                continue;
+            }
+            let k = TABLES.iter().find(|x| x.0 == tbl).map_or("", |x| x.1);
+            let row = json_of(&columns(t, tbl)?, "");
+            t.execute("UPDATE repl SET seq=seq+1, uid=random()|1", [])
+                .map_err(e)?;
+            t.execute(
+                &format!(
+                    "INSERT INTO journal(seq,uid,tbl,key,row,at,auto) SELECT seq,uid,?1,?2,
+                     (SELECT {row} FROM {tbl} WHERE {k}=?2),unixepoch(),1 FROM repl"
+                ),
+                [tbl, &key],
+            )
+            .map_err(e)?;
+            done.push((tbl, key));
+        }
+    }
+    t.execute("DELETE FROM outbox", []).map(|_| ()).map_err(e)
+}
+
+/// The rows a report is about: (table, key).
+fn touched(t: &Transaction, r: &Report) -> DbResult<Vec<(&'static str, String)>> {
+    Ok(match r {
+        Report::Lease { mac, .. } | Report::Released { mac, .. } => vec![("leases", mac.clone())],
+        Report::Hardware { mac, .. } => vec![("machine_hw", mac.clone())],
+        Report::Config { key, .. } => vec![("config", key.clone())],
+        Report::OnceUsed { .. } => vec![("config", "boot_once".into())],
+        Report::License { mac, .. } | Report::LicenseResult { mac, .. } => {
+            let mut s = t
+                .prepare_cached("SELECT id FROM machines WHERE mac=?1")
+                .map_err(e)?;
+            let ids = s.query_map([mac], |r| r.get::<_, i64>(0)).map_err(e)?;
+            ids.map(|i| i.map(|i| ("machines", i.to_string())).map_err(e))
+                .collect::<DbResult<_>>()?
+        }
     })
 }
 
@@ -350,7 +480,7 @@ pub(super) fn changes(c: &Connection, after: Head) -> DbResult<Changes> {
     }
     let mut s = c
         .prepare_cached(
-            "SELECT seq,uid,tbl,key,row FROM journal WHERE seq>?1 ORDER BY seq LIMIT ?2",
+            "SELECT seq,uid,tbl,key,row,at,auto FROM journal WHERE seq>?1 ORDER BY seq LIMIT ?2",
         )
         .map_err(e)?;
     let mut rows = s.query(params![after.seq, BATCH as i64]).map_err(e)?;
@@ -370,6 +500,8 @@ pub(super) fn changes(c: &Connection, after: Head) -> DbResult<Changes> {
                 .map(|r| serde_json::from_str(&r))
                 .transpose()
                 .map_err(|e| e.to_string())?,
+            at: r.get(5).map_err(e)?,
+            auto: r.get(6).map_err(e)?,
         });
     }
     Ok(Changes::Next(out))
@@ -501,13 +633,14 @@ pub(super) fn apply(t: &Transaction, list: &[Entry]) -> DbResult<()> {
                     .transpose()
                     .map_err(|e| e.to_string())?;
                 t.execute(
-                    "INSERT INTO journal(seq,uid,tbl,key,row) VALUES(?1,?2,?3,?4,?5)",
-                    params![x.seq, x.uid, x.tbl, x.key, row],
+                    "INSERT INTO journal(seq,uid,tbl,key,row,at,auto) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![x.seq, x.uid, x.tbl, x.key, row, x.at, x.auto],
                 )
                 .map_err(e)?;
                 t.execute("UPDATE repl SET seq=?1, uid=?2", params![x.seq, x.uid])
                     .map_err(e)?;
             }
+            settled(t)?;
             again(t)
         })
     })
@@ -536,6 +669,7 @@ pub(super) fn replace(t: &Transaction, d: &Dump) -> DbResult<()> {
                 }
             }
             start_at(t, d.head)?;
+            settled(t)?;
             again(t)
         })
     })
@@ -554,6 +688,218 @@ pub(super) fn trim(c: &Connection, keep: i64, bytes: i64) -> DbResult<()> {
 
 pub(super) fn trim_usual(c: &Connection) -> DbResult<()> {
     trim(c, KEEP, KEEP_BYTES)
+}
+
+// ---------- two servers that ran apart ----------
+
+/// The numbers of the journal, oldest first.
+pub(super) fn trail(c: &Connection) -> DbResult<Vec<(i64, i64)>> {
+    let mut s = c
+        .prepare_cached("SELECT seq,uid FROM journal ORDER BY seq")
+        .map_err(e)?;
+    let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+    r.collect::<Result<_, _>>().map_err(e)
+}
+
+/// `theirs`: another server's `trail`.
+pub(super) fn meet(c: &Connection, theirs: &[(i64, i64)]) -> DbResult<Met> {
+    let theirs: std::collections::HashSet<_> = theirs.iter().collect();
+    let own = trail(c)?;
+    let common = own.iter().rev().find(|x| theirs.contains(x));
+    let common = common.map(|&(seq, uid)| Head { seq, uid });
+    Ok(Met {
+        common,
+        changes: own_changes(c, common)?.len(),
+    })
+}
+
+/// What administrators changed here after `since` (None = as far back as the journal goes): each thing once, as it is
+/// in its last entry.
+pub(super) fn own_changes(c: &Connection, since: Option<Head>) -> DbResult<Vec<Mine>> {
+    let mut s = c
+        .prepare_cached(
+            "SELECT tbl, key, MAX(at), who,
+               (SELECT row FROM journal l WHERE l.tbl=j.tbl AND l.key=j.key ORDER BY seq DESC LIMIT 1)
+             FROM (SELECT * FROM journal WHERE seq>?1 AND auto=0 AND tbl<>'' ORDER BY seq) j
+             GROUP BY tbl, key ORDER BY MAX(seq)",
+        )
+        .map_err(e)?;
+    let rows = s
+        .query_map([since.map_or(i64::MIN, |h| h.seq)], |r| {
+            let row: Option<String> = r.get(4)?;
+            Ok(Mine {
+                tbl: r.get(0)?,
+                key: r.get(1)?,
+                at: r.get(2)?,
+                who: r.get(3)?,
+                row: row.and_then(|r| serde_json::from_str(&r).ok()),
+            })
+        })
+        .map_err(e)?;
+    rows.collect::<Result<_, _>>().map_err(e)
+}
+
+/// The changes `after`..=`upto` were made by a request of account `who`.
+pub(super) fn name_changes(c: &Connection, after: i64, upto: i64, who: &str) -> DbResult<()> {
+    c.prepare_cached(
+        "UPDATE journal SET who=?3 WHERE seq>?1 AND seq<=?2 AND auto=0 AND who IS NULL",
+    )
+    .and_then(|mut s| s.execute(params![after, upto, who]))
+    .map(|_| ())
+    .map_err(e)
+}
+
+/// Another server is the primary. What happened here since `common`, the last change it has too: administrators'
+/// changes into a list, what PCs told this server into the outbox. The rows themselves stay until the other's copy.
+/// → how many changes are in the list. `file`: the copy of the database made before.
+pub(super) fn step_down(t: &Transaction, common: Option<Head>, file: &str) -> DbResult<usize> {
+    let list = own_changes(t, common)?;
+    if !list.is_empty() {
+        let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        t.execute(
+            "INSERT INTO aside(at,file,list) VALUES(unixepoch(),?1,?2)",
+            [file, &json],
+        )
+        .map_err(e)?;
+    }
+    let new: Vec<(String, String)> = {
+        let mut s = t
+            .prepare("SELECT DISTINCT tbl,key FROM journal WHERE seq>?1 AND auto=1")
+            .map_err(e)?;
+        let r = s
+            .query_map([common.map_or(i64::MIN, |h| h.seq)], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .map_err(e)?;
+        r.collect::<Result<_, _>>().map_err(e)?
+    };
+    let wait: Vec<String> = waiting(t)?.iter().map(Report::what).collect();
+    for (tbl, key) in new {
+        for r in said(t, &tbl, &key)? {
+            if !wait.contains(&r.what()) {
+                queue(t, &r)?;
+            }
+        }
+    }
+    set_mode(t, Mode::Follows)?;
+    Ok(list.len())
+}
+
+/// The reports that would make row `key` of `tbl` what it is here.
+fn said(t: &Transaction, tbl: &str, key: &str) -> DbResult<Vec<Report>> {
+    let one = |sql: &str, f: fn(&rusqlite::Row) -> rusqlite::Result<Vec<Report>>| {
+        t.prepare_cached(sql)
+            .and_then(|mut s| s.query_row([key], f).optional())
+            .map(Option::unwrap_or_default)
+            .map_err(e)
+    };
+    match tbl {
+        "leases" => one(
+            "SELECT mac,ip,hostname,expires FROM leases WHERE mac=?1",
+            |r| {
+                Ok(vec![Report::Lease {
+                    mac: r.get(0)?,
+                    ip: r.get(1)?,
+                    hostname: r.get(2)?,
+                    expires: r.get(3)?,
+                }])
+            },
+        ),
+        "machine_hw" => one("SELECT mac,hwids,seen FROM machine_hw WHERE mac=?1", |r| {
+            Ok(vec![Report::Hardware {
+                mac: r.get(0)?,
+                hwids: r.get(1)?,
+                seen: r.get(2)?,
+            }])
+        }),
+        "machines" => one(
+            "SELECT mac,license_gen,license_state,license_result FROM machines WHERE id=?1",
+            |r| {
+                let (mac, generation): (String, i64) = (r.get(0)?, r.get(1)?);
+                let mut out = Vec::new();
+                if r.get::<_, Option<String>>(2)?.as_deref() == Some("sent") {
+                    let mac = mac.clone();
+                    out.push(Report::License { mac, generation });
+                }
+                if let Some(text) = r.get(3)? {
+                    out.push(Report::LicenseResult {
+                        mac,
+                        generation,
+                        text,
+                    });
+                }
+                Ok(out)
+            },
+        ),
+        "config" if keys::by_pc(key) => {
+            let value = config(t, key)?;
+            let of = |value| Report::Config {
+                key: key.into(),
+                value,
+            };
+            Ok(value.map(of).into_iter().collect())
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+pub(super) fn asides(c: &Connection) -> DbResult<Vec<Aside>> {
+    let mut s = c
+        .prepare_cached("SELECT id,at,file,list FROM aside ORDER BY id")
+        .map_err(e)?;
+    let r = s
+        .query_map([], |r| {
+            let list: String = r.get(3)?;
+            Ok(Aside {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                file: r.get(2)?,
+                list: serde_json::from_str(&list).unwrap_or_default(),
+            })
+        })
+        .map_err(e)?;
+    r.collect::<Result<_, _>>().map_err(e)
+}
+
+/// The primary's data came: what is now as it was here needs nobody's attention any more.
+fn settled(t: &Transaction) -> DbResult<()> {
+    for a in asides(t)? {
+        let n = a.list.len();
+        let mut left = Vec::new();
+        for m in a.list {
+            if row_of(t, &m.tbl, &m.key)? != m.row {
+                left.push(m);
+            }
+        }
+        if left.len() == n {
+            continue;
+        }
+        let json = serde_json::to_string(&left).map_err(|e| e.to_string())?;
+        t.execute("UPDATE aside SET list=?2 WHERE id=?1", params![a.id, json])
+            .map_err(e)?;
+    }
+    t.execute("DELETE FROM aside WHERE list='[]'", [])
+        .map(|_| ())
+        .map_err(e)
+}
+
+fn row_of(t: &Transaction, tbl: &str, key: &str) -> DbResult<Option<Cells>> {
+    let Some((tbl, k)) = TABLES.into_iter().find(|x| x.0 == tbl) else {
+        return Ok(None);
+    };
+    let row: Option<String> = t
+        .query_row(
+            &format!(
+                "SELECT {} FROM {tbl} WHERE {k}=?1",
+                json_of(&columns(t, tbl)?, "")
+            ),
+            [key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(e)?;
+    row.map(|r| serde_json::from_str(&r).map_err(|e| e.to_string()))
+        .transpose()
 }
 
 // ---------- reports ----------
@@ -594,19 +940,22 @@ pub(super) fn outbox(c: &Connection, max_bytes: usize) -> DbResult<(i64, Vec<Rep
     Ok((last, out))
 }
 
+/// Every report that waits.
+fn waiting(t: &Transaction) -> DbResult<Vec<Report>> {
+    let mut s = t
+        .prepare_cached("SELECT report FROM outbox ORDER BY id")
+        .map_err(e)?;
+    let r = s.query_map([], |r| r.get(0)).map_err(e)?;
+    let all: Vec<String> = r.collect::<Result<_, _>>().map_err(e)?;
+    Ok(all
+        .iter()
+        .filter_map(|r| serde_json::from_str(r).ok())
+        .collect())
+}
+
 /// The reports that still wait, on top of the data that was just copied.
 fn again(t: &Transaction) -> DbResult<()> {
-    let all: Vec<String> = {
-        let mut s = t
-            .prepare_cached("SELECT report FROM outbox ORDER BY id")
-            .map_err(e)?;
-        let r = s.query_map([], |r| r.get(0)).map_err(e)?;
-        r.collect::<Result<_, _>>().map_err(e)?
-    };
-    for r in all.iter().filter_map(|r| serde_json::from_str(r).ok()) {
-        take(t, &r)?;
-    }
-    Ok(())
+    waiting(t)?.iter().try_for_each(|r| take(t, r))
 }
 
 /// A report from another server, or an own one on top of newer data: it counts only when it is the newer of the two.

@@ -49,6 +49,7 @@ pub(crate) fn in_a_cluster(f: impl FnOnce()) {
     *LIVE.lock() = Some(Live {
         start: 1,
         cluster: c,
+        sure: true,
         identity: None,
         peers: Peers::default(),
         invite: None,

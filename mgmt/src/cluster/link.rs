@@ -96,6 +96,12 @@ pub enum Ask {
     Part { what: What, mine: Mine },
     /// What only the server asked can say: the PCs' bases and agents it has.
     Own,
+    /// From a primary to one of a higher rank: the numbers of its journal, to be compared.
+    Meet { trail: Vec<(i64, i64)> },
+    /// From the primary: be it, with this term. `head`: its last change.
+    Lead { term: u64, head: Head },
+    /// The administrator has seen list `id` of what was set aside on the server asked.
+    AsideDone { id: i64 },
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -123,6 +129,14 @@ pub enum Answer {
     /// Its bytes come behind the JSON.
     Part(Part),
     Own(super::tell::Own),
+    Met {
+        /// The last change both have.
+        common: Option<Head>,
+        /// Things an administrator changed there after it.
+        changes: usize,
+        disks: Vec<Item>,
+        list: List,
+    },
     No {
         why: String,
     },
