@@ -6,11 +6,13 @@ fn cfg() -> Cfg {
     Cfg {
         iface: String::new(),
         server: Ipv4Addr::new(10, 0, 0, 12),
+        servers: vec![Ipv4Addr::new(10, 0, 0, 12)],
         start: Ipv4Addr::new(10, 0, 0, 100),
         end: Ipv4Addr::new(10, 0, 0, 102),
         netmask: Ipv4Addr::new(255, 255, 255, 0),
         gateway: Some(Ipv4Addr::new(10, 0, 0, 1)),
         dns: vec![Ipv4Addr::new(1, 1, 1, 1)],
+        own_dns: false,
         lease_s: 3600,
         sb: false,
         opts: DhcpOpts::default(),
@@ -467,4 +469,70 @@ async fn any_free_port_is_never_shared() {
     let a = udp(named, "", false).unwrap();
     let b = udp(named, "", false).unwrap();
     assert_eq!(a.local_addr().unwrap(), b.local_addr().unwrap());
+}
+
+const S1: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 12);
+const S2: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 13);
+const S3: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 14);
+
+/// S1 answers a PC of S2. Firmware gets iPXE from S1, which is alive (it just answered), and iPXE asks S1 for the PC's
+/// order. Option 54 names S1 too: a client ignores an ACK naming another server than the one it asked.
+#[test]
+fn the_answering_server_starts_a_pc_of_another() {
+    let mut c = cfg();
+    c.for_pc(vec![S2, S1, S3]);
+    let fw = handle(&req(DISCOVER, &[]), &c, &store()).reply.unwrap().0;
+    assert_eq!(
+        (fw.siaddr, fw.opt_ip(54), fw.file.as_str()),
+        (S1, Some(S1), "snponly.efi")
+    );
+    let ipxe = handle(&req(DISCOVER, &[(175, &[1])]), &c, &store())
+        .reply
+        .unwrap()
+        .0;
+    assert_eq!(
+        ipxe.file,
+        "http://10.0.0.12/route.ipxe?mac=${net0/mac}&ip=${net0/ip}"
+    );
+    let ack = handle(
+        &req(REQUEST, &[(54, &[10, 0, 0, 12]), (50, &[10, 0, 0, 100])]),
+        &c,
+        &store(),
+    );
+    assert_eq!(ack.reply.unwrap().0.opt_ip(54), Some(S1));
+}
+
+/// The DNS list the admin typed is kept; Broom's own DNS is the PC's server, then the next one.
+#[test]
+fn own_dns_follows_the_pcs_servers() {
+    let mut c = cfg();
+    c.for_pc(vec![S2, S1, S3]);
+    assert_eq!(c.dns, [Ipv4Addr::new(1, 1, 1, 1)]);
+    c.own_dns = true;
+    c.for_pc(vec![S2, S1, S3]);
+    assert_eq!(c.dns, [S2, S1]);
+}
+
+/// A second server whose address lies in the pool.
+#[test]
+fn no_server_address_is_handed_out() {
+    let mut c = cfg();
+    c.for_pc(vec![S1, Ipv4Addr::new(10, 0, 0, 100)]);
+    let (p, _) = handle(&req(DISCOVER, &[]), &c, &store()).reply.unwrap();
+    assert_eq!(p.yiaddr, Ipv4Addr::new(10, 0, 0, 101));
+    let asked = handle(&req(REQUEST, &[(50, &[10, 0, 0, 100])]), &c, &store());
+    assert!(asked.reply.is_none(), "an unknown PC asking for it: silent");
+}
+
+#[test]
+fn a_single_server_is_the_only_one() {
+    let db = crate::db::open(":memory:").unwrap();
+    for (k, v) in [("dhcp_server_ip", "10.0.0.12"), ("dns_mode", "on")] {
+        db.set_config(k, v).unwrap();
+    }
+    let c = Cfg::load(&*db).unwrap();
+    assert_eq!(
+        (c.server, c.servers, c.dns, c.own_dns),
+        (S1, vec![S1], vec![S1], true)
+    );
 }

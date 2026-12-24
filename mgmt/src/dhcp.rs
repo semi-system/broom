@@ -136,12 +136,17 @@ fn mac_str(chaddr: &[u8; 16]) -> String {
 
 pub struct Cfg {
     pub iface: String,
+    /// The server that answers: the PC's DHCP server, and where PXE firmware gets iPXE.
     pub server: Ipv4Addr,
+    /// Every Broom server, in the order this PC tries them (its own first).
+    pub servers: Vec<Ipv4Addr>,
     pub start: Ipv4Addr,
     pub end: Ipv4Addr,
     pub netmask: Ipv4Addr,
     pub gateway: Option<Ipv4Addr>,
     pub dns: Vec<Ipv4Addr>,
+    /// `dns` is Broom's own DNS server (dns.rs), not the Network page's list.
+    pub own_dns: bool,
     pub lease_s: u32,
     /// "Secure Boot clients" (Network page): hand UEFI PXE the official signed iPXE (sb/…) instead of our own build.
     pub sb: bool,
@@ -224,24 +229,37 @@ impl Cfg {
         let base = ip("dhcp_subnet").unwrap_or(server).octets();
         let start = ip("dhcp_range_start").unwrap_or(Ipv4Addr::new(base[0], base[1], base[2], 100));
         let end = ip("dhcp_range_end").unwrap_or(Ipv4Addr::new(base[0], base[1], base[2], 200));
-        Ok(Cfg {
+        let own_dns = g("dns_mode", "off") == "on";
+        let mut cfg = Cfg {
             iface: g("dhcp_iface", ""),
             server,
+            servers: Vec::new(),
             start,
             end,
             netmask: ip("dhcp_netmask").unwrap_or(Ipv4Addr::new(255, 255, 255, 0)),
             gateway: ip("dhcp_gateway"),
-            // The built-in DNS server on (dns.rs): it is the clients' only DNS — a second one would answer what it
-            // refuses. Off: the Network page's list.
-            dns: if g("dns_mode", "off") == "on" {
-                vec![server]
+            // The built-in DNS server on (dns.rs): it is the clients' only DNS (a second one would answer what it
+            // refuses), set by for_pc. Off: the Network page's list.
+            dns: if own_dns {
+                Vec::new()
             } else {
                 crate::dns::ip_list(&g("dhcp_dns", ""))
             },
+            own_dns,
             lease_s: lease_secs(&g("dhcp_lease", "12h")),
             sb: g("ipxe_signed", "0") == "1",
             opts: DhcpOpts::load(db),
-        })
+        };
+        cfg.for_pc(vec![server]);
+        Ok(cfg)
+    }
+
+    /// The servers of the PC being answered, in the order it tries them. Broom's own DNS is the first two of them.
+    pub fn for_pc(&mut self, servers: Vec<Ipv4Addr>) {
+        if self.own_dns {
+            self.dns = servers.iter().copied().take(2).collect();
+        }
+        self.servers = servers;
     }
 }
 
@@ -362,9 +380,15 @@ fn kind(req: &Packet) -> Kind {
 /// undionly.kpxe (no Secure Boot under BIOS, so the switch does not apply).
 fn boot_file(k: Kind, cfg: &Cfg) -> Option<String> {
     match k {
+        // More than one server: this one says in which order the PC tries them (/route.ipxe).
         Kind::Ipxe => Some(format!(
-            "http://{}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}",
-            cfg.server
+            "http://{}/{}?mac=${{net0/mac}}&ip=${{net0/ip}}",
+            cfg.server,
+            if cfg.servers.len() > 1 {
+                "route.ipxe"
+            } else {
+                "boot.ipxe"
+            }
         )),
         // Secure Boot: the iPXE shim (Microsoft-signed) then loads sb/snponly.efi (iPXE-signed) by name itself.
         Kind::PxeEfi => Some(
@@ -431,7 +455,7 @@ fn allowed(mac: &str, ip: Ipv4Addr, cfg: &Cfg, st: &Store) -> bool {
         }
     }
     in_range(ip, cfg)
-        && ip != cfg.server
+        && !cfg.servers.contains(&ip)
         && Some(ip) != cfg.gateway
         && !st.bindings.values().any(|(b, _)| *b == ip)
         && held_by_other(mac, ip, st).is_none()
