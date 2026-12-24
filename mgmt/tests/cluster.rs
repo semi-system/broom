@@ -1429,6 +1429,50 @@ fn the_primary_shows_every_servers_pcs() {
     });
 }
 
+/// Restart, shut down and a screen mode reach a PC whose agent is connected to the other server; one server that hangs
+/// does not hold up the PCs of the others.
+#[test]
+fn commands_reach_every_servers_pcs() {
+    sandbox("commands_reach_every_servers_pcs", || {
+        let mut t = two("cl-commands");
+        let (pcs, _) = room(&mut t);
+        let (one, two) = (&pcs[0], &pcs[1]);
+        let mut here = Agent::start(one, SRV, &agent_key(&t, one)).unwrap();
+        let mut there = Agent::start(two, SRV2, &agent_key(&t, two)).unwrap();
+        until("both agents", 15, || {
+            seen(&t.a, one)["remote"] == true && seen(&t.a, two)["remote"] == true
+        });
+        let ids: Vec<i64> = [one, two]
+            .iter()
+            .map(|pc| seen(&t.a, pc)["id"].as_i64().unwrap())
+            .collect();
+        let restart = json!({"action": "restart", "ids": ids, "delay": 7, "msg": "closing"});
+        let r = ok(&t.a, "/api/power", restart.clone());
+        assert_eq!(r["done"], 2, "{r}");
+        for a in [&mut here, &mut there] {
+            let c = a.command(5).unwrap();
+            let want = json!({"op": "power", "do": "restart", "delay": 7, "msg": "closing"});
+            assert_eq!(c, want);
+        }
+        let mode = json!({"group": "room", "mode": "1920x1080@165"});
+        let r = ok(&t.a, "/api/machines/display", mode);
+        assert_eq!(r["sent"], 2, "{r}");
+        for a in [&mut here, &mut there] {
+            assert_eq!(a.command(5).unwrap()["hz"], 165);
+        }
+        // It hangs: its PC is said not to be reached, soon, and the other one's goes down.
+        t.srv_b.as_ref().unwrap().signal(libc::SIGSTOP);
+        let at = Instant::now();
+        let r = ok(&t.a, "/api/power", restart);
+        assert!(at.elapsed() < Duration::from_secs(8), "{:?}", at.elapsed());
+        assert_eq!(r["done"], 1, "{r}");
+        let two_said = &r["results"].as_array().unwrap()[1];
+        assert_eq!(two_said["ok"], false, "{r}");
+        assert_eq!(here.command(5).unwrap()["do"], "restart");
+        t.srv_b.as_ref().unwrap().signal(libc::SIGCONT);
+    });
+}
+
 /// PC-01 belongs to the first server, PC-02 to the second. PC-01's server dies: it starts from the other one with the
 /// set-up it made on the first, at the address it had, and goes home when that server is back.
 #[test]

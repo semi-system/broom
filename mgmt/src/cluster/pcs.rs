@@ -3,9 +3,11 @@
 // together. In no cluster it is this server's alone.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::tell;
+use super::link::{Answer, Ask, Identity};
+use super::{LIVE, data, tell};
 use crate::SharedState;
 use crate::iscsid::games;
 use crate::iscsid::golden::{self, MachineInfo};
@@ -181,6 +183,80 @@ pub(super) fn forget_old(st: &SharedState) {
 pub(crate) fn connected(mac: &str) -> bool {
     let mac = mac.to_lowercase();
     crate::vnc::connected(&mac) || tell::agent_elsewhere(&mac, KEEP)
+}
+
+/// Where a PC's agent is connected.
+#[derive(Clone, Debug, PartialEq)]
+enum At {
+    Here,
+    /// Another server's id.
+    There(String),
+}
+
+/// The server PC `mac`'s agent connected to last.
+fn server_of(mac: &str) -> Option<At> {
+    let here = crate::vnc::since(mac).map(|t| (t, At::Here));
+    let mut best = here;
+    tell::each_other(KEEP, |id, o| {
+        let a = o.pcs.iter().filter(|p| p.mac == mac);
+        for a in a.filter_map(|p| p.agent.as_ref()) {
+            if best.as_ref().is_none_or(|(t, _)| a.since > *t) {
+                best = Some((a.since, At::There(id.to_string())));
+            }
+        }
+    });
+    best.map(|(_, at)| at)
+}
+
+fn identity() -> Option<Arc<Identity>> {
+    LIVE.lock().as_ref()?.identity.clone()
+}
+
+/// Another server has this long to pass commands on: an administrator waits.
+const PASS_ON: Duration = Duration::from_secs(5);
+
+/// Give each PC's agent (MAC) its command (vnc.rs signs it), whichever server it is connected to. Err = why it did not
+/// get it.
+pub(crate) async fn command(l: Vec<(String, String)>) -> Vec<Result<(), &'static str>> {
+    let mut out = Vec::new();
+    let mut away: HashMap<String, Vec<(usize, (String, String))>> = HashMap::new();
+    for (i, (mac, cmd)) in l.into_iter().enumerate() {
+        let mac = mac.to_lowercase();
+        out.push(match server_of(&mac) {
+            None => Err("no Broom agent connected (off, still starting, or not running Broom's agent)"),
+            Some(At::Here) if crate::vnc::command(&mac, &cmd) => Ok(()),
+            Some(At::Here) => Err("the agent's connection is busy - try again"),
+            Some(At::There(id)) => {
+                away.entry(id).or_default().push((i, (mac, cmd)));
+                Err("the server it is connected to did not pass it on - try again")
+            }
+        });
+    }
+    let Some(me) = identity().filter(|_| !away.is_empty()) else {
+        return out;
+    };
+    let each = away.into_iter().map(|(id, l)| {
+        let me = me.clone();
+        async move {
+            let cmds = l.iter().map(|(_, c)| c.clone()).collect();
+            let ask = data::ask_member(&me, &id, || Ask::Tell(cmds));
+            let got = match tokio::time::timeout(PASS_ON, ask).await {
+                Ok(Ok((Answer::Told(got), _))) => got,
+                Ok(Err(e)) => {
+                    tracing::warn!("cluster: commands for PCs: {e}");
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+            let all = l.into_iter().map(|(i, _)| i).zip(got);
+            all.filter(|(_, ok)| *ok).map(|(i, _)| i).collect()
+        }
+    });
+    let done: Vec<Vec<usize>> = futures_util::future::join_all(each).await;
+    for i in done.into_iter().flatten() {
+        out[i] = Ok(());
+    }
+    out
 }
 
 /// What the servers send the PC at `ip` now (sysmon.rs).

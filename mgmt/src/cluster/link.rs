@@ -96,6 +96,8 @@ pub enum Ask {
     Part { what: What, mine: Mine },
     /// What only the server asked can say: the PCs' bases and agents it has.
     Own,
+    /// Give the agents of these PCs (MAC) their commands: they are connected to the server asked.
+    Tell(Vec<(String, String)>),
     /// From a primary to one of a higher rank: the numbers of its journal, to be compared.
     Meet { trail: Vec<(i64, i64)> },
     /// From the primary: be it, with this term. `head`: its last change.
@@ -129,6 +131,8 @@ pub enum Answer {
     /// Its bytes come behind the JSON.
     Part(Part),
     Own(super::tell::Own),
+    /// Which of the agents got theirs.
+    Told(Vec<bool>),
     Met {
         /// The last change both have.
         common: Option<Head>,

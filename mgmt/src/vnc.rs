@@ -174,7 +174,7 @@ pub(crate) fn command(mac: &str, json: &str) -> bool {
 }
 
 /// When machine `mac`'s agent connected (unix time), None = not connected.
-fn since(mac: &str) -> Option<u64> {
+pub(crate) fn since(mac: &str) -> Option<u64> {
     AGENTS.lock().get(&mac.to_lowercase()).map(|a| a.since)
 }
 

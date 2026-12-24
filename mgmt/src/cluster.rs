@@ -934,6 +934,11 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
             let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
             tell::answer(&me.unwrap_or_default())
         }
+        (Ask::Tell(l), Some(_)) => Answer::Told(
+            l.iter()
+                .map(|(mac, cmd)| crate::vnc::command(mac, cmd))
+                .collect(),
+        ),
         (Ask::Part { what, mine }, Some(_)) if what.kind == files::Kind::Base || !secondary() => {
             tokio::task::spawn_blocking(move || files::piece(&st, &what, &mine))
                 .await

@@ -182,6 +182,12 @@ pub struct Server {
 }
 
 impl Server {
+    /// SIGSTOP: it hangs; SIGCONT: it goes on.
+    pub fn signal(&self, n: i32) {
+        // SAFETY: a signal to the child this test started.
+        unsafe { libc::kill(self.child.id() as i32, n) };
+    }
+
     /// Start and wait until the web answers.
     pub fn start(home: &Home) -> Server {
         Server::start_with(home, &[])
