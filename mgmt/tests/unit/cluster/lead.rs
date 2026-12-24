@@ -59,14 +59,16 @@ fn a_dead_primary_is_replaced_after_half_a_minute() {
     assert_eq!(next(&view(vec![dead(30), c()])), Do::Promote(4));
     // Two servers.
     assert_eq!(next(&view(vec![dead(30)])), Do::Promote(4));
-    // Its cable to the PCs is out: it says so itself, and serves nobody.
-    let out = Other {
+    // Its cable to the PCs is out: it says so itself over the direct one, is the primary still, and serves nobody.
+    let out = |s| Other {
         state: State::LanDown,
-        claims: false,
-        quiet: Some(S(30)),
+        claims: true,
+        quiet: Some(S(s)),
         ..a()
     };
-    assert_eq!(next(&view(vec![out])), Do::Promote(4));
+    assert_eq!(next(&view(vec![out(29)])), Do::Nothing);
+    assert_eq!(next(&view(vec![out(30)])), Do::Promote(4));
+    assert_eq!(next(&view(vec![out(30), c()])), Do::Promote(4));
     // It is there, but is no primary for that long.
     let lost = Other {
         claims: false,
@@ -224,6 +226,35 @@ fn a_primary_that_starts_asks_first() {
     assert_eq!(primary(false, 40, vec![gone]), Do::Promote(5));
 }
 
+/// A server that was the primary starts again, and hears one that follows a later primary: that one is let answer.
+#[test]
+fn a_primary_that_hears_of_a_later_one_waits_for_it() {
+    let knows = |back| Other {
+        term: 4,
+        claims: false,
+        quiet: None,
+        back: Some(S(back)),
+        ..c()
+    };
+    let later = |state, quiet| Other {
+        state,
+        claims: false,
+        term: 0,
+        quiet,
+        back: None,
+        ..a()
+    };
+    let start = |o, back| primary(false, 45, vec![o, knows(back)]);
+    let silent = later(State::Silent, None);
+    assert_eq!(start(silent.clone(), 1), Do::Nothing);
+    assert_eq!(start(silent.clone(), 29), Do::Nothing);
+    // The other one knows as much as it does itself, and does nothing for longer still.
+    assert_eq!(primary(false, 100, vec![silent, knows(90)]), Do::Promote(5));
+    // Not heard yet: it may be that one.
+    assert_eq!(start(later(State::Never, None), 40), Do::Nothing);
+    assert_eq!(start(later(State::Leaving, Some(S(40))), 40), Do::Nothing);
+}
+
 #[test]
 fn the_lower_one_gives_way() {
     let sure = |o: Other| primary(true, 3600, vec![o]);
@@ -270,6 +301,15 @@ fn who_leads_when_two_meet() {
             then,
             "{common} {mine} {theirs}"
         );
+    }
+}
+
+/// Both count the same things. If one took the role because of them, the other must not take it back for the same.
+#[test]
+fn two_that_meet_do_not_both_lead() {
+    for (x, y) in [(0, 0), (0, 2), (2, 0), (1, 1)] {
+        let both = [outcome(true, x, y), outcome(true, y, x)];
+        assert_ne!(both, [Outcome::Lead, Outcome::Lead], "{x} {y}");
     }
 }
 

@@ -143,7 +143,14 @@ pub trait Db: Send + Sync {
     fn set_default_image(&self, id: i64) -> DbResult<()>;
     fn set_boot_script(&self, id: i64, boot_script: &str) -> DbResult<()>;
     /// Result of a publish: boot script + golden hash.
-    fn set_published(&self, id: i64, boot_script: &str, hash: &str) -> DbResult<()>;
+    /// `by_itself`: Broom made an image ready again after a restart, no administrator published it.
+    fn set_published(
+        &self,
+        id: i64,
+        boot_script: &str,
+        hash: &str,
+        by_itself: bool,
+    ) -> DbResult<()>;
     fn set_cache_mode(&self, id: i64, mode: &str) -> DbResult<()>;
     fn set_use_ssd(&self, id: i64, on: bool) -> DbResult<()>;
     fn set_image_groups(&self, id: i64, groups: &[String]) -> DbResult<()>;

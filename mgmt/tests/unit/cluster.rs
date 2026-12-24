@@ -20,11 +20,16 @@ pub(crate) fn alone(name: &str) -> bool {
     if std::env::var_os(OWN).is_some() {
         return true;
     }
+    let home = std::env::temp_dir().join(format!("broom-alone-{}", name.replace(':', "")));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name])
         .env(OWN, "1")
+        .env("BOOTROM_HOME", &home)
         .output()
         .unwrap();
+    let _ = std::fs::remove_dir_all(&home);
     let text = String::from_utf8_lossy(&out.stdout);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -86,6 +91,7 @@ pub(crate) fn beat_from_x(seq: u64, f: impl FnOnce(&mut Beat)) {
         pcs: 0,
         room: 1,
         leaving: false,
+        led: false,
         version: String::new(),
     };
     f(&mut b);

@@ -29,7 +29,8 @@ pub struct Other {
     pub seq: i64,
     /// It has a whole copy of the data.
     pub copy: bool,
-    /// Since when it does not say that it is the primary, to PCs that can reach it. None = never heard to.
+    /// Since when it does not say that it is the primary, to PCs that can reach it, or that it hears such a one. None =
+    /// never heard to.
     pub quiet: Option<Duration>,
     /// Since when it is heard, counted from its last start. None = not heard yet.
     pub back: Option<Duration>,
@@ -90,22 +91,30 @@ pub fn next(v: &View) -> Do {
         }
         // There was a later one, and it is gone: like any other server from here on.
     }
-    if top.is_some() || v.lan < PROMOTE || !v.copy {
+    // One whose cable to the PCs is out says over the direct one that it is the primary, and serves nobody.
+    let serves = |o: &Other| o.claims && o.state != State::LanDown;
+    if v.others.iter().any(serves) || v.lan < PROMOTE || !v.copy {
         return Do::Nothing;
     }
     // What a later version does is not known here.
     if v.others.iter().any(|o| o.state == State::Newer) {
         return Do::Nothing;
     }
-    let old = v.others.iter().find(|o| o.id == v.primary);
-    if old.is_some_and(|o| matches!(o.state, State::Never | State::Leaving)) {
+    // The one that may be the primary still. This server was it itself: whoever knows of a later one, or has not said
+    // anything yet.
+    let was = v.primary == v.me;
+    let old = |o: &&Other| match was {
+        true => later(o) || o.state == State::Never,
+        false => o.id == v.primary,
+    };
+    let old = || v.others.iter().filter(old);
+    if old().any(|o| matches!(o.state, State::Never | State::Leaving)) {
         return Do::Nothing;
     }
     let quiet = v.others.iter().filter_map(|o| o.quiet).min();
     // Just back from a restart: it asks first (`ASK`), and is let ask.
-    let quiet = quiet
-        .unwrap_or(v.up)
-        .min(old.and_then(|o| o.back).unwrap_or(v.up));
+    let back = old().filter_map(|o| o.back).min();
+    let quiet = quiet.unwrap_or(v.up).min(back.unwrap_or(v.up));
     // The primary itself had its time: it is there, and does not say that it is one.
     let better = |o: &Other| {
         o.state == State::Live

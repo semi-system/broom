@@ -34,6 +34,22 @@ pub(super) fn handing() -> bool {
     HANDING.load(Ordering::Relaxed)
 }
 
+/// While it lives, `handing`.
+struct Handing;
+
+impl Handing {
+    fn new() -> Handing {
+        HANDING.store(true, Ordering::Relaxed);
+        Handing
+    }
+}
+
+impl Drop for Handing {
+    fn drop(&mut self) {
+        HANDING.store(false, Ordering::Relaxed);
+    }
+}
+
 /// Copy the primary's data and disks, from now on.
 pub(super) fn copy_from_primary(st: &SharedState, me: &Arc<Identity>) {
     let mut t = TASKS.lock();
@@ -80,10 +96,17 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
                 let old = primary_name();
                 let r = take_lead(&st, term).await;
                 if r.is_ok() {
-                    let e = format!(
+                    let mut e = format!(
                         "Servers: {old} did not answer for half a minute. This server is the primary now: make changes \
                          here."
                     );
+                    let l = blocking(&st, files::lacking_here).await.unwrap_or_default();
+                    if !l.is_empty() {
+                        e += &format!(
+                            " Not copied here in time, so PCs cannot use it until {old} is back: {}.",
+                            l.join(", ")
+                        );
+                    }
                     crate::notices::warn(&st, "cluster:role", &e);
                 }
                 r
@@ -201,6 +224,13 @@ fn serve_as_primary(st: &SharedState) {
 async fn take_lead(st: &SharedState, term: u64) -> Result<(), String> {
     stop_copying().await;
     let r = blocking(st, move |st| {
+        // One that was the primary before knows it from then.
+        let follows = |l: &Live| l.cluster.role() == Role::Secondary;
+        if LIVE.lock().as_ref().is_some_and(follows)
+            && let Err(e) = files::note_lacking(st)
+        {
+            tracing::error!("cluster: {e}");
+        }
         let lead = |c: &mut Cluster| {
             c.lead(term, crate::now_secs());
             Ok(())
@@ -232,15 +262,17 @@ fn go_on_copying(st: &SharedState) {
 
 // ---------- two primaries meet ----------
 
-/// The higher one's answer: what it knows of the caller's journal, and what it has. Blocking.
-pub(super) fn compared(st: &SharedState, trail: &[(i64, i64)]) -> Answer {
+/// The higher one's answer to a server with the journal `trail` and `disks`: what both know, what was done only here,
+/// and what there is here. Blocking. Both count alike: when the caller takes the role because of what it has, this
+/// server finds nothing to take it back for.
+pub(super) fn compared(st: &SharedState, trail: &[(i64, i64)], disks: &[files::Item]) -> Answer {
     let list = LIVE.lock().as_ref().map(|l| l.cluster.list());
     let r = list.ok_or(super::NOT_IN.to_string()).and_then(|list| {
         let Met { common, changes } = st.db.meet(trail)?;
         Ok(Answer::Met {
             common,
-            changes,
-            disks: files::all(st)?,
+            changes: changes + files::ahead_of(st, disks)?.len(),
+            disks: files::as_it_is(st)?,
             list,
         })
     });
@@ -250,24 +282,26 @@ pub(super) fn compared(st: &SharedState, trail: &[(i64, i64)]) -> Answer {
 /// Server `id` is the primary with the higher rank: follow it, unless only this server's administrator did something.
 async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str) -> Result<(), String> {
     doubt(st).await?;
-    let trail = blocking(st, |st| st.db.trail()).await?;
-    let (common, changes, disks, list) =
-        match data::ask_member(me, id, || Ask::Meet { trail }).await?.0 {
-            Answer::Met {
-                common,
-                changes,
-                disks,
-                list,
-            } => (common, changes, disks, list),
-            Answer::No { why } => return Err(why),
-            a => return Err(format!("{a:?}")),
-        };
+    let (trail, disks) = blocking(st, |st| Ok((st.db.trail()?, files::as_it_is(st)?))).await?;
+    let ask = || Ask::Meet { trail, disks };
+    let (common, changes, disks, list) = match data::ask_member(me, id, ask).await?.0 {
+        Answer::Met {
+            common,
+            changes,
+            disks,
+            list,
+        } => (common, changes, disks, list),
+        Answer::No { why } => return Err(why),
+        a => return Err(format!("{a:?}")),
+    };
     if list.primary != id {
         return Err("the server that said it is the primary is not".into());
     }
     let (own, ahead) = blocking(st, move |st| {
-        let ahead = files::ahead(&files::all(st)?, &disks);
-        Ok((st.db.own_changes(common)?.len(), ahead))
+        Ok((
+            st.db.own_changes(common)?.len(),
+            files::ahead_of(st, &disks)?,
+        ))
     })
     .await?;
     let term = LIVE.lock().as_ref().map_or(0, |l| l.cluster.term);
@@ -300,18 +334,25 @@ async fn give_way(
     let n = blocking(st, move |st| {
         let file = match st.db.own_changes(common)?.is_empty() {
             true => String::new(),
-            false => {
-                let f = super::free_file("set-aside");
-                st.db.backup(&crate::home().join(&f))?;
-                f
+            false => super::free_file("set-aside"),
+        };
+        let copy = crate::home().join(&file);
+        let r = (|| {
+            if !file.is_empty() {
+                st.db.backup(&copy)?;
             }
-        };
-        files::known_but(st, &ahead)?;
-        let follow = |c: &mut Cluster| match c.follow(&list) {
-            Followed::Gone => Err("this server is not in the primary's list".into()),
-            _ => Ok(()),
-        };
-        swap(st, false, follow, |c| st.db.step_down(common, &file, c))
+            files::known_but(st, &ahead)?;
+            let follow = |c: &mut Cluster| match c.follow(&list) {
+                Followed::Gone => Err("this server is not in the primary's list".into()),
+                _ => Ok(()),
+            };
+            swap(st, false, follow, |c| st.db.step_down(common, &file, c))
+        })();
+        // Tried again in a second: each time would leave a whole database.
+        if r.is_err() && !file.is_empty() {
+            let _ = std::fs::remove_file(&copy);
+        }
+        r
     })
     .await?;
     data::nobody_has_it();
@@ -337,9 +378,34 @@ async fn give_way(
 
 // ---------- the administrator chooses another primary ----------
 
+/// What is being made on this server, which the new primary would not have.
+fn at_work(st: &SharedState) -> Vec<String> {
+    const JOBS: [&str; 4] = ["upload", "image-job", "add-hardware", "maintenance-vm"];
+    let mut out: Vec<String> = crate::update::activity(st)
+        .into_iter()
+        .filter(|b| JOBS.contains(&b.kind.as_str()))
+        .map(|b| match b.detail.is_empty() {
+            true => b.kind,
+            false => b.detail,
+        })
+        .collect();
+    let goldens = crate::diskless::goldens(st).into_iter();
+    out.extend(goldens.filter(|g| g.maint.is_some()).map(|g| g.name));
+    let games = crate::games::disks(st).into_iter();
+    let open = |d: &crate::games::Disk| {
+        d.update.is_some() || super::disk::unsaved(&crate::games::folder(&d.name))
+    };
+    out.extend(games.filter(open).map(|d| d.name));
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Give the role to server `id`.
 pub(super) async fn hand(st: SharedState, id: String) -> Result<(), ApiError> {
     let _one = BUSY.lock().await;
+    // First: nothing begins between the look at what is going on and the change.
+    let _handing = Handing::new();
     let (me, term, name) = {
         let g = LIVE.lock();
         let l = g.as_ref().ok_or_else(|| bad(super::NOT_IN))?;
@@ -355,9 +421,22 @@ pub(super) async fn hand(st: SharedState, id: String) -> Result<(), ApiError> {
                 m.name
             )));
         }
+        if l.peers.last(&id).is_some_and(|b| b.rev != l.cluster.rev) {
+            return Err(bad(format!(
+                "{} does not have the newest list of servers yet: try again in a moment",
+                m.name
+            )));
+        }
         let me = l.identity.clone().ok_or_else(|| ise("no certificate"))?;
         (me, l.cluster.term + 1, m.name.clone())
     };
+    let work = blocking(&st, |st| Ok(at_work(st))).await.map_err(ise)?;
+    if !work.is_empty() {
+        return Err(bad(format!(
+            "something is being made or changed on this server, and only here: finish it first ({})",
+            work.join(", ")
+        )));
+    }
     let id2 = id.clone();
     let lacks = blocking(&st, move |st| files::lacks(st, &id2)).await;
     let lacks = lacks.map_err(ise)?;
@@ -367,7 +446,6 @@ pub(super) async fn hand(st: SharedState, id: String) -> Result<(), ApiError> {
             lacks.join(", ")
         )));
     }
-    HANDING.store(true, Ordering::Relaxed);
     let r = hand_now(&st, &me, &id, term).await;
     if let Err(e) = &r {
         // The other one may have taken it all the same: then its heartbeat says so, and the two compare.
@@ -378,9 +456,12 @@ pub(super) async fn hand(st: SharedState, id: String) -> Result<(), ApiError> {
         .await
         {
             tracing::error!("cluster: role: {e}");
+            // Its data takes no changes now: in doubt, `watch` makes it the primary again as soon as it can.
+            if let Some(l) = LIVE.lock().as_mut() {
+                l.sure = false;
+            }
         }
     }
-    HANDING.store(false, Ordering::Relaxed);
     r.map_err(|e| bad(format!("{name} did not become the primary: {e}")))
 }
 

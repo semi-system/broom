@@ -599,6 +599,7 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     lan,
                     pcs: PCS.load(Ordering::Relaxed),
                     room: ROOM.load(Ordering::Relaxed),
+                    led: (leads(l) && lan) || l.peers.primary_heard(),
                     leaving: LEAVING.load(Ordering::Relaxed),
                     version: crate::VERSION.into(),
                 };
@@ -917,14 +918,17 @@ fn caller(who: &[u8; 32]) -> Option<String> {
 async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
     match (ask, caller(&who)) {
         (Ask::Changes(after), Some(id)) if !secondary() => data::changes(st, id, after).await,
-        (Ask::Reports(l), Some(_)) if !secondary() => data::reports(st, l).await,
+        // Handing over: nothing more is stored here. They come again, to the new primary.
+        (Ask::Reports(l), Some(_)) if !secondary() && !role::handing() => {
+            data::reports(st, l).await
+        }
         (Ask::Things { have }, Some(id)) if !secondary() => {
             tokio::task::spawn_blocking(move || files::things(&st, &id, have))
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
-        (Ask::Meet { trail }, Some(_)) if !secondary() && !role::handing() => {
-            tokio::task::spawn_blocking(move || role::compared(&st, &trail))
+        (Ask::Meet { trail, disks }, Some(_)) if !secondary() && !role::handing() => {
+            tokio::task::spawn_blocking(move || role::compared(&st, &trail, &disks))
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }

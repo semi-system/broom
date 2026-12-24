@@ -110,7 +110,12 @@ pub enum Ask {
         thumb: bool,
     },
     /// From a primary to one of a higher rank: the numbers of its journal, to be compared.
-    Meet { trail: Vec<(i64, i64)> },
+    Meet {
+        trail: Vec<(i64, i64)>,
+        /// What it has (`files::as_it_is`).
+        #[serde(default)]
+        disks: Vec<Item>,
+    },
     /// From the primary: be it, with this term. `head`: its last change.
     Lead { term: u64, head: Head },
     /// The administrator has seen list `id` of what was set aside on the server asked.

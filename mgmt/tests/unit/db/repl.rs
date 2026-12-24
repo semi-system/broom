@@ -94,7 +94,9 @@ fn writes() -> Vec<Write> {
         ("delete_config", |d| d.delete_config("groups").unwrap()),
         ("set_default_image", |d| d.set_default_image(2).unwrap()),
         ("set_boot_script", |d| d.set_boot_script(1, "x").unwrap()),
-        ("set_published", |d| d.set_published(1, "y", "h").unwrap()),
+        ("set_published", |d| {
+            d.set_published(1, "y", "h", false).unwrap()
+        }),
         ("set_cache_mode", |d| d.set_cache_mode(1, "zram").unwrap()),
         ("set_use_ssd", |d| d.set_use_ssd(1, false).unwrap()),
         ("set_image_groups", |d| {
@@ -774,6 +776,15 @@ fn what_no_administrator_did_is_marked() {
     a.update_config_auto("homes", "", &mut |_| Ok(Some("{}".into())))
         .unwrap();
     a.set_config("groups", "[]").unwrap();
+    // A PC that Broom put in the group for new ones, and an image made ready again after a restart.
+    let new = Machine {
+        mac: B.into(),
+        ..Default::default()
+    };
+    a.add_machine_row(&new).unwrap();
+    a.add_image(&image("one")).unwrap();
+    a.set_published(1, "x", "h", true).unwrap();
+    a.set_published(1, "y", "h", false).unwrap();
     let want = [
         ("machines", false),
         ("machines", false),
@@ -785,8 +796,41 @@ fn what_no_administrator_did_is_marked() {
         ("machines", true),
         ("homes", true),
         ("groups", false),
+        ("machines", true),
+        ("images", false),
+        ("images", true),
+        ("images", false),
     ];
     assert_eq!(auto(&a), want.map(|(t, x)| (t.to_string(), x)));
+}
+
+/// One value has what the PC reports of its disks and what the administrator chose: only the choice is a change.
+#[test]
+fn the_choice_of_a_pcs_disk_is_an_administrators() {
+    let a = open();
+    a.set_mode(Mode::Leads).unwrap();
+    let k = format!("disks:{A}");
+    let mut last = 0;
+    for (v, by_itself) in [
+        (r#"{"seen":1,"disks":[],"broom":null,"hide":null}"#, true),
+        (r#"{"seen":2,"disks":[],"broom":null,"hide":null}"#, true),
+        (r#"{"seen":2,"disks":[],"broom":null,"hide":true}"#, false),
+        (r#"{"seen":3,"disks":[],"broom":null,"hide":true}"#, true),
+        (r#"{"seen":3,"disks":[],"broom":"d1","hide":true}"#, false),
+        (r#"{"seen":3,"disks":[],"broom":"d1","hide":null}"#, false),
+        ("not JSON", false),
+        (r#"{"seen":4}"#, true),
+    ] {
+        a.update_config(&k, "", &mut |_| Ok(Some(v.into())))
+            .unwrap();
+        let l = auto(&a);
+        assert_eq!(l.len(), last + 1);
+        assert_eq!(l[last], (k.clone(), by_itself), "{v}");
+        last += 1;
+    }
+    a.set_config(&format!("disks:{B}"), r#"{"hide":true}"#)
+        .unwrap();
+    assert!(!auto(&a)[last].1);
 }
 
 #[test]

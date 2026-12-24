@@ -137,6 +137,9 @@ pub fn restore_all(st: &SharedState) {
         if img.os != "windows" || img.boot_script.is_none() {
             continue;
         }
+        if !crate::cluster::files::usable(st, &img) {
+            continue;
+        }
         if let Err(e) = restore(st, &img) {
             tracing::error!("image {}: golden not served: {e}", img.name);
         }

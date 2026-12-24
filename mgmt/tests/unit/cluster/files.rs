@@ -178,7 +178,13 @@ fn disks_made_on_one_side_only() {
         files: Vec::new(),
         disk: None,
     };
-    let is = |mine: Item, theirs: &[Item]| !ahead(&[mine], theirs).is_empty();
+    // As the cluster knows it.
+    let known: Copies = [
+        ("games/g".to_string(), "k".to_string()),
+        ("image/ubuntu".to_string(), "k".to_string()),
+    ]
+    .into();
+    let is = |mine: Item, theirs: &[Item]| !ahead(&[mine], theirs, &known).is_empty();
     let g = |base, ids: &[(u64, &str)]| disk("g", base, ids);
     assert!(!is(
         g(0, &[(0, "a"), (1, "b")]),
@@ -206,4 +212,78 @@ fn disks_made_on_one_side_only() {
     );
     assert!(is(g(0, &[(0, "a")]), &[disk("other", 0, &[(0, "a")])]));
     assert!(!is(image("x"), &[image("x")]) && is(image("x"), &[image("y")]));
+    assert!(is(image("x"), &[]), "only here");
+    // One the other server had too, or somebody else: the other one's is later, or it was deleted there.
+    assert!(!is(image("k"), &[image("y")]) && !is(image("k"), &[]));
+    assert!(!is(g(0, &[(0, "k")]), &[]));
+    // It should be there, and is not whole.
+    let none = |i: Item| Item {
+        id: String::new(),
+        disk: None,
+        ..i
+    };
+    assert!(is(image("k"), &[none(image("k"))]));
+    assert!(is(g(0, &[(0, "k")]), &[none(g(0, &[(0, "k")]))]));
+    assert!(!is(none(image("x")), &[image("y")]) && !is(none(image("x")), &[]));
+    // Being made now, on both.
+    assert!(is(image(BUSY), &[image(BUSY)]) && is(image(BUSY), &[image("k")]));
+    assert!(!is(image("k"), &[image(BUSY)]));
+}
+
+/// A server that becomes the primary with half of an image does not offer it, nor say that it has it: until there is
+/// another one.
+#[test]
+fn what_a_new_primary_lacks_is_not_offered() {
+    let own = "cluster::files::tests::what_a_new_primary_lacks_is_not_offered";
+    if !super::super::tests::alone(own) {
+        return;
+    }
+    let st = state();
+    let dir = |n: &str| crate::images_dir().join(n);
+    for n in ["old", "whole", "raw"] {
+        std::fs::create_dir_all(dir(n)).unwrap();
+        std::fs::write(dir(n).join("image.img"), n).unwrap();
+    }
+    for (name, boot_script) in [("old", Some("x")), ("whole", Some("x")), ("raw", None)] {
+        let i = crate::db::NewImage {
+            name,
+            os: "linux",
+            boot_script,
+            cache_mode: "disk",
+        };
+        st.db.add_image(&i).unwrap();
+    }
+    let whole = |n: &str| {
+        let i = here(&st, &key(Kind::Image, n), false).unwrap();
+        note(&key(Kind::Image, n), Some(&i.id)).unwrap();
+    };
+    whole("old");
+    whole("whole");
+    // The primary published "old" again: the database says so, the files are not here yet.
+    let row = st.db.image_by_name("old").unwrap().unwrap();
+    st.db.set_published(row.id, "x", "h2", false).unwrap();
+    let names = |l: Vec<Item>| -> Vec<String> { l.into_iter().map(|i| i.name).collect() };
+    assert_eq!(names(all(&st).unwrap()), ["old", "whole"]);
+    note_lacking(&st).unwrap();
+    assert_eq!(names(all(&st).unwrap()), ["whole"]);
+    assert_eq!(lacking_here(&st).unwrap(), ["old"]);
+    let img = |n: &str| st.db.image_by_name(n).unwrap().unwrap();
+    assert!(!usable(&st, &img("old")) && usable(&st, &img("whole")));
+    let said = |n: &str| {
+        let l = as_it_is(&st).unwrap();
+        find(&l, Kind::Image, n).map(|i| i.id.clone())
+    };
+    assert_eq!(said("old").as_deref(), Some(""));
+    assert_eq!(said("raw"), None);
+    // Its own job counts, but for the one that only serves it again.
+    let id = said("whole");
+    st.set_job("whole", format!("{}...", crate::publish::RESTORING));
+    assert_eq!(said("whole"), id);
+    st.set_job("whole", "⏳ upload".into());
+    assert_eq!(said("whole").as_deref(), Some(BUSY));
+    // Made again here.
+    std::fs::write(dir("old").join("image.img"), "newer").unwrap();
+    assert_eq!(names(all(&st).unwrap()), ["old"]);
+    assert_eq!(lacking_here(&st).unwrap(), Vec::<String>::new());
+    assert!(usable(&st, &img("old")));
 }

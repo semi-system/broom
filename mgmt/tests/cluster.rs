@@ -2032,3 +2032,165 @@ fn disks_follow_the_new_primary() {
         assert!(!kept.is_empty(), "the first server's version 3");
     });
 }
+
+/// Another state of image "ubuntu" (`g`, changed here), published on the server of `h`. `wait`: until it is done.
+fn publish_again(h: &Http, g: &mut Golden, wait: bool) {
+    let n = g.disk.len();
+    g.disk[n - 3_000_000..n - 2_900_000].fill(0x5a);
+    ok(h, "/api/images/upload-start", json!({"name": "ubuntu"}));
+    for (i, chunk) in g.disk.chunks(8 << 20).enumerate() {
+        let at = i * (8 << 20);
+        let p =
+            format!("/api/images/upload-chunk?name=ubuntu&file=golden.img&offset={at}&total={n}");
+        assert_eq!(h.put(&p, chunk).status, 200);
+    }
+    ok(h, "/api/images/upload-done", json!({"name": "ubuntu"}));
+    if wait {
+        wait_job(h, "ubuntu");
+    }
+}
+
+/// Two servers that both have image "ubuntu", the first one the primary.
+fn with_image(test: &str, mode: &str) -> (Two, Golden) {
+    let mut t = two(test);
+    add_pc(&t.a, 1);
+    let g = linux_golden(&t.home_a.0);
+    let id = publish_golden(&t.a, "ubuntu", &g);
+    ok(
+        &t.a,
+        "/api/images/cache-mode",
+        json!({"id": id, "mode": mode}),
+    );
+    wait_job(&t.a, "ubuntu");
+    t.join();
+    led_by(&t, SRV, 5);
+    until("the image on both", 60, || has(&t.a, "ubuntu", SRV2));
+    (t, g)
+}
+
+fn image_at(h: &Home) -> Vec<u8> {
+    std::fs::read(h.0.join("images/ubuntu/image.img")).unwrap()
+}
+
+/// The primary dies right after an image was published again: the new primary has the database's word of it, not its
+/// files. The old one comes back: it has what nobody else has, is the primary again, and that is the end of it.
+fn image_not_copied(test: &'static str, mode: &'static str) {
+    sandbox(test, || {
+        let (mut t, mut g) = with_image(&format!("cl-{mode}"), mode);
+        std::thread::sleep(Duration::from_secs(3));
+        publish_again(&t.a, &mut g, true);
+        // The database's part is copied at once, the files some seconds later.
+        std::thread::sleep(Duration::from_millis(300));
+        t.srv_a.take().unwrap().crash();
+        assert!(image_at(&t.home_b) != g.disk, "the test came too late");
+        until("a new primary", 50, || role(&t.b) == "primary");
+        until("said that it is not whole", 10, || {
+            t.b.get("/api/notices").text().contains("ubuntu")
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(
+            !has(&t.b, "ubuntu", SRV2),
+            "not offered as if it were whole"
+        );
+        t.srv_a = Some(Server::start(&t.home_a));
+        until("the old primary again", 40, || {
+            role(&t.a) == "primary" && role(&t.b) == "secondary"
+        });
+        until("the image on both", 60, || has(&t.a, "ubuntu", SRV2));
+        assert!(image_at(&t.home_a) == g.disk, "the new one is kept");
+        assert!(image_at(&t.home_b) == g.disk);
+        let term = cluster(&t.a)["term"].clone();
+        assert!(term.as_u64().unwrap() <= 3, "{term}");
+        std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(cluster(&t.a)["term"], term);
+        assert_eq!(
+            (role(&t.a), role(&t.b)),
+            ("primary".into(), "secondary".into())
+        );
+    });
+}
+
+#[test]
+fn an_image_not_copied_yet_is_kept() {
+    image_not_copied("an_image_not_copied_yet_is_kept", "disk");
+}
+
+#[test]
+fn an_image_in_ram_not_copied_yet_is_kept() {
+    image_not_copied("an_image_in_ram_not_copied_yet_is_kept", "zram");
+}
+
+/// While the primary is off, an image is published again on the new one: the old primary's is just older.
+#[test]
+fn an_older_image_is_only_brought_up_to_date() {
+    sandbox("an_older_image_is_only_brought_up_to_date", || {
+        let (mut t, mut g) = with_image("cl-newer", "disk");
+        t.srv_a.take().unwrap().crash();
+        until("a new primary", 50, || role(&t.b) == "primary");
+        publish_again(&t.b, &mut g, true);
+        t.srv_a = Some(Server::start(&t.home_a));
+        until("the later one on both", 60, || {
+            image_at(&t.home_a) == g.disk && has(&t.b, "ubuntu", SRV)
+        });
+        let said = t.a.get("/api/notices").text();
+        assert!(!said.contains("ubuntu"), "{said}");
+        assert!(!t.home_a.0.join("images/.aside").exists());
+    });
+}
+
+/// Work on a disk or an image is on the primary only: the role stays until it is done.
+#[test]
+fn the_role_stays_while_something_is_being_made() {
+    sandbox("the_role_stays_while_something_is_being_made", || {
+        let (t, mut g) = with_image("cl-job", "disk");
+        let id = json!({"id": cluster(&t.a)["servers"][1]["id"]});
+        publish_again(&t.a, &mut g, false);
+        let r = t.a.post("/api/cluster/primary", &id);
+        assert_eq!(r.status, 400, "{}", r.text());
+        assert!(r.text().contains("ubuntu"), "{}", r.text());
+        let done = wait_job(&t.a, "ubuntu");
+        assert!(done.starts_with('✓'), "{done}");
+        assert!(image_at(&t.home_a) == g.disk);
+        until("the image on both", 60, || has(&t.a, "ubuntu", SRV2));
+        until("the other one is the primary", 30, || {
+            t.a.post("/api/cluster/primary", &id).status == 200 || role(&t.b) == "primary"
+        });
+    });
+}
+
+/// The primary's cable to the PCs is out, and the two servers still hear each other over the direct one.
+#[test]
+fn a_primary_without_its_cable_is_replaced() {
+    sandbox("a_primary_without_its_cable_is_replaced", || {
+        let mut t = two("cl-cable");
+        t.join();
+        led_by(&t, SRV, 5);
+        sh("ip -n srv link add d0 type veth peer name d0 netns srv2
+            ip -n srv addr add 10.77.0.1/24 dev d0
+            ip -n srv2 addr add 10.77.0.2/24 dev d0
+            ip -n srv link set d0 up
+            ip -n srv2 link set d0 up");
+        let c = cluster(&t.a);
+        let all = c["servers"].as_array().unwrap();
+        for (s, link) in all.iter().zip(["10.77.0.1", "10.77.0.2"]) {
+            let m = json!({"id": s["id"], "weight": s["weight"], "link": link});
+            ok(&t.a, "/api/cluster/server", m);
+        }
+        std::thread::sleep(Duration::from_secs(4));
+        sh(&format!("ip -n srv link set {SRV_IF} down"));
+        until("its cable is out", 10, || state_of(&t.b, SRV) == "lan_down");
+        until("the other one is the primary", 45, || {
+            role(&t.b) == "primary"
+        });
+        add_pc(&t.b, 7);
+        // It follows, over the direct cable, and stays a secondary when its own is in again.
+        sh(&format!("ip -n srv link set {SRV_IF} up"));
+        until("the change on both", 40, || {
+            names(&t.a).contains(&"pc7".into())
+        });
+        assert_eq!(
+            (role(&t.a), role(&t.b)),
+            ("secondary".into(), "primary".into())
+        );
+    });
+}

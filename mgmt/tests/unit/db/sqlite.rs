@@ -141,7 +141,7 @@ fn images_machines_leases() {
             .collect::<Vec<_>>(),
         vec![b]
     );
-    db.set_published(a, "boot", "h1").unwrap();
+    db.set_published(a, "boot", "h1", false).unwrap();
     db.set_cache_mode(a, "zram").unwrap();
     db.set_active_version(a, Some("v2")).unwrap();
     let ia = db.image_by_name("a").unwrap().unwrap();

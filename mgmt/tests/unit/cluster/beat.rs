@@ -22,6 +22,7 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
         pcs: 31,
         room: 60,
         leaving: false,
+        led: false,
         version: "2026-12-24".into(),
     }
 }
@@ -282,6 +283,36 @@ fn absent_after_six_seconds() {
 }
 
 /// Who says that it is the primary, and since when nobody does.
+/// Another server hears a primary that this one does not hear: there is one.
+#[test]
+fn a_primary_heard_by_another_one() {
+    let (mut t, mut p) = Now::new();
+    p.changes(&["a".to_string(), "c".to_string()]);
+    assert!(!p.primary_heard());
+    let c = |seq, led| Beat {
+        primary: false,
+        led,
+        ..beat("c", 5, seq, Link::Lan)
+    };
+    heard(&mut p, c(1, true));
+    assert_eq!(p.quiet("c"), Some(Duration::ZERO));
+    assert!(!p.primary_heard(), "only what is heard here is passed on");
+    t.pass(&mut p, 3000);
+    heard(&mut p, c(2, false));
+    assert_eq!(p.quiet("c"), Some(Duration::from_secs(3)));
+    // One that PCs can reach, for as long as it talks.
+    let a = |seq, lan| Beat {
+        lan,
+        ..beat("a", 5, seq, Link::Lan)
+    };
+    heard(&mut p, a(1, false));
+    assert!(!p.primary_heard());
+    heard(&mut p, a(2, true));
+    assert!(p.primary_heard());
+    t.pass(&mut p, 2500);
+    assert!(!p.primary_heard());
+}
+
 #[test]
 fn the_last_word_of_a_primary() {
     let (mut t, mut p) = Now::new();

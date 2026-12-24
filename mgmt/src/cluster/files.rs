@@ -141,7 +141,7 @@ pub(super) fn reset() {
 /// The files here that belong to a cluster this server is leaving.
 pub(super) fn forget() {
     reset();
-    for f in ["copies.json", "holds.json"] {
+    for f in ["copies.json", "holds.json", LACKING] {
         let _ = std::fs::remove_file(super::dir().join(f));
     }
 }
@@ -177,7 +177,13 @@ fn write_json(file: &str, v: &impl Serialize) -> Result<(), String> {
     crate::versions::write_durable(&p, &json).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-type Copies = BTreeMap<String, String>;
+pub(super) type Copies = BTreeMap<String, String>;
+
+/// What this server had not whole when it became the primary: in which state it lies here ("" = nothing does). For the
+/// database it is there, so it must not pass for the cluster's. Another state of it is a new one, made here.
+const LACKING: &str = "lacking.json";
+/// In `as_it_is`: an image being made now.
+const BUSY: &str = "busy";
 
 fn copies() -> Copies {
     read_json("copies.json")
@@ -315,9 +321,15 @@ fn image_id(st: &SharedState, i: &crate::db::Image, files: &[Info]) -> String {
 }
 
 fn image(st: &SharedState, i: &crate::db::Image) -> Option<Item> {
-    if i.boot_script.is_none() || st.job_running(&i.name) {
-        return None;
+    match st.job_running(&i.name) {
+        true => None,
+        false => image_now(st, i),
     }
+}
+
+/// `image`, also while a job works on it.
+fn image_now(st: &SharedState, i: &crate::db::Image) -> Option<Item> {
+    i.boot_script.as_ref()?;
     let files = image_files(&i.name);
     files.iter().find(|f| f.path == "image/image.img")?;
     Some(Item {
@@ -389,13 +401,14 @@ fn here(st: &SharedState, k: &Key, name_new: bool) -> Option<Item> {
 
 /// Everything this server has whole. `lead`: it is the primary, so what it has counts.
 fn items(st: &SharedState, lead: bool) -> Result<Vec<Item>, String> {
-    let known = copies();
+    let known: Copies = read_json(if lead { LACKING } else { "copies.json" });
     let keys = names(st)?.into_iter();
     let mut l: Vec<Item> = keys
         .filter_map(|k| {
             let i = here(st, &k, lead)?;
             // A disk is served whatever version it has reached; a file is the whole one or not.
-            (lead || i.disk.is_some() || known.get(&text(&k)) == Some(&i.id)).then_some(i)
+            let same = known.get(&text(&k)) == Some(&i.id);
+            (i.disk.is_some() || same != lead).then_some(i)
         })
         .collect();
     l.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
@@ -407,12 +420,95 @@ pub(super) fn all(st: &SharedState) -> Result<Vec<Item>, String> {
     items(st, true)
 }
 
-/// Of `mine`: what the other server should have and has not, or has in an older state or a different one.
-pub(super) fn ahead(mine: &[Item], theirs: &[Item]) -> Vec<Item> {
-    let ahead = |m: &&Item| {
-        let Some(t) = find(theirs, m.kind, &m.name) else {
-            return true;
+/// This server becomes the primary: remember what is not whole here.
+pub(super) fn note_lacking(st: &SharedState) -> Result<(), String> {
+    let known = copies();
+    let mut out = Copies::new();
+    for k in names(st)? {
+        let i = match k.0 {
+            Kind::Image => match st.db.image_by_name(&k.1)? {
+                Some(i) if i.boot_script.is_some() => image_now(st, &i),
+                _ => continue, // never published
+            },
+            _ => here(st, &k, false),
         };
+        let t = text(&k);
+        let whole = |i: &Item| i.disk.is_some() || known.get(&t) == Some(&i.id);
+        if !i.as_ref().is_some_and(whole) {
+            out.insert(t, i.map_or(String::new(), |i| i.id));
+        }
+    }
+    write_json(LACKING, &out)
+}
+
+/// The names of what this primary still has not whole.
+pub(super) fn lacking_here(st: &SharedState) -> Result<Vec<String>, String> {
+    let l = as_it_is(st)?.into_iter().filter(|i| i.id.is_empty());
+    Ok(l.map(|i| i.name).collect())
+}
+
+/// Image `i` as it lies here can be served by a primary.
+pub(crate) fn usable(st: &SharedState, i: &crate::db::Image) -> bool {
+    let l: Copies = read_json(LACKING);
+    let Some(was) = l.get(&text(&key(Kind::Image, &i.name))) else {
+        return true;
+    };
+    image_now(st, i).is_some_and(|i| i.id != *was)
+}
+
+/// What a server that was or is the primary has, for another one of that kind: without the files. What it should have
+/// and has not whole is there with no id.
+pub(super) fn as_it_is(st: &SharedState) -> Result<Vec<Item>, String> {
+    let lacking: Copies = read_json(LACKING);
+    let mut out = Vec::new();
+    for k in names(st)? {
+        let i = if k.0 == Kind::Image {
+            let job = st.jobs.lock().get(&k.1).cloned().unwrap_or_default();
+            let busy = job.starts_with('⏳') && !job.starts_with(crate::publish::RESTORING);
+            let row = st.db.image_by_name(&k.1)?;
+            match row {
+                _ if busy => Some((BUSY.to_string(), None)),
+                Some(i) if i.boot_script.is_some() => image_now(st, &i).map(|i| (i.id, None)),
+                _ => continue,
+            }
+        } else {
+            here(st, &k, true).map(|i| (i.id, i.disk))
+        };
+        let whole = |(id, disk): &(String, Option<Disk>)| {
+            disk.is_some() || lacking.get(&text(&k)) != Some(id)
+        };
+        let (id, disk) = i.filter(whole).unwrap_or_default();
+        out.push(Item {
+            kind: k.0,
+            name: k.1,
+            id,
+            files: Vec::new(),
+            disk,
+        });
+    }
+    Ok(out)
+}
+
+/// What this server has and the one that says `theirs` (its `as_it_is`) has not.
+pub(super) fn ahead_of(st: &SharedState, theirs: &[Item]) -> Result<Vec<Item>, String> {
+    Ok(ahead(&as_it_is(st)?, theirs, &copies()))
+}
+
+/// Of `mine`: what the other server should have and has not, or has in a different state that is no later one.
+/// `known`: the states the cluster knows (copies.json). Of one of those, another one at the other server is a later
+/// one, and none there means that it was deleted.
+fn ahead(mine: &[Item], theirs: &[Item], known: &Copies) -> Vec<Item> {
+    let ahead = |m: &&Item| {
+        if m.id.is_empty() {
+            return false;
+        }
+        let new = known.get(&text(&key(m.kind, &m.name))) != Some(&m.id);
+        let Some(t) = find(theirs, m.kind, &m.name) else {
+            return new;
+        };
+        if t.id.is_empty() {
+            return true;
+        }
         match (&m.disk, &t.disk) {
             (Some(m), Some(t)) => {
                 let same = m.id(m.top) == t.id(m.top);
@@ -420,7 +516,7 @@ pub(super) fn ahead(mine: &[Item], theirs: &[Item]) -> Vec<Item> {
                 let forgotten = m.top < t.base && t.id(m.top).is_empty();
                 m.top > t.top || !(same || forgotten)
             }
-            _ => m.id != t.id,
+            _ => m.id == BUSY || (new && m.id != t.id),
         }
     };
     mine.iter().filter(ahead).cloned().collect()
@@ -429,7 +525,7 @@ pub(super) fn ahead(mine: &[Item], theirs: &[Item]) -> Vec<Item> {
 /// This server is about to copy another one's disks over its own. They all are the cluster's, but for `ahead`: nobody
 /// else has those, so they are set aside like files from before it joined.
 pub(super) fn known_but(st: &SharedState, ahead: &[Item]) -> Result<(), String> {
-    for i in all(st)? {
+    for i in as_it_is(st)?.iter().filter(|i| !i.id.is_empty()) {
         let k = key(i.kind, &i.name);
         let known = find(ahead, i.kind, &i.name).is_none();
         note(&k, known.then_some(i.id.as_str()))?;
@@ -1354,6 +1450,9 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
     let k = key(i.kind, &i.name);
     let (i2, k2) = (i.clone(), k.clone());
     let there = blocking(st, move |st| {
+        if i2.kind == Kind::Image && st.job_running(&i2.name) {
+            return Err("this server is still working on it".into());
+        }
         let l = here(st, &k2, false);
         let whole = l.as_ref().is_some_and(|l| l.id == i2.id);
         if whole {

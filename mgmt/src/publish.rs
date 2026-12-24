@@ -147,7 +147,7 @@ pub fn run_publish(st: &SharedState, name: &str, steps: &mut Steps) -> Result<St
                 tracing::warn!("stage bundle (for its Secure Boot shim): {e}");
             }
             steps.go("publish linux (kernel/initrd + iSCSI)");
-            publish_iscsi(st, id, name)
+            publish_iscsi(st, id, name, false)
         }
         "windows" => crate::winstage::publish(st, id, name, steps),
         other => Err(format!("invalid os: {other} (linux|windows)")),
@@ -192,6 +192,9 @@ pub fn start_iscsi(st: &SharedState) {
     let _ = crate::diskless::sync(st); // idem
 }
 
+/// The job of an image that is served again as it was.
+pub(crate) const RESTORING: &str = "⏳ restoring the iSCSI target";
+
 /// Every published Linux image whose current target the daemon doesn't have (first start, daemon lost its state, a
 /// move): disk → export it again; zram → publish again (new generation + RAM copy, falls back to disk on RAM overflow).
 /// Targets the daemon still has are left alone (clients stay connected). `held`: the image whose job slot the caller
@@ -220,6 +223,10 @@ pub(crate) fn restore_targets(st: &SharedState, held: Option<&str>) -> Result<()
         if img.os != "linux" || img.boot_script.is_none() || have.contains(&iqn_of(st, &img.name)) {
             continue;
         }
+        // What lies here is not what was published on the server that was the primary before.
+        if !crate::cluster::files::usable(st, &img) {
+            continue;
+        }
         // Claim the job slot like any job: a publish / rollback / delete started from the web meanwhile is refused
         // instead of racing this one (same staging dir, same generation, same image.img).
         let own = held == Some(img.name.as_str());
@@ -228,10 +235,10 @@ pub(crate) fn restore_targets(st: &SharedState, held: Option<&str>) -> Result<()
             if jobs.get(&img.name).is_some_and(|s| s.starts_with('⏳')) {
                 continue;
             }
-            jobs.insert(img.name.clone(), "⏳ restoring the iSCSI target...".into());
+            jobs.insert(img.name.clone(), format!("{RESTORING}..."));
         }
         let r = if img.cache_mode == "zram" {
-            publish_iscsi(st, img.id, &img.name)
+            publish_iscsi(st, img.id, &img.name, true)
         } else {
             let path = images_dir().join(&img.name).join("image.img");
             std::fs::canonicalize(&path)
@@ -312,8 +319,9 @@ pub(crate) fn from_disk(st: &SharedState, img: &crate::db::Image) -> bool {
 }
 
 /// Golden Linux: build kernel/initrd (overlay.rs) + serve iSCSI RO shared (disk|zram) +
-/// iPXE boot_script (loads kernel/initrd, the initrd attaches iSCSI + SSD overlay itself). Blocking.
-fn publish_iscsi(st: &SharedState, id: i64, name: &str) -> Result<String, String> {
+/// iPXE boot_script (loads kernel/initrd, the initrd attaches iSCSI + SSD overlay itself). `by_itself`: no administrator
+/// asked for it. Blocking.
+fn publish_iscsi(st: &SharedState, id: i64, name: &str, by_itself: bool) -> Result<String, String> {
     let img = images_dir().join(name).join("image.img");
     let img_abs = std::fs::canonicalize(&img)
         .map_err(|e| format!("no golden raw yet ({}): {e}", img.display()))?;
@@ -353,9 +361,14 @@ fn publish_iscsi(st: &SharedState, id: i64, name: &str) -> Result<String, String
     });
     match out {
         Ok((bs, hash, cache_mode)) => {
-            st.db
-                .set_config(&format!("iscsi_gen:{name}"), &g.to_string())?;
-            st.db.set_published(id, &bs, &hash)?;
+            let key = format!("iscsi_gen:{name}");
+            match by_itself {
+                true => st
+                    .db
+                    .update_config_auto(&key, "", &mut |_| Ok(Some(g.to_string())))?,
+                false => st.db.set_config(&key, &g.to_string())?,
+            }
+            st.db.set_published(id, &bs, &hash, by_itself)?;
             gc_superseded(st, name);
             Ok(format!(
                 "Publish OK — golden '{name}' iSCSI RO ({cache_mode}) + kernel/initrd + boot_script overlay"

@@ -18,6 +18,8 @@ pub const FIRST: Duration = Duration::from_secs(60);
 const GAP: Duration = Duration::from_secs(1);
 /// One that said it is going down is given this long to come back before it counts as silent.
 pub const RESTART: Duration = Duration::from_secs(120);
+/// Two packets of a server come within this time.
+const NOW: Duration = Duration::from_millis(2500);
 const MAC: usize = 32;
 
 /// The way a packet went.
@@ -61,6 +63,9 @@ pub struct Beat {
     /// PCs it could serve: only to be compared with the others'.
     #[serde(default)]
     pub room: u32,
+    /// It is a primary that PCs can reach, or hears one.
+    #[serde(default)]
+    pub led: bool,
     /// It is going down on purpose: a restart, an update.
     #[serde(default)]
     pub leaving: bool,
@@ -150,7 +155,7 @@ struct Peer {
     heard: HashMap<Link, ((u64, u64), Option<Duration>)>,
     /// When it said it is going down.
     left: Option<Duration>,
-    /// When it last said that it is the primary and PCs can reach it.
+    /// When it last said that it is the primary and PCs can reach it, or that it hears such a one.
     led: Option<Duration>,
     /// Its start number, and when it was first heard with it.
     came: Option<(u64, Duration)>,
@@ -214,7 +219,7 @@ impl Peers {
             if e.came.is_none_or(|(n, _)| n != b.start) {
                 e.came = Some((b.start, now));
             }
-            if b.primary && b.lan {
+            if b.led || (b.primary && b.lan) {
                 e.led = Some(now);
             }
         }
@@ -274,7 +279,18 @@ impl Peers {
         }
     }
 
-    /// Since when `id` does not say that it is the primary, to PCs that can reach it. None = never heard to.
+    /// A primary that PCs can reach is heard here, this moment: not one that another server hears.
+    pub fn primary_heard(&self) -> bool {
+        self.all.iter().any(|(id, e)| {
+            let now = [Link::Lan, Link::Direct]
+                .iter()
+                .any(|l| self.ago(id, *l).is_some_and(|t| t < NOW));
+            now && e.last.as_ref().is_some_and(|b| b.primary && b.lan)
+        })
+    }
+
+    /// Since when `id` does not say that it is the primary, to PCs that can reach it, or that it hears one. None = never
+    /// heard to.
     pub fn quiet(&self, id: &str) -> Option<Duration> {
         let t = self.all.get(id)?.led?;
         Some(self.clock.saturating_sub(t))

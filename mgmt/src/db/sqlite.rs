@@ -499,11 +499,25 @@ impl Db for Sqlite {
         )
     }
 
-    fn set_published(&self, id: i64, boot_script: &str, hash: &str) -> DbResult<()> {
-        self.run(
-            "UPDATE images SET boot_script=?1, hash=?2 WHERE id=?3",
-            params![boot_script, hash, id],
-        )
+    fn set_published(
+        &self,
+        id: i64,
+        boot_script: &str,
+        hash: &str,
+        by_itself: bool,
+    ) -> DbResult<()> {
+        let set = |t: &Transaction| {
+            t.execute(
+                "UPDATE images SET boot_script=?1, hash=?2 WHERE id=?3",
+                params![boot_script, hash, id],
+            )
+            .map(|_| ())
+            .map_err(e)
+        };
+        self.tx(|t| match by_itself {
+            true => repl::by_itself(t, set),
+            false => set(t),
+        })
     }
 
     fn set_cache_mode(&self, id: i64, mode: &str) -> DbResult<()> {
@@ -762,13 +776,16 @@ impl Db for Sqlite {
     }
 
     fn add_machine_row(&self, m: &Machine) -> DbResult<i64> {
-        let c = self.c();
-        c.execute(
-            "INSERT INTO machines(mac,ip,hostname,grp,notes) VALUES(?1,?2,?3,?4,?5)",
-            params![m.mac, m.ip, m.hostname, m.grp, m.notes],
-        )
-        .map_err(e)?;
-        Ok(c.last_insert_rowid())
+        self.tx(|t| {
+            repl::by_itself(t, |t| {
+                t.execute(
+                    "INSERT INTO machines(mac,ip,hostname,grp,notes) VALUES(?1,?2,?3,?4,?5)",
+                    params![m.mac, m.ip, m.hostname, m.grp, m.notes],
+                )
+                .map_err(e)?;
+                Ok(t.last_insert_rowid())
+            })
+        })
     }
 
     fn leases(&self) -> DbResult<Vec<Lease>> {

@@ -216,6 +216,21 @@ fn json_of(cols: &[String], of: &str) -> String {
     format!("json_object({})", list.join(","))
 }
 
+/// The SQL condition "what an administrator chose for a PC's disks is what it was".
+fn same_choice(op: &str) -> String {
+    let of = |row: &str, f: &str| {
+        format!("CASE WHEN json_valid({row}.value) THEN json_extract({row}.value,'$.{f}') END")
+    };
+    let same = ["hide", "broom"].map(|f| {
+        let was = match op {
+            "INSERT" => "NULL".to_string(),
+            _ => of("OLD", f),
+        };
+        format!("({}) IS ({was})", of("NEW", f))
+    });
+    format!("({})", same.join(" AND "))
+}
+
 /// The triggers as they must be: (name, SQL).
 fn triggers(c: &Connection) -> DbResult<Vec<(String, String)>> {
     let mut out = Vec::new();
@@ -241,7 +256,18 @@ fn triggers(c: &Connection) -> DbResult<Vec<(String, String)>> {
             };
             let auto = match t {
                 "leases" | "machine_hw" => "1".into(),
-                "config" => format!("auto OR {}", keys::reported(&format!("{of}.key"))),
+                "config" => {
+                    let k = format!("{of}.key");
+                    let or = format!("auto OR {}", keys::reported(&k));
+                    match op {
+                        "DELETE" => or,
+                        // Of a PC's disks the server is told by the PC which it has, by an administrator which to use.
+                        _ => format!(
+                            "CASE WHEN SUBSTR({k},1,6)='disks:' THEN {} ELSE {or} END",
+                            same_choice(op)
+                        ),
+                    }
+                }
                 _ => "auto".to_string(),
             };
             let sql = format!(

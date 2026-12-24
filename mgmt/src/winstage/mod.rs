@@ -245,7 +245,7 @@ pub fn publish(
     std::fs::write(&sum_file, &hash).map_err(|e| format!("golden.sha256: {e}"))?;
     let bs = boot_script(name, &hash);
     let before = st.db.image(id)?;
-    st.db.set_published(id, &bs, &hash)?;
+    st.db.set_published(id, &bs, &hash, false)?;
     // A new golden → every machine booting it rebuilds its base, which needs the license key once more.
     if let Some(img) = before.filter(|i| i.hash.as_deref() != Some(hash.as_str())) {
         rearm_for_image(st, &img);
