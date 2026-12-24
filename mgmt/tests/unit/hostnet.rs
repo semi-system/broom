@@ -637,14 +637,15 @@ fn reads_current_address() {
 
 #[test]
 fn check_refuses_an_address_in_use() {
-    let mut f = netplan_host().cmd("arping -D -q -c 2 -w 3 -I ens18 10.0.0.5", Err("exit 1"));
+    let dup = "arping -D -q -c 2 -w 3 -I ens18 10.0.0.5: exit status: 1 ";
+    let mut f = netplan_host().cmd("arping -D -q -c 2 -w 3 -I ens18 10.0.0.5", Err(dup));
     f.progs.push("arping");
     let e = check(&f, home(), &want()).unwrap_err();
     assert!(e.contains("already used"), "{e}");
     // its own address is not probed
     let f = {
         let mut f = netplan_host()
-            .cmd("arping -D -q -c 2 -w 3 -I ens18 10.0.0.5", Err("exit 1"))
+            .cmd("arping -D -q -c 2 -w 3 -I ens18 10.0.0.5", Err(dup))
             .cmd(
                 "ip -o -4 addr show dev ens18",
                 Ok("2: ens18 inet 10.0.0.5/24 scope global ens18\n"),
@@ -796,4 +797,77 @@ fn real_write_replaces_the_file() {
     left.retain(|f| f != &p && f != &held);
     assert!(left.is_empty(), "{left:?}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---------- found in a review of the above ----------
+
+/// Addresses no server can have are refused, for the address and for the gateway.
+#[test]
+fn validate_rejects_addresses_no_server_can_have() {
+    let w = |ip: &str, p: u8, gw: &str| Want {
+        ip: ip.parse().unwrap(),
+        prefix: p,
+        gateway: gw.parse().unwrap(),
+        ..want()
+    };
+    for (ip, p, gw) in [
+        ("127.0.0.5", 8, "127.0.0.1"),      // loopback
+        ("0.0.0.5", 8, "0.0.0.1"),          // "this network"
+        ("224.0.0.5", 4, "224.0.0.1"),      // multicast
+        ("169.254.1.5", 16, "169.254.1.1"), // link-local
+        ("240.0.0.5", 4, "240.0.0.1"),      // reserved
+    ] {
+        let e = validate(&w(ip, p, gw), None).unwrap_err();
+        assert!(e.contains(ip) || e.contains("gateway"), "{ip}: {e}");
+    }
+    assert_eq!(validate(&w("10.0.0.5", 24, "10.0.0.1"), None), Ok(()));
+    assert_eq!(validate(&w("192.168.1.9", 24, "192.168.1.1"), None), Ok(()));
+    assert_eq!(validate(&w("172.16.3.4", 12, "172.16.0.1"), None), Ok(()));
+}
+
+/// A port of a bridge or a bond is not a plain NIC: its address belongs to the bridge / bond. Nor is a Wi-Fi card.
+#[test]
+fn a_bridge_port_or_a_wifi_card_is_refused() {
+    let f = Fake::default()
+        .iface("eth0")
+        .file("/sys/class/net/eth0/master/ifindex", "5");
+    let e = iface_kind_ok(&f, "eth0").unwrap_err();
+    assert!(e.contains("bridge or bond"), "{e}");
+    let f = Fake::default()
+        .iface("wlan0")
+        .file("/sys/class/net/wlan0/phy80211/index", "0");
+    assert!(iface_kind_ok(&f, "wlan0").unwrap_err().contains("Wi-Fi"));
+    assert_eq!(
+        iface_kind_ok(&Fake::default().iface("eth0"), "eth0"),
+        Ok(())
+    );
+}
+
+/// Only the exit status 1 of iputils' `arping -D` says someone answered. A down interface or another arping is not
+/// "the address is in use".
+#[test]
+fn only_an_answer_to_arping_counts_as_in_use() {
+    let probe = "arping -D -q -c 2 -w 3 -I ens18 10.0.0.5";
+    let host = |err: &'static str| {
+        let mut f = netplan_host().cmd(probe, Err(err));
+        f.progs.push("arping");
+        f
+    };
+    assert!(
+        check(&host("arping: exit status: 1 "), home(), &want())
+            .unwrap_err()
+            .contains("already used")
+    );
+    for other in [
+        "arping: exit status: 2 arping: Device ens18 is not ARPable",
+        "arping: exit status: 10 ",
+        "arping: killed by signal",
+        "arping: No such file or directory",
+    ] {
+        assert_eq!(
+            check(&host(other), home(), &want()),
+            Ok(Backend::Netplan),
+            "{other}"
+        );
+    }
 }
