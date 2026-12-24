@@ -148,7 +148,7 @@ fn compute(st: &SharedState) -> Allowed {
         ips.extend(pxe_ip.get(&mac).and_then(|i| ip4(i)));
         clients.push(Client {
             ips,
-            agent: crate::vnc::connected(&mac),
+            agent: crate::vnc::connected(&mac) || crate::cluster::agent_elsewhere(&mac),
             exempt_group: m
                 .grp
                 .as_ref()

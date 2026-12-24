@@ -461,6 +461,7 @@ pub(crate) fn forget_machine(st: &SharedState, m: &Machine) {
         if let Err(e) = crate::iscsi::diskless_forget(&g.name, &m.mac) {
             tracing::warn!("golden {}: layers of {} not deleted: {e}", g.name, who(m));
         }
+        let _ = st.db.delete_config(&again_key(&g.name, &m.mac));
     }
 }
 
@@ -485,6 +486,20 @@ pub(crate) struct BaseState {
     /// the machine sets itself up again. Empty = a base from before these settings could be chosen.
     #[serde(default)]
     pub prep: String,
+    /// The administrator's last "set up again" (`again_of`) the base was built after.
+    #[serde(default)]
+    pub again: String,
+}
+
+impl BaseState {
+    /// A base built with this is right for a machine that would get `now`.
+    pub fn fits(&self, now: &BaseState) -> bool {
+        self.host == now.host
+            && self.lic == now.lic
+            && self.akey == now.akey
+            && prep_same(&self.prep, &now.prep)
+            && self.again == now.again
+    }
 }
 
 fn base_key(golden: &str, mac: &str) -> String {
@@ -494,37 +509,76 @@ fn base_key(golden: &str, mac: &str) -> String {
     )
 }
 
-fn base_state(st: &SharedState, golden: &str, mac: &str) -> BaseState {
+fn again_key(golden: &str, mac: &str) -> String {
+    format!(
+        "diskless_again:{golden}:{}",
+        golden::mac12(mac).unwrap_or_default()
+    )
+}
+
+/// The administrator's last "set up again" for machine `mac` on `golden`: a random value, "" = never. Every server has
+/// it, so that each drops the base it keeps.
+fn again_of(st: &SharedState, golden: &str, mac: &str) -> String {
+    st.db.get_config(&again_key(golden, mac), "")
+}
+
+/// What a base of machine `m` on `g` is built with today. `had`: of a Linux golden, which has no agent and no Windows
+/// settings, those are as they were.
+fn base_now(st: &SharedState, g: &Golden, m: &Machine, akey: String, had: &BaseState) -> BaseState {
+    let windows = g.os == "windows";
+    BaseState {
+        pending: None,
+        host: m.hostname.clone(),
+        lic: m.license_gen,
+        akey: if windows { akey } else { had.akey.clone() },
+        prep: if windows {
+            prep_id(&win_prep(st), pagefile_gb(st))
+        } else {
+            had.prep.clone()
+        },
+        again: again_of(st, &g.name, &m.mac),
+    }
+}
+
+/// The version of `g` that machine `m` would boot, `newest` being the newest.
+pub(crate) fn boots_ver(g: &Golden, m: &Machine, newest: u64) -> u64 {
+    crate::pins::pin_for(&g.pins, m.grp.as_deref()).unwrap_or(newest)
+}
+
+/// A base built with `s` on version `ver` is what machine `m` would boot `g` with today.
+pub(crate) fn base_good(
+    st: &SharedState,
+    g: &Golden,
+    m: &Machine,
+    s: &BaseState,
+    (ver, newest): (u64, u64),
+) -> bool {
+    let akey = crate::agentauth::fingerprint(st, &m.mac);
+    ver == boots_ver(g, m, newest) && s.pending.is_none() && s.fits(&base_now(st, g, m, akey, s))
+}
+
+pub(crate) fn base_state(st: &SharedState, golden: &str, mac: &str) -> BaseState {
     serde_json::from_str(&st.db.get_config(&base_key(golden, mac), "{}")).unwrap_or_default()
 }
 
-fn set_base_state(st: &SharedState, golden: &str, mac: &str, b: &BaseState) {
+pub(crate) fn set_base_state(st: &SharedState, golden: &str, mac: &str, b: &BaseState) {
     let _ = st
         .db
         .set_config(&base_key(golden, mac), &serde_json::to_string(b).unwrap());
 }
 
 /// This boot's plan for a machine's layers: (promote the last session to its base, drop its base). Promote when its
-/// first boot on the version it was on reported its setup done; drop the base when the machine's name, licence,
-/// agent key or Windows settings (`prep`) changed since the base was built (the golden version changing drops it
-/// anyway, in the daemon).
+/// first boot on the version it was on reported its setup done; drop the base when what it was built with changed since
+/// (`now`: the machine's name, licence, agent key, Windows settings, a "set up again"). The golden version changing
+/// drops it anyway, in the daemon.
 pub(crate) fn base_plan(
     s: &BaseState,
     session_ver: Option<u64>,
     has_base: bool,
-    host: Option<&str>,
-    lic: i64,
-    akey: &str,
-    prep: &str,
+    now: &BaseState,
 ) -> (bool, bool) {
     let promote = s.pending.is_some() && s.pending == session_ver;
-    let drop = !promote
-        && has_base
-        && (s.host.as_deref() != host
-            || s.lic != lic
-            || s.akey != akey
-            || !prep_same(&s.prep, prep));
-    (promote, drop)
+    (promote, !promote && has_base && !s.fits(now))
 }
 
 // ---------- boot (boot.rs) ----------
@@ -1051,24 +1105,16 @@ pub(crate) fn boot_diskless(
     let akey = if g.os == "windows" {
         crate::agentauth::ensure(st, &m.mac)?
     } else {
-        bs.akey.clone()
+        String::new()
     };
-    // Windows: what the machines set in Windows (Diskless page); a Linux golden has no such settings.
-    let prep = if g.os == "windows" {
-        prep_id(&win_prep(st), pagefile_gb(st))
-    } else {
-        bs.prep.clone()
-    };
+    let now = base_now(st, &g, m, akey, &bs);
     let (promote, drop_base) = base_plan(
         &bs,
         mine.as_ref().and_then(|x| x.session_ver),
         mine.as_ref().is_some_and(|x| x.base_ver.is_some()),
-        m.hostname.as_deref(),
-        m.license_gen,
-        &akey,
-        &prep,
+        &now,
     );
-    if drop_base && !prep_same(&bs.prep, &prep) {
+    if drop_base && !prep_same(&bs.prep, &now.prep) {
         tracing::info!(
             "golden {name}: {} sets itself up again at this boot (Windows on the machines changed on the Diskless \
              page)",
@@ -1692,6 +1738,7 @@ async fn base_done(
                 .lock()
                 .remove(&golden::mac12(&m.mac).unwrap_or_default())
                 .unwrap_or_else(|| prep_id(&win_prep(&st), pagefile_gb(&st))),
+            again: again_of(&st, &g, &m.mac),
         },
     );
     tracing::info!(
@@ -2533,10 +2580,6 @@ pub(crate) fn free_pct(st: &SharedState) -> u8 {
         .unwrap_or(FREE_PCT_DEFAULT)
 }
 
-/// What `rebuild` puts in place of the agent key's fingerprint a base was built with: never a real one, so the
-/// next boot's plan drops that base (base_plan).
-const REBUILD: &str = "rebuild";
-
 #[derive(Deserialize, utoipa::ToSchema)]
 struct RebuildBody {
     /// The golden.
@@ -2563,6 +2606,11 @@ async fn rebuild(
         .into_iter()
         .find(|m| m.id == b.id)
         .ok_or_else(|| bad("not a machine of this golden"))?;
+    // Shared: whichever server it boots from. A first boot of before it that waits to become the base is not kept.
+    let mark = crate::pwproof::hex(&crate::auth::random32()[..8]);
+    st.db
+        .set_config(&again_key(&g.name, &m.mac), &mark)
+        .map_err(ise)?;
     let bs = base_state(&st, &g.name, &m.mac);
     set_base_state(
         &st,
@@ -2570,7 +2618,6 @@ async fn rebuild(
         &m.mac,
         &BaseState {
             pending: None,
-            akey: REBUILD.to_string(),
             ..bs
         },
     );

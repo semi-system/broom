@@ -8,6 +8,7 @@ fn cfg() -> Cfg {
         server: Ipv4Addr::new(10, 0, 0, 12),
         servers: vec![Ipv4Addr::new(10, 0, 0, 12)],
         reserved: Vec::new(),
+        part: None,
         start: Ipv4Addr::new(10, 0, 0, 100),
         end: Ipv4Addr::new(10, 0, 0, 102),
         netmask: Ipv4Addr::new(255, 255, 255, 0),
@@ -562,4 +563,29 @@ fn a_fixed_ip_that_is_the_servers_does_not_count() {
     let st = Store::load(&*db, 1000);
     assert!(!st.bindings.contains_key("aa:00:00:00:00:01"));
     assert!(st.bindings.contains_key("aa:00:00:00:00:02"));
+}
+
+/// Two servers that do not hear each other: neither gives a new PC an address of the other one's part. A PC keeps the
+/// address it has, whichever server answers it.
+#[test]
+fn each_server_gives_new_pcs_its_own_part_of_the_range() {
+    let ip = |n| Ipv4Addr::new(10, 0, 0, n);
+    let c = |part| Cfg { part, ..cfg() };
+    let mut st = store();
+    let (alone, together) = (
+        c(Some((Some((ip(102), ip(102))), false))),
+        c(Some((Some((ip(102), ip(102))), true))),
+    );
+    assert_eq!(super::pick("new", &alone, &st), Some(ip(102)));
+    st.leases.insert("a".into(), (ip(102), 5000));
+    assert_eq!(super::pick("new", &alone, &st), None, "its part is full");
+    assert_eq!(super::pick("new", &together, &st), Some(ip(100)));
+    st.leases.insert("b".into(), (ip(101), 5000));
+    assert_eq!(super::pick("b", &alone, &st), Some(ip(101)), "it has it");
+    // A range smaller than the number of servers.
+    assert_eq!(super::pick("new", &c(Some((None, false))), &st), None);
+    assert_eq!(
+        super::pick("new", &c(Some((None, true))), &st),
+        Some(ip(100))
+    );
 }

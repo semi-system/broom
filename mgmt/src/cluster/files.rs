@@ -40,6 +40,8 @@ pub enum Kind {
     Image,
     Games,
     Iso,
+    /// A PC's base layer (bases.rs): never in a list, only in a question for a piece of one. Any server answers it.
+    Base,
 }
 
 /// One file of an item, as the primary has it.
@@ -54,7 +56,7 @@ pub struct Info {
 }
 
 impl Info {
-    fn stamp(&self) -> String {
+    pub fn stamp(&self) -> String {
         format!("{} {}", self.len, self.time)
     }
 }
@@ -209,6 +211,9 @@ fn place(st: &SharedState, kind: Kind, name: &str, path: &str) -> Result<PathBuf
                 .components()
                 .all(|c| matches!(c, Component::Normal(_)))
     };
+    if kind == Kind::Base {
+        return super::bases::place(st, name, path);
+    }
     if !plain(name) || name.contains('/') || !plain(path) {
         return Err("not a file of this server's disks".into());
     }
@@ -220,7 +225,23 @@ fn place(st: &SharedState, kind: Kind, name: &str, path: &str) -> Result<PathBuf
         }
         Kind::Iso => Ok(crate::diskless::dir_of(st, "iso")?.join(name)),
         Kind::Driver => Ok(crate::drivers::tar_path(name)),
+        Kind::Base => unreachable!("above"),
     }
+}
+
+/// The ids of the versions of disk `name` that this server has.
+pub(super) fn version_ids(st: &SharedState, kind: Kind, name: &str) -> BTreeMap<u64, String> {
+    let d = disk_at(st, kind, name).ok();
+    let d = d.and_then(|(dir, img)| disk::read(&dir, img, false));
+    d.map_or_else(BTreeMap::new, |d| {
+        let base = d.base;
+        d.ids.into_iter().filter(|(v, _)| *v >= base).collect()
+    })
+}
+
+/// What each server has, this one included.
+pub(super) fn haves() -> HashMap<String, Vec<Have>> {
+    HAVE.lock().clone().unwrap_or_default()
 }
 
 /// The folder of a part of an image's files: the disk, what a Linux client boots, what a Windows client's stage fetches.
@@ -233,7 +254,7 @@ fn image_part(name: &str, part: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn info(at: &Path, path: String) -> Option<Info> {
+pub(super) fn info(at: &Path, path: String) -> Option<Info> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(at).ok().filter(|m| m.is_file())?;
     let t = m.modified().ok()?;
@@ -353,6 +374,7 @@ fn here(st: &SharedState, k: &Key, name_new: bool) -> Option<Item> {
         Kind::Golden | Kind::Games => layered(st, k.0, &k.1, name_new),
         Kind::Iso | Kind::Driver => one_file(st, k.0, &k.1),
         Kind::Image => image(st, &st.db.image_by_name(&k.1).ok()??),
+        Kind::Base => None,
     }
 }
 
@@ -557,6 +579,18 @@ pub(super) fn things(st: &SharedState, id: &str, have: Vec<Have>) -> Answer {
     Answer::Things { list, have: all }
 }
 
+/// The primary's own part of the list, also while nobody asks: which PC boots where depends on it.
+pub(super) fn note_own(st: &SharedState, me: &str) {
+    if super::secondary() {
+        return;
+    }
+    if let Ok(l) = items(st, true) {
+        let have = l.iter().map(have_of).collect();
+        let mut g = HAVE.lock();
+        g.get_or_insert_default().insert(me.to_string(), have);
+    }
+}
+
 /// A piece of a file of this server, for another one.
 pub(super) fn piece(st: &SharedState, w: &What, m: &Mine) -> Answer {
     let r = (|| -> Result<Part, String> {
@@ -596,6 +630,17 @@ fn mine(st: &SharedState) -> Vec<Have> {
             return Vec::new();
         }
     };
+    // A version is "here" once PCs can start from it, not a moment before.
+    let own = crate::iscsi::diskless_status().unwrap_or_default();
+    let behind = |h: &Have| {
+        let games = h.kind == Kind::Games;
+        let mut same = own.iter().filter(|i| i.games == games);
+        (games || h.kind == Kind::Golden)
+            && !same.any(|i| i.disk.name == h.name && i.disk.ver >= h.ver)
+    };
+    if out.iter().any(behind) {
+        sync(st);
+    }
     let list = LIST.lock().clone().unwrap_or_default();
     let now = NOW.lock().clone();
     let wrong = WRONG.lock().clone().unwrap_or_default();
@@ -658,7 +703,7 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     }
 }
 
-enum Stop {
+pub(super) enum Stop {
     /// The list is not right any more: look again.
     Changed,
     /// Said on the page, tried again later.
@@ -779,10 +824,15 @@ fn lan_limit() -> u64 {
     mbit.map_or(LAN, |m| (m * 1_000_000 / 8 / 3).max(4 << 20))
 }
 
-/// File `f` of `i` into `to`, whatever `to` has already. On the disk when this returns.
-async fn copy_file(
+/// The PCs' network carries one copy at a time: a disk's and a base's together take no more than one of them.
+static LINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// File `f` of `i`, from the primary or from server `from`, into `to`, whatever `to` has already. On the disk when this
+/// returns.
+pub(super) async fn copy_file(
     st: &SharedState,
     me: &Identity,
+    server: Option<&str>,
     i: &Item,
     f: &Info,
     stamp: String,
@@ -825,7 +875,12 @@ async fn copy_file(
             what: what.clone(),
             mine: m,
         };
-        let (p, direct) = match data::ask(me, ask).await {
+        let line = LINE.lock().await;
+        let r = match server {
+            Some(id) => data::ask_member(me, id, ask).await,
+            None => data::ask(me, ask).await,
+        };
+        let (p, direct) = match r {
             Ok((Answer::Part(p), direct)) => (p, direct),
             Ok((Answer::No { why }, _)) if why == "changed" || why == "gone" => {
                 return Err(Stop::Changed);
@@ -839,6 +894,7 @@ async fn copy_file(
                 if tries >= TRIES {
                     return Err(Stop::Changed);
                 }
+                drop(line);
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -850,7 +906,10 @@ async fn copy_file(
         }
         let o = out.clone();
         let came = blocking(st, move |_| copy::store(&o, len, &p)).await?;
-        if let Some(n) = NOW.lock().as_mut() {
+        // What the page shows is the disks.
+        if server.is_none()
+            && let Some(n) = NOW.lock().as_mut()
+        {
             n.1 += (next.min(len.div_ceil(copy::BLOCK)) - from) * copy::BLOCK;
         }
         from = next;
@@ -858,6 +917,7 @@ async fn copy_file(
             let due = Duration::from_secs_f64(came as f64 / limit as f64);
             tokio::time::sleep(due.saturating_sub(t.elapsed())).await;
         }
+        drop(line);
     }
     let (to2, time) = (to, f.time);
     blocking(st, move |_| {
@@ -1050,7 +1110,7 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             begin(i, &files);
             for f in &files {
                 let to = dir.join(f.path.replacen("layer-", "copy-", 1));
-                copy_file(st, me, i, f, f.stamp(), to).await?;
+                copy_file(st, me, None, i, f, f.stamp(), to).await?;
             }
             let id = r.id(v).to_string();
             blocking(st, move |st| {
@@ -1131,7 +1191,7 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             let f = f.ok_or(Stop::Changed)?;
             begin(i, std::slice::from_ref(f));
             let to = dir.join("copy").join(img);
-            copy_file(st, me, i, f, f.len.to_string(), to).await?;
+            copy_file(st, me, None, i, f, f.len.to_string(), to).await?;
             // Merged into meanwhile: some blocks are of a later version. Once more, only those travel.
             let now = fresh(st, me, kind, &name).await?;
             let nd = now.disk.as_ref().ok_or(Stop::Changed)?;
@@ -1313,7 +1373,7 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
                     n.1 += f.len;
                 }
             }
-            false => copy_file(st, me, i, f, f.stamp(), to).await?,
+            false => copy_file(st, me, None, i, f, f.stamp(), to).await?,
         }
     }
     let i = i.clone();
@@ -1450,6 +1510,7 @@ fn clean(st: &SharedState, list: &[Item]) -> Result<(), String> {
                 crate::volumes::remove_tree(&crate::images_dir().join(name))
                     .map_err(|e| e.to_string())
             }
+            Kind::Base => Ok(()),
             Kind::Iso | Kind::Driver => {
                 crate::volumes::remove_file_link(&place(st, kind, name, "file")?)
                     .map_err(|e| e.to_string())
@@ -1500,4 +1561,4 @@ pub(super) fn status(primary: &str, ids: &[String]) -> serde_json::Value {
 
 #[cfg(test)]
 #[path = "../../tests/unit/cluster/files.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -320,10 +320,14 @@ impl Restarter for RealRestarter {
             }
             // The same binary again, in this process's place, with the arguments it was started with. exec only
             // returns when it failed.
-            Runtime::Manual => Err(std::process::Command::new(&env.exe)
-                .args(std::env::args_os().skip(1))
-                .exec()
-                .to_string()),
+            Runtime::Manual => {
+                crate::cluster::bye();
+                let e = std::process::Command::new(&env.exe)
+                    .args(std::env::args_os().skip(1))
+                    .exec();
+                crate::cluster::stays();
+                Err(e.to_string())
+            }
         }
     }
 }

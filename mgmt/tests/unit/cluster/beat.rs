@@ -19,12 +19,14 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
         addr: "10.0.0.11".parse().unwrap(),
         lan: true,
         pcs: 31,
+        room: 60,
+        leaving: false,
         version: "2026-12-24".into(),
     }
 }
 
 fn heard(p: &mut Peers, b: Beat) -> bool {
-    p.hear(Packet::Beat(b))
+    p.hear(Packet::Beat(b), 0)
 }
 
 /// A server that has listened, and time that passes while it listens.
@@ -174,7 +176,7 @@ fn a_newer_protocol_needs_the_update() {
         }
     );
     let (mut t, mut p) = Now::new();
-    p.hear(got);
+    p.hear(got, 0);
     assert_eq!(p.state("a"), State::Newer);
     t.pass(&mut p, 6000);
     assert_eq!(p.state("a"), State::Silent);
@@ -201,4 +203,78 @@ fn each_change_is_told_once() {
     // A server no longer in the cluster is forgotten.
     assert!(p.changes(&[]).is_empty());
     assert_eq!(p.state("a"), State::Never);
+}
+
+/// Packets recorded before this server started: their sender may be dead. Only one that repeats this server's own
+/// start number was made after it.
+#[test]
+fn only_a_packet_that_knows_this_start_counts() {
+    let (mut t, mut p) = Now::new();
+    let b = |seq, heard| {
+        Packet::Beat(Beat {
+            heard,
+            ..beat("a", 5, seq, Link::Lan)
+        })
+    };
+    assert!(p.hear(b(1, 70), 71));
+    assert_eq!(
+        (p.state("a"), p.started("a")),
+        (State::Never, 5),
+        "answered, but not live"
+    );
+    assert_eq!(p.ago("a", Link::Lan), None);
+    t.pass(&mut p, 1000);
+    p.hear(b(2, 71), 71);
+    assert_eq!(p.state("a"), State::Live);
+    for s in 3..12 {
+        t.pass(&mut p, 1000);
+        p.hear(b(s, 70), 71);
+    }
+    assert_eq!(p.state("a"), State::Silent);
+}
+
+/// A restart that was announced: no PC is sent there from that moment, and it is not called dead.
+#[test]
+fn leaving_is_known_at_once() {
+    let (mut t, mut p) = Now::new();
+    heard(&mut p, beat("a", 5, 1, Link::Lan));
+    assert!(!p.absent("a"));
+    let bye = |seq| Beat {
+        leaving: true,
+        ..beat("a", 5, seq, Link::Lan)
+    };
+    heard(&mut p, bye(2));
+    t.pass(&mut p, 500);
+    heard(&mut p, bye(3));
+    assert_eq!((p.state("a"), p.absent("a")), (State::Leaving, true));
+    assert_eq!(p.gone("a"), Some(Duration::from_millis(500)));
+    t.pass(&mut p, 119_400);
+    assert_eq!(p.state("a"), State::Leaving);
+    t.pass(&mut p, 100);
+    assert_eq!(p.state("a"), State::Silent);
+    heard(&mut p, beat("a", 6, 1, Link::Lan));
+    assert_eq!(
+        (p.state("a"), p.absent("a"), p.gone("a")),
+        (State::Live, false, None)
+    );
+}
+
+/// Who no PC can count on: also a server not heard since this one started, after the usual silence.
+#[test]
+fn absent_after_six_seconds() {
+    let (mut t, mut p) = Now::new();
+    p.changes(&["a".to_string()]);
+    t.pass(&mut p, 5900);
+    assert!(!p.absent("a"));
+    t.pass(&mut p, 100);
+    assert!(
+        p.absent("a"),
+        "not heard yet: the power came back here first"
+    );
+    assert_eq!(p.state("a"), State::Never);
+    heard(&mut p, beat("a", 5, 1, Link::Lan));
+    assert!(!p.absent("a"));
+    t.pass(&mut p, 6000);
+    assert!(p.absent("a"));
+    assert_eq!(p.gone("a"), Some(Duration::from_secs(6)));
 }

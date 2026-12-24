@@ -266,6 +266,12 @@ async fn entries(st: &SharedState, m: Option<&Machine>) -> Vec<MenuImage> {
     images
 }
 
+/// The images on machine `m`'s menu, and whether each is its automatic one.
+pub(crate) fn images_of(st: &SharedState, m: &Machine) -> Vec<(String, bool)> {
+    let l = menu_images(st.db.images().unwrap_or_default(), Some(m)).into_iter();
+    l.map(|i| (i.name, i.is_default)).collect()
+}
+
 /// The end of the chain of a golden's installer entry (diskless::menu_entries).
 const INSTALL: &str = "&do=install";
 
@@ -337,13 +343,14 @@ pub(crate) fn set_servers(me: Ipv4Addr, all: Vec<Ipv4Addr>) {
 
 /// Every server, the highest weight first.
 pub(crate) fn servers() -> Vec<Ipv4Addr> {
-    SERVERS.read().1.clone()
+    crate::cluster::servers().map_or_else(|| SERVERS.read().1.clone(), |(all, _)| all)
 }
 
 /// The same with this server first: it is alive, the PC has just heard from it.
 pub(crate) fn me_first() -> Vec<Ipv4Addr> {
-    let s = SERVERS.read();
-    order(s.0, &s.1, &[])
+    let (me, one) = SERVERS.read().clone();
+    let (all, down) = crate::cluster::servers().unwrap_or((one, Vec::new()));
+    order(me, &all, &down)
 }
 
 /// The order in which a PC tries `servers` (by weight): its own server (`home`) first, those known to be `down` last.
@@ -416,8 +423,11 @@ pub(crate) fn not_booted(opts: &str) -> String {
 
 /// GET /route.ipxe — which servers this PC asks for its boot menu, and in which order.
 #[utoipa::path(get, path = "/route.ipxe", tag = "Boot", params(("mac" = Option<String>, Query), ("ip" = Option<String>, Query)), responses((status = 200, body = String, content_type = "text/plain")))]
-pub async fn route() -> impl IntoResponse {
-    script(route_script(&order(None, &servers(), &[])))
+pub async fn route(State(st): State<SharedState>, Query(q): Q) -> impl IntoResponse {
+    let (mac, _) = client_ids(&q);
+    let l = tokio::task::spawn_blocking(move || crate::cluster::order_for(&st, &mac)).await;
+    let l = l.ok().flatten();
+    script(route_script(&l.unwrap_or_else(servers)))
 }
 
 // ---------- "Boot debug screen" (Settings page) ----------
@@ -648,7 +658,8 @@ fn set_once(st: &SharedState, id: i64, what: Option<&str>) -> Result<(), String>
 
 /// The next start of machine `id`, taken: it is this start.
 fn take_once(st: &SharedState, id: i64) -> Option<String> {
-    let o = once_of(st, id)?;
+    // Only the primary has what the others need: the PC boots as always here, and does it at its next start.
+    let o = once_of(st, id).filter(|o| o.what == "shell" || !crate::cluster::secondary())?;
     if let Err(e) = st.db.once_used(id, o.until) {
         warn!("next start of machine {id}: {e}");
     }
@@ -998,6 +1009,12 @@ fn capture_script(st: &SharedState, mac: &str, ip: &str) -> String {
         ask(&me_first(), ROUTE, "")
     };
     let back = format!("sleep 5\n{end}");
+    if let Some(p) = crate::cluster::primary_of().filter(|_| crate::cluster::secondary()) {
+        return format!(
+            "#!ipxe\nchain --timeout 3000 http://{p}/boot/capture{WHO} && exit ||\n\
+             echo Capture needs the primary server ({p}), which does not answer\n{back}"
+        );
+    }
     let stage = crate::tftp_dir().join("broom-stage");
     if !stage.join("vmlinuz").is_file() || !stage.join("stage.img").is_file() {
         warn!("client {mac} - ip {ip}: Capture, but the Windows stage is not installed yet");

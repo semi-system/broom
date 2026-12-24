@@ -295,7 +295,7 @@ fn two_servers_join_and_watch_each_other() {
         let r = dhcp.exchange(REQUEST, MAC, 1, &[(50, &ip), (54, &srv.octets())]);
         assert_eq!(r.msg_type(), ACK);
 
-        // The primary dies: seen after 6 s, told as a notice, and nobody else becomes a DHCP server.
+        // The primary dies: seen after 6 s, told as a notice. The other one answers the PCs, with the same address.
         t.srv_a.take().unwrap().crash();
         let took = until("the primary's death", 12, || {
             state_of(&t.b, SRV) == "silent"
@@ -304,7 +304,11 @@ fn two_servers_join_and_watch_each_other() {
         until("a notice", 5, || {
             t.b.get("/api/notices").text().contains("is not answering")
         });
-        assert!(dhcp.silent([2, 0, 0, 0, 9, 2], 2, Duration::from_secs(2)));
+        let o = dhcp.exchange(DISCOVER, MAC, 2, &[]);
+        assert_eq!(
+            (o.siaddr.to_string(), o.yiaddr.octets()),
+            (SRV2.to_string(), ip)
+        );
         assert_eq!(cluster(&t.b)["role"], "secondary");
 
         // Back: live again without anyone doing anything, and still the primary.
@@ -315,7 +319,11 @@ fn two_servers_join_and_watch_each_other() {
             });
         }
         assert_eq!(cluster(&t.a)["role"], "primary");
-        assert_eq!(dhcp.exchange(DISCOVER, MAC, 3, &[]).siaddr.to_string(), SRV);
+        for (n, l) in [[2, 0, 0, 0, 9, 3], MAC].into_iter().enumerate() {
+            let l = dhcp.offers(l, 30 + n as u32, Duration::from_secs(1));
+            let from: Vec<_> = l.iter().map(|o| o.siaddr.to_string()).collect();
+            assert_eq!(from, [SRV], "one server answers");
+        }
 
         // The secondary restarts: still one.
         t.srv_b.take().unwrap().stop();
@@ -1097,7 +1105,9 @@ fn disks_reach_the_other_server() {
         save_games(&t.a, &iqn, &pcs[0], id, "epic", 0, &one);
         save_games(&t.a, &iqn, &pcs[0], id, "epic", 1, &two);
         t.srv_b = Some(Server::start_second(&t.home_b));
-        until("both versions", 30, || has(&t.a, "epic", SRV2));
+        until("both versions", 30, || {
+            has(&t.a, "epic", SRV2) && on(&t.a, "epic", SRV2)["ver"] == 2
+        });
         assert!(t.home_b.0.join("games/epic/layer-1/blocks").exists());
         reads(SRV2, &format!("{iqn}:games-epic.g2"), &two);
 
@@ -1219,5 +1229,236 @@ fn a_disk_made_again_waits_for_the_pcs() {
         until("the new disk", 60, || has(&t.a, "steam", SRV2));
         reads(SRV2, &g1, &two);
         assert!(!t.home_b.0.join("games/steam/copy").exists());
+    });
+}
+
+// ---------- a PC starts from another server ----------
+
+/// What PC `pc` gets from the server at `to`: its boot of golden w11, and its disk there.
+fn boots(pc: &Pc, to: &'static str) -> Iscsi {
+    let http = Http {
+        from: Some(pc.ip),
+        ..Http::at(to)
+    };
+    let (mac, ip) = (&pc.mac, pc.ip);
+    let menu = http.get(&format!("/boot.ipxe?mac={mac}&ip={ip}")).text();
+    assert!(menu.contains("/boot/diskless?golden=w11"), "{menu}");
+    let s = http.get(&format!("/boot/diskless?golden=w11&mac={mac}&ip={ip}"));
+    assert!(s.text().contains(to), "{}", s.text());
+    Iscsi::login_from_to(pc.ip, to, &iqn_of(&s.text())).unwrap()
+}
+
+/// The servers `mac` is told to try, in that order, by the one at `from`.
+fn tries(from: &'static str, mac: &str) -> Vec<String> {
+    let s = Http::at(from).get(&format!("/route.ipxe?mac={mac}")).text();
+    let l = s.split("http://").skip(1);
+    l.map(|u| u.split('/').next().unwrap().to_string())
+        .collect()
+}
+
+/// Two PCs, a golden for both, two servers that have it. → the PCs and what the golden begins with.
+fn room(t: &mut Two) -> (Vec<Pc>, Vec<u8>) {
+    let pcs = add_pcs(2);
+    ok(&t.a, "/api/groups/create", json!({"name": "room"}));
+    let ids: Vec<i64> = pcs
+        .iter()
+        .map(|pc| {
+            let m = json!({"mac": pc.mac, "ip": pc.ip.to_string(), "hostname": pc.name});
+            ok(&t.a, "/api/machines", m)["id"].as_i64().unwrap()
+        })
+        .collect();
+    ok(
+        &t.a,
+        "/api/groups/set",
+        json!({"name": "room", "machines": ids}),
+    );
+    let w11 = pattern(3 << 20, 7);
+    let img = t.home_a.0.join("goldens/w11/golden.img");
+    std::fs::create_dir_all(img.parent().unwrap()).unwrap();
+    std::fs::write(&img, &w11).unwrap();
+    ok(
+        &t.a,
+        "/api/diskless/golden",
+        json!({"name": "w11", "os": "windows", "size_gb": 16, "groups": ["room"]}),
+    );
+    t.join();
+    until("the golden on the second server", 30, || {
+        has(&t.a, "w11", SRV2) && has(&t.b, "w11", SRV2)
+    });
+    (pcs, w11)
+}
+
+/// PC-01 belongs to the first server, PC-02 to the second. PC-01's server dies: it starts from the other one with the
+/// set-up it made on the first, at the address it had, and goes home when that server is back.
+#[test]
+fn a_pc_goes_to_the_other_server() {
+    sandbox("a_pc_goes_to_the_other_server", || {
+        let mut t = two("cluster-boot");
+        let (pcs, w11) = room(&mut t);
+        // Broom shares them out by itself; the administrator's choice counts.
+        until("each PC has a server", 5, || {
+            let h = cluster(&t.a)["homes"]["homes"].clone();
+            h.as_object().is_some_and(|h| h.len() == 2)
+        });
+        let c = cluster(&t.a);
+        let id = |n: usize| c["servers"][n]["id"].clone();
+        for (n, pc) in pcs.iter().enumerate() {
+            let body = json!({"pc": pc.mac, "server": id(n)});
+            ok(&t.a, "/api/cluster/home", body.clone());
+            assert_eq!(t.b.post("/api/cluster/home", &body).status, 400);
+        }
+        t.copied(3);
+        for from in [SRV, SRV2] {
+            until("both can count on both", 5, || {
+                tries(from, &pcs[0].mac) == [SRV, SRV2]
+            });
+            assert_eq!(tries(from, &pcs[1].mac), [SRV2, SRV]);
+        }
+
+        // PC-01 sets itself up on its own server, and keeps that.
+        let pc = &pcs[0];
+        let setup = pattern(64 << 10, 40);
+        let mut d = boots(pc, SRV);
+        assert!(d.read(0, 128) == w11[..64 << 10]);
+        d.write(0, &setup);
+        let r = Http::pc(pc.ip).request("POST", "/api/diskless/client/base-done", &[], b"done");
+        assert_eq!(r.status, 200, "{}", r.text());
+        drop(d);
+        let mut d = boots(pc, SRV);
+        assert!(d.read(0, 128) == setup, "its set-up");
+        let game = pattern(64 << 10, 41);
+        d.write(128, &game); // gone at its next start
+        until("its set-up on the second server too", 40, || {
+            cluster(&t.a)["homes"]["bases_twice"] == 1
+        });
+
+        // The power cord of the first server.
+        let dhcp = Dhcp::open();
+        t.srv_a.take().unwrap().crash();
+        drop(d);
+        let died = Instant::now();
+        let o = loop {
+            let l = dhcp.offers(pc.mac6, 77, Duration::from_millis(500));
+            if let Some(o) = l.into_iter().next() {
+                break o;
+            }
+            assert!(
+                died.elapsed() < Duration::from_secs(12),
+                "{}",
+                t.home_b.log()
+            );
+        };
+        assert_eq!((o.siaddr.to_string(), o.yiaddr), (SRV2.to_string(), pc.ip));
+        assert_eq!(tries(SRV2, &pc.mac), [SRV2, SRV]);
+        let mut d = boots(pc, SRV2);
+        assert!(d.read(0, 128) == setup, "set up on the other server");
+        assert!(d.read(128, 128) == w11[64 << 10..128 << 10]);
+        let log = t.home_b.log();
+        assert!(!log.contains("first boot on this version"), "{log}");
+        until("a notice", 5, || {
+            t.b.get("/api/notices").text().contains("in its place")
+        });
+        drop(d);
+
+        // Back: the PC's next start is at home.
+        t.srv_a = Some(Server::start(&t.home_a));
+        until("home again", 10, || {
+            tries(SRV, &pc.mac) == [SRV, SRV2] && tries(SRV2, &pc.mac) == [SRV, SRV2]
+        });
+        let l = dhcp.offers(pc.mac6, 78, Duration::from_secs(1));
+        let from: Vec<_> = l.iter().map(|o| o.siaddr.to_string()).collect();
+        assert_eq!(from, [SRV]);
+        let mut d = boots(pc, SRV);
+        assert!(d.read(0, 128) == setup);
+        drop(d);
+
+        // "Set up again" on the primary: the other server's copy is no good either.
+        let list = t.a.get("/api/status").json();
+        let its = |m: &&Value| m["mac"] == pc.mac.as_str();
+        let id = &list.as_array().unwrap().iter().find(its).unwrap()["id"];
+        ok(
+            &t.a,
+            "/api/diskless/rebuild",
+            json!({"name": "w11", "id": id}),
+        );
+        until("no set-up of it anywhere", 10, || {
+            cluster(&t.a)["homes"]["bases"] == 0
+        });
+    });
+}
+
+/// The servers do not hear each other, the PCs hear both: both answer, and never give two PCs one address.
+#[test]
+fn both_answer_when_cut() {
+    sandbox("both_answer_when_cut", || {
+        let mut t = two("cluster-apart");
+        t.join();
+        for h in [&t.a, &t.b] {
+            until("live", 5, || {
+                state_of(h, SRV) == "live" && state_of(h, SRV2) == "live"
+            });
+        }
+        let dhcp = Dhcp::open();
+        let take = |mac: [u8; 6], xid: u32, o: &common::clients::DhcpReply| {
+            let (ip, srv) = (o.yiaddr.octets(), o.siaddr.octets());
+            dhcp.exchange(REQUEST, mac, xid, &[(50, &ip), (54, &srv)])
+        };
+        let known = dhcp.exchange(DISCOVER, MAC, 1, &[]);
+        assert_eq!(take(MAC, 2, &known).msg_type(), ACK);
+        t.copied(3);
+        let cut = |on: &str| {
+            sh(&format!(
+                "for p in p2 p3; do ip -n sw link set $p type bridge_slave isolated {on}; done"
+            ))
+        };
+        cut("on");
+        until("cut", 15, || {
+            state_of(&t.a, SRV2) == "silent" && state_of(&t.b, SRV) == "silent"
+        });
+        let l = dhcp.offers(MAC, 3, Duration::from_secs(1));
+        assert_eq!(l.len(), 2, "both answer");
+        assert!(l.iter().all(|o| o.yiaddr == known.yiaddr), "its address");
+        // New PCs, half of them with each server.
+        let mut given = vec![known.yiaddr];
+        for n in 0..8u8 {
+            let mac = [2, 0, 0, 0, 8, n];
+            let mut l = dhcp.offers(mac, 100 + n as u32, Duration::from_millis(500));
+            l.sort_by_key(|o| o.siaddr);
+            assert_eq!(l.len(), 2);
+            let r = take(mac, 200 + n as u32, &l[n as usize % 2]);
+            assert_eq!(r.msg_type(), ACK);
+            assert!(!given.contains(&r.yiaddr), "{} twice", r.yiaddr);
+            given.push(r.yiaddr);
+        }
+        cut("off");
+        until("together again", 15, || {
+            state_of(&t.a, SRV2) == "live" && state_of(&t.b, SRV) == "live"
+        });
+        until("one answers", 5, || {
+            dhcp.offers(MAC, 4, Duration::from_millis(500)).len() == 1
+        });
+        t.copied(10);
+    });
+}
+
+/// A server that is restarted says so: the other one starts the PCs at once, not after the 6 s of a dead one.
+#[test]
+fn a_restart_is_announced() {
+    sandbox("a_restart_is_announced", || {
+        let mut t = two("cluster-restart");
+        t.join();
+        until("live", 5, || state_of(&t.b, SRV) == "live");
+        let dhcp = Dhcp::open();
+        t.srv_a.take().unwrap().stop();
+        let at = Instant::now();
+        until("the second one answers", 4, || {
+            let l = dhcp.offers(MAC, 5, Duration::from_millis(300));
+            l.first().is_some_and(|o| o.siaddr.to_string() == SRV2)
+        });
+        assert!(at.elapsed() < Duration::from_secs(3));
+        assert_eq!(state_of(&t.b, SRV), "leaving");
+        assert!(!t.b.get("/api/notices").text().contains("is not answering"));
+        t.srv_a = Some(Server::start(&t.home_a));
+        until("back", 8, || state_of(&t.b, SRV) == "live");
     });
 }

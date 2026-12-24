@@ -4,7 +4,7 @@ use std::time::Duration;
 /// The lists are the server's, one of each per process.
 static ONE: Mutex<()> = Mutex::new(());
 
-fn state() -> SharedState {
+pub(crate) fn state() -> SharedState {
     Arc::new(crate::AppState {
         db: crate::db::open(":memory:").unwrap(),
         jobs: Default::default(),
@@ -39,6 +39,10 @@ impl Drop for Dir {
 /// it with that list in hand.
 #[test]
 fn the_page_and_a_question_do_not_wait_for_each_other() {
+    let own = "cluster::files::tests::the_page_and_a_question_do_not_wait_for_each_other";
+    if !super::super::tests::alone(own) {
+        return;
+    }
     let _one = ONE.lock();
     let st = state();
     // The page, while a question of another server has the list.
@@ -132,4 +136,19 @@ fn layers_of_versions_that_go_are_dropped() {
     assert_eq!(left("b"), "base.blocks base.gen base.ovl");
     assert_eq!(left("c"), "session.blocks session.gen session.ovl");
     layers_after(&d.0.join("none"), 6).unwrap();
+}
+
+/// These servers (id, version) have golden `name`, as the last list said.
+pub(crate) fn have(name: &str, on: &[(&str, u64)]) {
+    let h = |ver: u64| Have {
+        kind: Kind::Golden,
+        name: name.into(),
+        id: format!("v{ver}"),
+        from: 0,
+        ver,
+        pct: None,
+        why: None,
+    };
+    let all = on.iter().map(|(s, v)| (s.to_string(), vec![h(*v)]));
+    *HAVE.lock() = Some(all.collect());
 }

@@ -516,6 +516,36 @@ fn the_newer_of_two_counts() {
     conf(&b, "agentkey", r#"{"key":"k2","made":7,"delivered":9}"#);
     deliver(&a, &b);
     assert!(a.get_config(&format!("agentkey:{A}"), "").contains("9"));
+    // Both gave it a key while they did not hear each other. The one that had more counts, whatever the clocks say, and
+    // both have that one in the end.
+    conf(
+        &a,
+        "agentkey",
+        r#"{"key":"k3","made":90,"delivered":90,"n":1}"#,
+    );
+    conf(
+        &b,
+        "agentkey",
+        r#"{"key":"k4","made":20,"delivered":21,"n":2}"#,
+    );
+    deliver(&a, &b);
+    for d in [&a, &b] {
+        assert!(d.get_config(&format!("agentkey:{A}"), "").contains("k4"));
+    }
+    conf(
+        &a,
+        "agentkey",
+        r#"{"key":"k6","made":30,"delivered":30,"n":3}"#,
+    );
+    conf(
+        &b,
+        "agentkey",
+        r#"{"key":"k5","made":30,"delivered":30,"n":3}"#,
+    );
+    deliver(&a, &b);
+    for d in [&a, &b] {
+        assert!(d.get_config(&format!("agentkey:{A}"), "").contains("k6"));
+    }
     // An older hardware report; the administrator's choice of disk is not the PC's.
     conf(&b, "inventory", r#"{"at":5}"#);
     conf(&a, "inventory", r#"{"at":6}"#);

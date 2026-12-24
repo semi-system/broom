@@ -24,6 +24,8 @@ const KEYS: [(Kind, &[&str]); 3] = [
             "display_settings",
             "games_disks",
             "diskless_goldens",
+            "diskless_again:",
+            "homes",
             "isos",
             "iqn_base",
             "iscsi_gen:",

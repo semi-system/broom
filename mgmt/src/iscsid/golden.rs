@@ -466,6 +466,43 @@ pub fn prepare(
     })
 }
 
+/// So long after its boot was prepared a machine that is not connected may still be on its way.
+const STARTS: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// copy.ovl and copy.blocks in machine `mac`'s folder, copied from another server of the cluster, are its base layer
+/// for version `ver` of golden `name` (mgmt, cluster/bases.rs). They take the place of its layers here.
+pub fn put_base(name: &str, mac: &str, ver: u64) -> Result<(), String> {
+    let c = config(name, false)?;
+    let mac = mac12(mac).ok_or_else(|| format!("bad MAC {mac}"))?;
+    let dir = machine_dir(&c, &mac);
+    let (from, from_list) = (dir.join("copy.ovl"), dir.join("copy.blocks"));
+    if !from.is_file() || !from_list.is_file() {
+        return Err(format!("no copy in {}", dir.display()));
+    }
+    let (_, _, s_gen) = files(&dir, "session");
+    let (b_ovl, b_list, b_gen) = files(&dir, "base");
+    // Held to the end: nobody logs in between.
+    let mut all = MACHS.lock();
+    let key = (key_name(name, false), mac.clone());
+    if all.get(&key).is_some_and(|m| m.users > 0) {
+        return Err(format!("machine {mac} is connected"));
+    }
+    let prepared = std::fs::metadata(&s_gen).and_then(|m| m.modified()).ok();
+    if prepared.is_some_and(|t| t.elapsed().is_ok_and(|d| d < STARTS)) {
+        return Err(format!("machine {mac} is starting"));
+    }
+    all.remove(&key);
+    remove(&dir, "session");
+    remove(&dir, "base");
+    let e = |e: std::io::Error| format!("{}: {e}", dir.display());
+    crate::versions::sync_fs(&dir)?;
+    std::fs::rename(&from_list, &b_list).map_err(e)?;
+    std::fs::rename(&from, &b_ovl).map_err(e)?;
+    // Its version last: without it there is no base.
+    crate::versions::sync_fs(&dir)?;
+    crate::versions::write_durable(&b_gen, ver.to_string().as_bytes()).map_err(e)
+}
+
 /// Delete machine `mac`'s layers of golden `name` (it is no longer diskless, or forgotten). It must be off.
 pub fn forget(name: &str, mac: &str, games: bool) -> Result<(), String> {
     let c = config(name, games)?;

@@ -7,9 +7,11 @@
 //   cluster/data.rs   the shared data: every server has it
 //   cluster/files.rs  the disks and images: every server has them (copy.rs one file, disk.rs a disk with versions)
 // This file connects them to the sockets, the database and the web API.
-// - One server is the primary: it answers DHCP and its list is the one that counts. The others are secondaries; their
-//   DHCP server stays off (dhcp::start asks `secondary`), whatever the setting says.
-// - What is NOT here yet: booting a PC from another server, a new primary.
+//   cluster/route.rs  who answers DHCP, which PC belongs to which server, in what order a PC tries them
+//   cluster/tell.rs   what servers tell each other for that; cluster/bases.rs  a PC's own set-up on two servers
+// - One server is the primary: it answers DHCP and its list is the one that counts. The others are secondaries: they
+//   listen for DHCP too, and one of them answers while no PC can count on the primary.
+// - What is NOT here yet: a new primary.
 // - A server in no cluster opens no port and sends nothing.
 use axum::{
     Json, Router,
@@ -27,6 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
+mod bases;
 mod beat;
 mod copy;
 mod data;
@@ -34,7 +37,9 @@ mod disk;
 pub(crate) mod files;
 mod join;
 mod link;
+mod route;
 mod state;
+mod tell;
 
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise, ok};
@@ -44,6 +49,7 @@ pub(crate) use data::{before_change, settle};
 use join::{Invite, Side};
 use link::{Answer, Ask, Identity};
 use state::{Cluster, Followed, Member, Role};
+pub(crate) use tell::{agent_elsewhere, answers_dhcp, order_for, pool_part, servers};
 
 /// UDP: heartbeats. TCP: requests.
 const PORT: u16 = 7790;
@@ -76,6 +82,10 @@ static HEART: Mutex<Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>> = Mu
 static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
 /// PCs this server serves, counted by `watch`.
 static PCS: AtomicU32 = AtomicU32::new(0);
+/// PCs it could serve (route::room), read by `watch`.
+static ROOM: AtomicU32 = AtomicU32::new(0);
+/// This server is going down on purpose: its heartbeats say so.
+static LEAVING: AtomicBool = AtomicBool::new(false);
 /// This server's boot interface and address, read by `watch`.
 static HERE: Mutex<(String, Option<Ipv4Addr>)> = Mutex::new((String::new(), None));
 
@@ -215,6 +225,8 @@ fn set_mode(st: &SharedState, m: Mode) -> Result<(), String> {
     st.db.set_mode(m)?;
     data::reset();
     files::reset();
+    tell::reset();
+    bases::reset();
     data::note_head(st);
     Ok(())
 }
@@ -342,6 +354,8 @@ fn begin(
     t.push(tokio::spawn(served));
     t.push(tokio::spawn(watch(st.clone())));
     t.push(tokio::spawn(follow(st.clone(), me.clone())));
+    t.push(tokio::spawn(tell::watch(st.clone(), me.clone())));
+    t.push(tokio::spawn(bases::fetch(st.clone(), me.clone())));
     if c.role() == Role::Secondary {
         t.push(tokio::spawn(data::pull(st.clone(), me.clone())));
         t.push(tokio::spawn(data::report(st.clone(), me.clone())));
@@ -349,7 +363,30 @@ fn begin(
         t.push(tokio::spawn(files::fetch(st.clone(), me.clone())));
     }
     *TROUBLE.lock() = None;
+    on_stop();
     Ok(())
+}
+
+/// systemd stops a service with SIGTERM: say goodbye before going. Once per process; the signal then does what it
+/// would have done.
+fn on_stop() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut s = match signal(SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(e) => return tracing::error!("cluster: SIGTERM: {e}"),
+        };
+        tokio::spawn(async move {
+            s.recv().await;
+            let _ = tokio::task::spawn_blocking(bye).await;
+            // SAFETY: plain calls; the default action of SIGTERM ends this process.
+            unsafe {
+                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                libc::raise(libc::SIGTERM);
+            }
+        });
+    });
 }
 
 /// Become a member of `c`: saved, then running. BUSY is held.
@@ -465,6 +502,9 @@ fn heartbeat(udp: &UdpSocket, key: &[u8; 32], cluster: &str, stop: &AtomicBool) 
             hear(key, cluster, &buf[..n]);
         }
         let now = Instant::now();
+        if LEAVING.load(Ordering::Relaxed) {
+            next = next.min(now); // several, quickly: one may be lost
+        }
         // Time counts only once the packets that waited were read — or a flood of them would stop it.
         if got.is_none() || now.duration_since(empty) >= Duration::from_millis(500) {
             empty = now;
@@ -511,6 +551,8 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     addr: addr.unwrap_or(me.addr),
                     lan,
                     pcs: PCS.load(Ordering::Relaxed),
+                    room: ROOM.load(Ordering::Relaxed),
+                    leaving: LEAVING.load(Ordering::Relaxed),
                     version: crate::VERSION.into(),
                 };
                 out.push((to, b));
@@ -538,8 +580,23 @@ fn hear(key: &[u8; 32], cluster: &str, raw: &[u8]) {
         if heard > l.start {
             l.start = heard + 1;
         }
-        l.peers.hear(p);
+        l.peers.hear(p, l.start);
     }
+}
+
+/// Tell the others that this server goes down now, on purpose: they serve its PCs at once, and wait for it to come
+/// back. Blocking, for a moment.
+pub fn bye() {
+    if HEART.lock().is_none() {
+        return;
+    }
+    LEAVING.store(true, Ordering::Relaxed);
+    std::thread::sleep(3 * BREATH);
+}
+
+/// It did not go down after all.
+pub fn stays() {
+    LEAVING.store(false, Ordering::Relaxed);
 }
 
 /// What needs the database or may take a while, away from the heartbeat: this server's address and PCs, news of the
@@ -578,7 +635,13 @@ fn look(st: &SharedState, said: &mut String) {
         tracing::debug!("cluster: {e}");
     }
     let iface = st.db.get_config("dhcp_iface", "");
-    let iface = crate::sysmon::boot_link(&iface).map_or(iface, |(i, _)| i);
+    let link = crate::sysmon::boot_link(&iface);
+    let mbit = link.as_ref().and_then(|(_, s)| *s);
+    ROOM.store(
+        route::room(mbit, crate::sysmon::mem_total()),
+        Ordering::Relaxed,
+    );
+    let iface = link.map_or(iface, |(i, _)| i);
     let own = own_addr(st);
     *HERE.lock() = (iface, own);
     PCS.store(pcs(st, own), Ordering::Relaxed);
@@ -617,7 +680,11 @@ fn look(st: &SharedState, said: &mut String) {
             }
             State::LanDown => format!("{who}: its network cable to the PCs is out"),
             State::Newer => format!("{who} runs a later version of Broom: update this server"),
-            State::Live if matches!(was, State::Silent | State::LanDown) => {
+            State::Leaving => {
+                tracing::info!("{who} is restarting");
+                continue;
+            }
+            State::Live if matches!(was, State::Silent | State::LanDown | State::Leaving) => {
                 tracing::info!("{who} is back");
                 continue;
             }
@@ -636,6 +703,10 @@ fn look(st: &SharedState, said: &mut String) {
         crate::notices::warn(st, "cluster:moved", &wrong);
     }
     *said = wrong;
+    tell::note_dhcp(st);
+    if let Err(e) = tell::settle_homes(st) {
+        tracing::error!("cluster: homes: {e}");
+    }
 }
 
 /// PCs connected to this server: a disk of it in use, or their agent connected.
@@ -739,15 +810,15 @@ fn to_ask(asked: Option<Instant>) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
     if !due {
         return None;
     }
-    primary_at(l)
+    member_at(l, &c.primary)
 }
 
-/// The primary's certificate and addresses.
-fn primary_at(l: &Live) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
-    let p = l.cluster.member(&l.cluster.primary)?;
+/// The certificate and addresses of server `id`.
+fn member_at(l: &Live, id: &str) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
+    let m = l.cluster.member(id)?;
     Some((
-        crate::tls::parse_fingerprint(&p.cert)?,
-        data::addresses(l, p),
+        crate::tls::parse_fingerprint(&m.cert)?,
+        data::addresses(l, m),
     ))
 }
 
@@ -790,7 +861,11 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
-        (Ask::Part { what, mine }, Some(_)) if !secondary() => {
+        (Ask::Own, Some(_)) => {
+            let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
+            tell::answer(&me.unwrap_or_default())
+        }
+        (Ask::Part { what, mine }, Some(_)) if what.kind == files::Kind::Base || !secondary() => {
             tokio::task::spawn_blocking(move || files::piece(&st, &what, &mine))
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
@@ -953,6 +1028,8 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/cluster/server", post(edit_web))
         .route("/api/cluster/remove", post(remove_web))
         .route("/api/cluster/leave", post(leave_web))
+        .route("/api/cluster/home", post(tell::home_web))
+        .route("/api/cluster/spread", post(tell::spread_web))
 }
 
 /// Why no server can be added here now. None = it can.
@@ -971,24 +1048,29 @@ fn not_ready(st: &SharedState) -> Option<&'static str> {
 
 /// GET /api/cluster (owner) — this server, its cluster and what it hears of each member.
 #[utoipa::path(get, path = "/api/cluster", tag = "Servers", responses((status = 200, body = serde_json::Value)))]
-async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
+async fn status(Extract(st): Extract<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let r = tokio::task::spawn_blocking(move || describe(&st)).await;
+    Ok(Json(r.map_err(ise)?))
+}
+
+fn describe(st: &SharedState) -> serde_json::Value {
     let up = lan_up(&HERE.lock().0.clone());
     let mut out = serde_json::json!({
         "in": false,
         "name": own_name(),
-        "addr": own_addr(&st),
+        "addr": own_addr(st),
         "port": PORT,
-        "not_ready": not_ready(&st),
+        "not_ready": not_ready(st),
         "trouble": *TROUBLE.lock(),
         // The file joining keeps this server's database in.
         "keeps": free_name(),
         "machines": st.db.machines().map_or(0, |m| m.len()),
-        "images": st.db.images().map_or(0, |i| i.len()) + crate::diskless::goldens(&st).len(),
+        "images": st.db.images().map_or(0, |i| i.len()) + crate::diskless::goldens(st).len(),
     });
     let own = st.db.head().unwrap_or_default();
     let g = LIVE.lock();
     let Some(l) = g.as_ref() else {
-        return Json(out);
+        return out;
     };
     let c = &l.cluster;
     let s = |link, id: &str| l.peers.ago(id, link).map(|d| d.as_secs());
@@ -1036,7 +1118,8 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
     // What answers another server has that list in hand when it needs LIVE.
     drop(g);
     out["disks"] = files::status(&primary, &ids);
-    Json(out)
+    out["homes"] = tell::status(st);
+    out
 }
 
 /// POST /api/cluster/invite (owner) — a one-time code for one more server; the first one makes this server the primary
@@ -1349,7 +1432,16 @@ async fn leave(st: SharedState) -> Result<Json<serde_json::Value>, ApiError> {
 
 /// This module's routes for the OpenAPI document (openapi.rs).
 #[derive(utoipa::OpenApi)]
-#[openapi(paths(status, invite, join_web, edit_web, remove_web, leave_web))]
+#[openapi(paths(
+    status,
+    invite,
+    join_web,
+    edit_web,
+    remove_web,
+    leave_web,
+    tell::home_web,
+    tell::spread_web
+))]
 struct Api;
 
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {

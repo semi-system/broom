@@ -16,6 +16,8 @@ pub const SILENT: Duration = Duration::from_secs(6);
 pub const FIRST: Duration = Duration::from_secs(60);
 /// The most one gap between two calls of `listened` counts for.
 const GAP: Duration = Duration::from_secs(1);
+/// One that said it is going down is given this long to come back before it counts as silent.
+pub const RESTART: Duration = Duration::from_secs(120);
 const MAC: usize = 32;
 
 /// The way a packet went.
@@ -53,6 +55,12 @@ pub struct Beat {
     pub lan: bool,
     /// PCs it serves.
     pub pcs: u32,
+    /// PCs it could serve: only to be compared with the others'.
+    #[serde(default)]
+    pub room: u32,
+    /// It is going down on purpose: a restart, an update.
+    #[serde(default)]
+    pub leaving: bool,
     pub version: String,
 }
 
@@ -121,6 +129,8 @@ pub enum State {
     Live,
     /// Heard, but it says its network card to the PCs has no link: it serves nobody.
     LanDown,
+    /// It said it is going down, and is not back yet.
+    Leaving,
     Silent,
     /// Runs a later version that this one does not understand.
     Newer,
@@ -132,8 +142,11 @@ struct Peer {
     /// Known since.
     since: Duration,
     last: Option<Beat>,
-    /// Per link: (start, seq) of the newest packet and when it came.
-    heard: HashMap<Link, ((u64, u64), Duration)>,
+    /// Per link: (start, seq) of the newest packet, and when the newest one came that repeats this server's own start
+    /// number. Only those say that the sender is alive: one recorded before this start cannot know the number.
+    heard: HashMap<Link, ((u64, u64), Option<Duration>)>,
+    /// When it said it is going down.
+    left: Option<Duration>,
     newer: Option<(String, Duration)>,
     /// The state `changes` told last.
     told: Option<State>,
@@ -167,9 +180,8 @@ impl Peers {
     }
 
     /// A packet arrived. false = an old one (repeated, late, or from before that server's last start): dropped.
-    /// Memory only: right after this server's own start, recorded packets of a DEAD server can still pass; of a live one
-    /// the real packets have higher numbers.
-    pub fn hear(&mut self, p: Packet) -> bool {
+    /// `start`: this server's own start number.
+    pub fn hear(&mut self, p: Packet, start: u64) -> bool {
         let now = self.clock;
         let b = match p {
             Packet::Beat(b) => b,
@@ -185,8 +197,14 @@ impl Peers {
         {
             return false;
         }
-        e.heard.insert(b.link, (n, now));
+        let before = e.heard.get(&b.link).and_then(|(_, t)| *t);
+        let proven = b.heard == start;
+        e.heard
+            .insert(b.link, (n, if proven { Some(now) } else { before }));
         e.newer = None;
+        if proven {
+            e.left = b.leaving.then(|| e.left.unwrap_or(now));
+        }
         // The same second's packet comes over each link: what the newest one says counts.
         if e.last.as_ref().is_none_or(|l| n >= (l.start, l.seq)) {
             e.last = Some(b);
@@ -207,19 +225,54 @@ impl Peers {
                 State::Silent
             };
         }
-        if e.heard.is_empty() {
+        if let Some(t) = e.left {
+            return if ago(t) < RESTART {
+                State::Leaving
+            } else {
+                State::Silent
+            };
+        }
+        let mut times = e.heard.values().filter_map(|(_, t)| *t).peekable();
+        if times.peek().is_none() {
             if ago(e.since) < FIRST {
                 State::Never
             } else {
                 State::Silent
             }
-        } else if !e.heard.values().any(|(_, t)| fresh(*t)) {
+        } else if !times.any(fresh) {
             State::Silent
         } else if e.last.as_ref().is_some_and(|l| !l.lan) {
             State::LanDown
         } else {
             State::Live
         }
+    }
+
+    /// No PC can count on this server now: silent, its cable out, going down, or not heard since this server listens and
+    /// that is no moment ago. One of a later version is there: it serves, this server just does not understand it.
+    pub fn absent(&self, id: &str) -> bool {
+        match self.state(id) {
+            State::Live | State::Newer => false,
+            State::Silent | State::LanDown | State::Leaving => true,
+            State::Never => self
+                .all
+                .get(id)
+                .is_some_and(|e| self.clock.saturating_sub(e.since) >= SILENT),
+        }
+    }
+
+    /// How long this server has not heard `id`, or since it said it goes down. None = it is heard.
+    #[cfg_attr(not(test), expect(dead_code, reason = "a new primary counts from it"))]
+    pub fn gone(&self, id: &str) -> Option<Duration> {
+        if !self.absent(id) {
+            return None;
+        }
+        let e = self.all.get(id)?;
+        let last = e.heard.values().filter_map(|(_, t)| *t).max();
+        Some(
+            self.clock
+                .saturating_sub(e.left.or(last).unwrap_or(e.since)),
+        )
     }
 
     /// Heard over `link` lately.
@@ -239,7 +292,7 @@ impl Peers {
     /// Time since the last packet over `link`. None = never one.
     pub fn ago(&self, id: &str, link: Link) -> Option<Duration> {
         let (_, t) = self.all.get(id)?.heard.get(&link)?;
-        Some(self.clock.saturating_sub(*t))
+        Some(self.clock.saturating_sub((*t)?))
     }
 
     /// The servers `ids` whose state is another than the last time: (id, before, now). Every other server is forgotten.

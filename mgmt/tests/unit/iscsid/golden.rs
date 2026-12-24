@@ -361,3 +361,87 @@ fn a_machine_may_have_its_own_session_limit() {
     assert!(old.machine_max.is_empty());
     assert_eq!(session_limit(&old, "aabbccddee01"), 7);
 }
+
+/// A base layer copied from another server: never put under a PC that runs or is about to, whole or not at all, and what
+/// the PC wrote here before never becomes its base.
+#[test]
+fn a_copied_base_is_put_in_place() {
+    let _one = TEST_LOCK.blocking_lock();
+    let d = std::env::temp_dir().join(format!("broom_test_putbase-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let img = d.join("golden.img");
+    std::fs::write(&img, vec![1u8; 1 << 20]).unwrap();
+    let (pc, mac) = ("10.9.0.31", "02:00:00:00:00:31");
+    crate::iscsid::TEST_ARP.lock().insert(pc.into(), mac.into());
+    let wb = d.join("wb");
+    set(vec![Config {
+        disk: games::Config {
+            name: "put".into(),
+            iqn: "iqn.test:golden-put".into(),
+            path: img.to_string_lossy().into(),
+            ..Default::default()
+        },
+        dir: wb.to_string_lossy().into(),
+        machines: vec![Machine {
+            mac: mac.into(),
+            ip: pc.into(),
+        }],
+        ..Default::default()
+    }])
+    .unwrap();
+    let t = machine_iqn("iqn.test:golden-put", mac).unwrap();
+    let lun = lun(&t).unwrap();
+    let dir = wb.join("020000000031");
+    let copy = |text: &[u8]| {
+        std::fs::create_dir_all(&dir).unwrap();
+        let o = Overlay::open(&dir.join("copy.ovl"), &dir.join("copy.blocks"), 1 << 20).unwrap();
+        let under = |_, b: &mut [u8]| {
+            b.fill(1);
+            Ok(())
+        };
+        o.write_at(&under, 4096, text).unwrap();
+        o.flush().unwrap();
+    };
+    assert!(put_base("put", mac, 0).is_err(), "nothing was copied");
+    // Its first boot here, cut off: what it wrote is not a base.
+    assert!(
+        prepare("put", mac, false, false, false, None)
+            .unwrap()
+            .first
+    );
+    copy(b"from the other server");
+    let e = put_base("put", mac, 0).unwrap_err();
+    assert!(
+        e.contains("starting"),
+        "it has its boot script and logs in any moment: {e}"
+    );
+    let v = attach(&t, pc).unwrap();
+    write(&v, &lun, 4096, b"half a set-up");
+    let gen_file = std::fs::File::options()
+        .write(true)
+        .open(dir.join("session.gen"))
+        .unwrap();
+    gen_file
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(300))
+        .unwrap();
+    assert!(put_base("put", mac, 0).unwrap_err().contains("connected"));
+    detach(&v);
+    put_base("put", mac, 0).unwrap();
+    assert!(!dir.join("session.gen").exists() && !dir.join("copy.ovl").exists());
+    // Asked to keep the last session as its base, by a report of that older try: there is none.
+    let p = prepare("put", mac, true, false, false, None).unwrap();
+    assert!(!p.first);
+    let v = attach(&t, pc).unwrap();
+    assert_eq!(read(&v, &lun, 4096, 21), b"from the other server");
+    detach(&v);
+    // Cut off between the files: no base rather than half of one.
+    std::fs::remove_file(dir.join("base.gen")).unwrap();
+    assert!(
+        prepare("put", mac, false, false, false, None)
+            .unwrap()
+            .first
+    );
+    set(Vec::new()).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+}

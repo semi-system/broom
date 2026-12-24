@@ -665,9 +665,12 @@ pub(super) fn take(t: &Transaction, r: &Report) -> DbResult<()> {
             if !keys::by_pc(key) || !registered(t, key)? {
                 return Ok(());
             }
-            match newer(key, config(t, key)?.as_deref(), value) {
-                Some(v) => set(t, key, &v),
-                None => Ok(()),
+            let cur = config(t, key)?;
+            match (newer(key, cur.as_deref(), value), cur) {
+                (Some(v), _) => set(t, key, &v),
+                // Turned down, but the server it came from has it: this one's value goes there as a new change.
+                (None, Some(cur)) if cur != *value => set(t, key, &cur),
+                _ => Ok(()),
             }
         }
     }
@@ -709,7 +712,16 @@ fn newer(key: &str, cur: Option<&str>, value: &str) -> Option<String> {
     match what {
         // {key, made, delivered}
         "agentkey" => {
-            let later = at(&new, "made") > at(&old, "made");
+            // Counted, not only dated: the clocks of two servers differ. The key itself decides between equals, so that
+            // every server ends with the same one.
+            let rank = |v: &Value| {
+                (
+                    at(v, "n"),
+                    at(v, "made"),
+                    v["key"].as_str().unwrap_or("").to_string(),
+                )
+            };
+            let later = rank(&new) > rank(&old);
             let delivered = new["key"] == old["key"] && !new["delivered"].is_null();
             (new.is_object() && (old.is_null() || later || delivered)).then(|| value.to_string())
         }

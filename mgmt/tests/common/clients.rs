@@ -322,6 +322,19 @@ impl Dhcp {
         r.is_err()
     }
 
+    /// Every answer to a DISCOVER that comes within `wait`.
+    pub fn offers(&self, mac: [u8; 6], xid: u32, wait: Duration) -> Vec<DhcpReply> {
+        self.sock.set_read_timeout(Some(wait)).unwrap();
+        let mut l: Vec<_> = self.ask(DISCOVER, mac, xid, &[]).into_iter().collect();
+        while !l.is_empty()
+            && let Ok(r) = self.answer(xid)
+        {
+            l.push(r);
+        }
+        self.sock.set_read_timeout(Some(TIMEOUT)).unwrap();
+        l
+    }
+
     fn ask(
         &self,
         mt: u8,
@@ -343,6 +356,10 @@ impl Dhcp {
         p.push(255);
         p.resize(p.len().max(300), 0);
         self.sock.send_to(&p, (Ipv4Addr::BROADCAST, 67)).unwrap();
+        self.answer(xid)
+    }
+
+    fn answer(&self, xid: u32) -> std::io::Result<DhcpReply> {
         let mut buf = [0u8; 1500];
         loop {
             let n = self.sock.recv(&mut buf)?;
@@ -465,6 +482,13 @@ impl Iscsi {
     /// The same at the server at `to` (`two_servers`).
     pub fn login_at(to: &str, target: &str) -> Result<Iscsi, (u8, u8)> {
         let s = TcpStream::connect((to, 3260)).unwrap_or_else(|e| panic!("connect {to}:3260: {e}"));
+        Iscsi::login_on(s, target)
+    }
+
+    /// The PC at `from`, at the server at `to`.
+    pub fn login_from_to(from: Ipv4Addr, to: &str, target: &str) -> Result<Iscsi, (u8, u8)> {
+        let s =
+            connect_to(to, Some(from), 3260).unwrap_or_else(|e| panic!("connect {to}:3260: {e}"));
         Iscsi::login_on(s, target)
     }
 

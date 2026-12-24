@@ -165,6 +165,16 @@ pub fn diskless_forget(name: &str, mac: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// What was copied into machine `mac`'s folder is its base layer on version `ver` of golden `name`.
+pub fn diskless_base(name: &str, mac: &str, ver: u64) -> Result<(), String> {
+    call(&Req::DisklessBase {
+        name: name.into(),
+        mac: mac.into(),
+        ver,
+    })
+    .map(|_| ())
+}
+
 /// Delete machine `mac`'s own copy (its layer) of games disk `name`.
 pub fn diskless_games_forget(name: &str, mac: &str) -> Result<(), String> {
     call(&Req::DisklessForget {

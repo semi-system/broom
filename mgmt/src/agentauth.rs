@@ -54,6 +54,9 @@ struct KeyRec {
     /// Unix time its stage got it; None = waiting for the next boot.
     #[serde(default)]
     delivered: Option<u64>,
+    /// How many keys the machine had before: of two servers' keys the higher one counts (db/repl.rs `newer`).
+    #[serde(default)]
+    n: u64,
 }
 
 fn rec_key(mac: &str) -> String {
@@ -64,16 +67,13 @@ fn load(st: &SharedState, mac: &str) -> Option<KeyRec> {
     serde_json::from_str(&st.db.get_config(&rec_key(mac), "")).ok()
 }
 
-fn store(st: &SharedState, mac: &str, r: &KeyRec) -> Result<(), String> {
-    st.db
-        .set_config(&rec_key(mac), &serde_json::to_string(r).unwrap())
-}
-
-fn fresh() -> KeyRec {
+/// A new key in place of `old`.
+fn fresh(old: Option<&KeyRec>) -> KeyRec {
     KeyRec {
         key: hex(&crate::auth::random32()),
         made: crate::now_secs(),
         delivered: None,
+        n: old.map_or(0, |o| o.n + 1),
     }
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn fingerprint_of(key_hex: &str) -> String {
 /// on that first boot `hand_to_base` gives the key to its setup script.
 pub(crate) fn ensure(st: &SharedState, mac: &str) -> Result<String, String> {
     let k = crate::db::edit_json(&*st.db, &rec_key(mac), |r: &mut Option<KeyRec>| {
-        Ok::<_, String>(r.get_or_insert_with(fresh).key.clone())
+        Ok::<_, String>(r.get_or_insert_with(|| fresh(None)).key.clone())
     })??;
     Ok(fingerprint_of(&k))
 }
@@ -112,7 +112,7 @@ pub(crate) fn hand_to_base(st: &SharedState, mac: &str) -> Result<String, String
     crate::db::edit_json(&*st.db, &rec_key(mac), |r: &mut Option<KeyRec>| {
         let rec = KeyRec {
             delivered: Some(crate::now_secs()),
-            ..fresh()
+            ..fresh(r.as_ref())
         };
         let key = rec.key.clone();
         *r = Some(rec);
@@ -159,7 +159,7 @@ async fn agent_key(
         if r.as_ref().is_some_and(|x| x.delivered.is_some()) {
             return Ok::<_, ApiError>(None); // its stage has it
         }
-        let rec = r.get_or_insert_with(fresh);
+        let rec = r.get_or_insert_with(|| fresh(None));
         rec.delivered = Some(crate::now_secs());
         Ok(Some(rec.key.clone()))
     })
@@ -183,7 +183,11 @@ async fn rekey(
     State(st): State<SharedState>,
     Json(b): Json<MacBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    store(&st, &b.mac, &fresh()).map_err(ise)?;
+    crate::db::edit_json(&*st.db, &rec_key(&b.mac), |r: &mut Option<KeyRec>| {
+        *r = Some(fresh(r.as_ref()));
+        Ok::<_, ApiError>(())
+    })
+    .map_err(ise)??;
     tracing::warn!(
         "remote: agent key of {} re-issued — the machine gets it at its next boot",
         b.mac

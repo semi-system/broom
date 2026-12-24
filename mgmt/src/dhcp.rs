@@ -142,6 +142,9 @@ pub struct Cfg {
     pub servers: Vec<Ipv4Addr>,
     /// Addresses of Broom servers: never handed out.
     pub reserved: Vec<Ipv4Addr>,
+    /// One of several servers: the part of the range (None: it is too small to have one) new PCs get an address of,
+    /// and whether the rest may be used once that is full. None: the whole range is this server's.
+    pub part: Option<(Option<(Ipv4Addr, Ipv4Addr)>, bool)>,
     pub start: Ipv4Addr,
     pub end: Ipv4Addr,
     pub netmask: Ipv4Addr,
@@ -237,6 +240,7 @@ impl Cfg {
             server,
             servers: Vec::new(),
             reserved: crate::cluster::addresses(db),
+            part: crate::cluster::pool_part(start, end),
             start,
             end,
             netmask: ip("dhcp_netmask").unwrap_or(Ipv4Addr::new(255, 255, 255, 0)),
@@ -479,9 +483,14 @@ fn pick(mac: &str, cfg: &Cfg, st: &Store) -> Option<Ipv4Addr> {
     {
         return Some(*l);
     }
-    (u32::from(cfg.start)..=u32::from(cfg.end))
-        .map(Ipv4Addr::from)
-        .find(|&ip| allowed(mac, ip, cfg, st))
+    let free = |(a, b): (Ipv4Addr, Ipv4Addr)| {
+        (u32::from(a)..=u32::from(b))
+            .map(Ipv4Addr::from)
+            .find(|&ip| allowed(mac, ip, cfg, st))
+    };
+    let (own, rest) = cfg.part.unwrap_or((None, true));
+    own.and_then(free)
+        .or_else(|| free((cfg.start, cfg.end)).filter(|_| rest))
 }
 
 /// Full-mode OFFER/ACK body: IP + network options + boot file.
@@ -764,11 +773,18 @@ async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
         let (SocketAddr::V4(_), Some(req)) = (from, parse(&buf[..n])) else {
             continue;
         };
+        // One server of a cluster answers; the others listen, for the day it is gone.
+        if !crate::cluster::answers_dhcp() {
+            continue;
+        }
         // The SQLite reads/writes of one packet run on a blocking thread, not on a runtime worker: a DHCP flood then
         // queues here instead of stalling the web, TFTP and every other task.
         let st2 = st.clone();
         let reply = tokio::task::spawn_blocking(move || {
-            let cfg = Cfg::load(&*st2.db).ok()?;
+            let mut cfg = Cfg::load(&*st2.db).ok()?;
+            if let Some(l) = crate::cluster::order_for(&st2, &mac_str(&req.chaddr)) {
+                cfg.for_pc(l);
+            }
             let out = handle(&req, &cfg, &Store::load(&*st2.db, now()));
             if !out.log.is_empty() {
                 if out.warn {
@@ -812,9 +828,9 @@ pub(crate) fn router_boot_file(secure_boot_clients: bool) -> &'static str {
 /// Stops the previous listeners after the new ones are bound (config change from the web).
 pub async fn start(st: &SharedState) -> Result<String, String> {
     let cfg = Cfg::load(&*st.db)?;
-    // One DHCP server per cluster, whatever this server's setting says.
+    // A secondary listens too, whatever the setting says: it answers once the primary is gone (serve).
     let secondary = crate::cluster::secondary();
-    let full = st.db.get_config("dhcp_mode", "off") == "full" && !secondary;
+    let full = secondary || st.db.get_config("dhcp_mode", "off") == "full";
     let bind = |port: u16, bcast: bool| {
         udp(
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port),
@@ -877,13 +893,15 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
         Ok(_) => {}
         Err(e) => tracing::error!("{e}"),
     }
-    Ok(if full {
+    Ok(if secondary {
+        format!(
+            "DHCP server on {on} waits: it answers while the primary server does not — TFTP :69"
+        )
+    } else if full {
         format!(
             "DHCP {}-{} on {on} (server {}), TFTP :69",
             cfg.start, cfg.end, cfg.server
         )
-    } else if secondary {
-        format!("DHCP server off (the primary server has it) — TFTP :69 on {on}")
     } else {
         format!(
             "DHCP server off — TFTP :69 on {on}: set the LAN's DHCP to next-server {} + boot file {} (legacy BIOS clients: undionly.kpxe)",

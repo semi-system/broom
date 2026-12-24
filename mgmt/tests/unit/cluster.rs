@@ -13,6 +13,27 @@ fn what_a_secondary_may_change_exists() {
     }
 }
 
+/// Run the test `name` in a process of its own: what it changes is one for the whole process, and other tests read it.
+/// true = this is that process.
+pub(crate) fn alone(name: &str) -> bool {
+    const OWN: &str = "BROOM_TEST_ALONE";
+    if std::env::var_os(OWN).is_some() {
+        return true;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(OWN, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{text}{err}"
+    );
+    false
+}
+
 /// `f` while this process is the primary of a cluster with one more server.
 pub(crate) fn in_a_cluster(f: impl FnOnce()) {
     let m = |id: &str, n: u8| Member {
@@ -37,6 +58,6 @@ pub(crate) fn in_a_cluster(f: impl FnOnce()) {
 }
 
 pub(crate) async fn page(st: SharedState) {
-    let r = status(Extract(st)).await.0;
+    let r = status(Extract(st)).await.unwrap().0;
     assert_eq!(r["servers"].as_array().unwrap().len(), 2);
 }

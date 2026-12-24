@@ -1,7 +1,7 @@
 <section id="page-servers">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-4"><h1 class="h4 mb-0 me-auto" data-i18n="servers">Servers</h1>
     <button class="btn btn-sm btn-outline-secondary" data-click="loadServers" title="Refresh" data-i18n-title="refresh" aria-label="Refresh" data-i18n-aria-label="refresh"><svg class="ic" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
-  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. No server takes over from another yet.</p>
+  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. When one is down, its PCs start from another.</p>
   <div class="alert alert-danger" id="sv_trouble" role="alert" hidden></div>
   <div class="row g-3 mb-3" id="sv_alone" hidden>
   <div class="col-lg-6"><div class="card card-body h-100">
@@ -12,7 +12,7 @@
   </div></div>
   <div class="col-lg-6"><div class="card card-body h-100">
     <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="join_a_cluster">Join a cluster</h2>
-    <p class="small" data-i18n="sv_join_help">This server becomes a secondary: it gets the machines, settings and accounts of the primary, and its DHCP server is off. The database it has now is kept in a file.</p>
+    <p class="small" data-i18n="sv_join_help">This server becomes a secondary: it gets the machines, settings and accounts of the primary, and answers DHCP only while the primary does not. The database it has now is kept in a file.</p>
     <div class="d-flex flex-wrap gap-2 align-items-end">
       <div><label class="form-label small mb-1" for="sv_addr" data-i18n="address_of_the_primary">Address of the primary</label><input class="form-control form-control-sm mono" id="sv_addr" size="15" placeholder="10.0.0.11" autocomplete="off"></div>
       <div><label class="form-label small mb-1" for="sv_code" data-i18n="code">Code</label><input class="form-control form-control-sm mono" id="sv_code" size="21" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off"></div>
@@ -37,6 +37,22 @@
     <div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0">
       <thead><tr><th data-i18n="sv_kind">Kind</th><th data-i18n="name">Name</th><th data-i18n="servers">Servers</th><th></th></tr></thead>
       <tbody></tbody></table></div>
+  </div>
+  <div class="card card-body mb-3" id="sv_homes" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="sv_homes">Which server each PC starts from</h2>
+    <p class="small" data-i18n="sv_homes_help">A PC tries its own server first, then the others by weight. Its own set-up is kept on two servers, so it does not set itself up again when one is down. Broom shares the PCs out; choose here to decide yourself.</p>
+    <div class="d-flex flex-wrap gap-2 mb-2" id="sv_hcount"></div>
+    <div class="small mb-2" id="sv_hbases"></div>
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle mb-2" id="sv_hlist" hidden>
+      <thead><tr><th data-i18n="sv_pc_or_group">PC or group</th><th data-i18n="server">Server</th><th></th></tr></thead>
+      <tbody></tbody></table></div>
+    <div class="d-flex flex-wrap gap-2 align-items-end" id="sv_hset">
+      <div><label class="form-label small mb-1" for="sv_hwho" data-i18n="sv_pc_or_group">PC or group</label><select class="form-select form-select-sm" id="sv_hwho"></select></div>
+      <div><label class="form-label small mb-1" for="sv_hserver" data-i18n="server">Server</label><select class="form-select form-select-sm" id="sv_hserver"></select></div>
+      <button class="btn btn-sm btn-primary" data-click="svHome" data-i18n="save">Save</button>
+      <button class="btn btn-sm btn-outline-secondary" data-click="svSpread" data-i18n="sv_spread">Share the PCs out again</button>
+      <span id="sv_hmsg" class="msg align-self-center"></span>
+    </div>
   </div>
   <div class="card card-body mb-3" id="sv_codebox" hidden>
     <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="code_for_the_new_server">Code for the new server</h2>

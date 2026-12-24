@@ -138,6 +138,26 @@ fn maintenance_entry_wins_the_default() {
 
 /// A machine's base: its first boot is kept once Windows reported its setup done on that same version; a new name
 /// or licence drops it; nothing reported = nothing kept (that boot's writes are wiped like any other).
+fn base_plan(
+    s: &BaseState,
+    session_ver: Option<u64>,
+    has_base: bool,
+    host: Option<&str>,
+    lic: i64,
+    akey: &str,
+    prep: &str,
+) -> (bool, bool) {
+    let now = BaseState {
+        pending: None,
+        host: host.map(Into::into),
+        lic,
+        akey: akey.into(),
+        prep: prep.into(),
+        again: String::new(),
+    };
+    super::base_plan(s, session_ver, has_base, &now)
+}
+
 #[test]
 fn base_layer_plan() {
     let st = |pending: Option<u64>, host: &str, lic: i64| BaseState {
@@ -146,6 +166,7 @@ fn base_layer_plan() {
         lic,
         akey: "k1".into(),
         prep: String::new(),
+        again: String::new(),
     };
     // First boot on g2 reported → promote at the next boot.
     assert_eq!(
@@ -534,21 +555,27 @@ fn rebuild_drops_the_base_at_the_next_boot() {
         lic: 3,
         akey: "abcd".into(),
         prep: String::new(),
+        again: String::new(),
     };
     assert_eq!(
-        base_plan(&built, Some(7), true, Some("PC01"), 3, "abcd", ""),
+        super::base_plan(&built, Some(7), true, &built),
         (false, false)
     );
     let asked = BaseState {
-        akey: REBUILD.into(),
-        ..built
+        again: "m1".into(),
+        ..built.clone()
     };
     assert_eq!(
-        base_plan(&asked, Some(7), true, Some("PC01"), 3, "abcd", ""),
+        super::base_plan(&built, Some(7), true, &asked),
         (false, true)
     );
     assert_eq!(
-        base_plan(&asked, Some(7), false, Some("PC01"), 3, "abcd", ""),
+        super::base_plan(&built, Some(7), false, &asked),
+        (false, false)
+    );
+    // Built after it: kept, until it is asked once more.
+    assert_eq!(
+        super::base_plan(&asked, Some(7), true, &asked),
         (false, false)
     );
 }
@@ -631,6 +658,7 @@ fn windows_settings_changed_set_a_machine_up_again() {
         lic: 0,
         akey: "k1".into(),
         prep: "u1b1d1g1p0".into(),
+        again: String::new(),
     };
     let plan = |s: &BaseState, has_base: bool, prep: &str| {
         base_plan(s, Some(3), has_base, Some("PC01"), 0, "k1", prep)

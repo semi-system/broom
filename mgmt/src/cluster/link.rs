@@ -94,6 +94,8 @@ pub enum Ask {
     Things { have: Vec<Have> },
     /// A piece of one file of them.
     Part { what: What, mine: Mine },
+    /// What only the server asked can say: the PCs' bases and agents it has.
+    Own,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -120,6 +122,7 @@ pub enum Answer {
     },
     /// Its bytes come behind the JSON.
     Part(Part),
+    Own(super::tell::Own),
     No {
         why: String,
     },

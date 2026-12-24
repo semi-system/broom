@@ -7,7 +7,7 @@ async function loadServers(){clearTimeout(svTimer);
   svTimer=setTimeout(loadServers,document.hidden?15000:2000);}
 const SV_STATE={live:['success',()=>_t('sv_live','running')],lan_down:['danger',()=>_t('sv_lan_down','its cable to the PCs is out')],
   silent:['danger',()=>_t('sv_silent','not answering')],never:['secondary',()=>_t('sv_never','not heard yet')],
-  newer:['warning',()=>_t('sv_newer','runs a later version: update this server')]};
+  leaving:['warning',()=>_t('sv_leaving','restarting')],newer:['warning',()=>_t('sv_newer','runs a later version: update this server')]};
 function svState(s){const [c,text]=SV_STATE[s.state]||SV_STATE.never;
   return `<span class="badge text-bg-${esc(c)}">${esc(text())}</span>`+(s.state==='silent'&&s.lan_ago!=null?` <span class="small text-body-secondary">${esc(ago(s.lan_ago))}</span>`:'');}
 // Of the shared data: what the primary has and this server not yet.
@@ -22,6 +22,32 @@ function svLate(on){return on.filter(o=>!o.ok).map(o=>{const s=svById(o.server),
 function svDisk(d){const ok=d.on.filter(o=>o.ok).length,all=d.on.length;
   return `<tr><td>${esc((SV_KIND[d.kind]||SV_KIND.golden)())}</td><td class="mono">${esc(d.name)}${d.ver?' <span class="text-body-secondary">g'+esc(d.ver)+'</span>':''}</td>
     <td><span class="badge text-bg-${ok===all?'success':'warning'}">${esc(_t('sv_on','on')+' '+ok+' / '+all)}</span></td><td>${svLate(d.on)}</td></tr>`;}
+// Which server each PC starts from (cluster/tell.rs): Broom's own choice, and the administrator's.
+let svWho=null;
+const svName=id=>svById(id)?.name||id;
+const svPc=m=>svWho?.pcs.find(p=>p.mac===m);
+async function svLoadWho(){svWho={pcs:[],groups:[]};
+  try{const [m,g]=await Promise.all([j('/api/status'),j('/api/groups')]);
+    svWho={pcs:m.map(x=>({mac:x.mac.toLowerCase().replaceAll('-',':'),name:x.hostname||x.mac})),groups:g.groups};
+    document.getElementById('sv_hwho').innerHTML=svWho.groups.map(n=>`<option value="g:${esc(n)}">${esc(_t('group','Group')+' '+n)}</option>`).join('')
+      +svWho.pcs.map(p=>`<option value="p:${esc(p.mac)}">${esc(p.name)}</option>`).join('');renderServers();}catch(e){svWho=null;toast(e.message,true);}}
+function svHomes(d,lead){const $=id=>document.getElementById(id),h=d.homes,many=d.servers.length>1&&!!h;
+  $('sv_homes').hidden=!many;if(!many){svWho=null;return;}
+  $('sv_hset').hidden=!lead;
+  $('sv_hcount').innerHTML=d.servers.map(s=>`<span class="badge text-bg-secondary">${esc(s.name)}: ${esc(h.homes[s.id]||0)}</span>`).join('');
+  const why=Object.entries(h.bases_why||{}).map(([id,w])=>`<div class="text-danger-emphasis"><b>${esc(svName(id))}</b>: ${esc(w)}</div>`).join('');
+  $('sv_hbases').innerHTML=`<span>${esc(_t('sv_bases','PCs whose own set-up is on two servers:')+' '+h.bases_twice+' / '+h.bases)}</span>`+why;
+  const own=[...Object.entries(h.groups).map(([n,s])=>['g:'+n,_t('group','Group')+' '+n,s]),...Object.entries(h.pcs).map(([m,s])=>['p:'+m,svPc(m)?.name||m,s])];
+  $('sv_hlist').hidden=!own.length;
+  document.querySelector('#sv_hlist tbody').innerHTML=own.map(([k,n,s])=>`<tr><td>${esc(n)}</td><td>${esc(svName(s))}</td><td>${lead?`<button class="btn btn-sm btn-outline-secondary" ${act('svHomeAuto',k)}>${esc(_t('sv_auto','Let Broom choose'))}</button>`:''}</td></tr>`).join('');
+  const sel=$('sv_hserver'),want=d.servers.map(s=>s.id+s.name).join();
+  if(sel.dataset.of!==want){sel.dataset.of=want;sel.innerHTML=`<option value="">${esc(_t('sv_auto','Let Broom choose'))}</option>`+d.servers.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');}
+  if(lead&&!svWho)svLoadWho();}
+async function svSetHome(who,server){if(!who)return;const n=who.slice(2);
+  try{await j('/api/cluster/home',mk({[who[0]==='g'?'group':'pc']:n,server:server||null}));toast(_t('saved','Saved'));}catch(e){toast(e.message,true);}loadServers();}
+function svHome(){svSetHome(v('sv_hwho'),v('sv_hserver'));}
+function svHomeAuto(k){svSetHome(k,null);}
+function svSpread(){post('/api/cluster/spread',{},'sv_hmsg',()=>_t('sv_spread_done','shared out'),loadServers);}
 const ago=s=>s<120?s+' s':s<7200?Math.floor(s/60)+' min':Math.floor(s/3600)+' h';
 function svLink(s){if(!s.link)return '';
   const up=s.me?null:s.link_ago!=null&&s.link_ago<6;
@@ -36,7 +62,7 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   $('sv_codebox').hidden=!svCode;
   if(svCode){$('sv_codetext').textContent=svCode;
     $('sv_codeleft').textContent=_t('sv_code_help','On the new server: Servers page, Join a cluster, with this address and this code:')+' '+d.addr+' · '+_t('sv_minutes_left','minutes left:')+' '+Math.ceil(d.code_left/60);}
-  if(!d.in){$('sv_disks').hidden=true;svClose();return;}
+  if(!d.in){$('sv_disks').hidden=$('sv_homes').hidden=true;svClose();return;}
   $('sv_more').hidden=!lead;$('sv_primary').hidden=lead;
   $('sv_leave').hidden=lead&&others.length>0;
   const p=d.servers.find(s=>s.primary);
@@ -50,6 +76,7 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   const disks=d.servers.length>1?d.disks||[]:[];
   $('sv_disks').hidden=!disks.length;
   document.querySelector('#sv_disks tbody').innerHTML=disks.map(svDisk).join('');
+  svHomes(d,lead);
   if(svEditId&&!svById(svEditId))svClose();}
 async function svInvite(){try{const r=await j('/api/cluster/invite',mk({}));svCode=r.code;}catch(e){toast(e.message,true);}loadServers();}
 async function svJoin(){const m=document.getElementById('sv_jmsg'),b=document.getElementById('sv_join'),body={addr:v('sv_addr'),code:v('sv_code')};

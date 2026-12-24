@@ -323,21 +323,34 @@ pub(super) async fn report(st: SharedState, me: Arc<Identity>) {
     }
 }
 
-/// Ask the primary, at the first of its addresses that answers. → its answer, and whether it came over the direct
-/// cable.
+/// Ask the primary (`ask_member`).
 pub(super) async fn ask(
     me: &Identity,
+    what: impl FnOnce() -> Ask,
+) -> Result<(Answer, bool), String> {
+    let p = {
+        let g = LIVE.lock();
+        let c = &g.as_ref().ok_or(super::NOT_IN)?.cluster;
+        if c.role() == Role::Primary {
+            return Err("this server is the primary".into());
+        }
+        c.primary.clone()
+    };
+    ask_member(me, &p, what).await
+}
+
+/// Ask server `id`, at the first of its addresses that answers. → its answer, and whether it came over the direct
+/// cable.
+pub(super) async fn ask_member(
+    me: &Identity,
+    id: &str,
     what: impl FnOnce() -> Ask,
 ) -> Result<(Answer, bool), String> {
     let (pin, to, cable) = {
         let g = LIVE.lock();
         let l = g.as_ref().ok_or(super::NOT_IN)?;
-        if l.cluster.role() == Role::Primary {
-            return Err("this server is the primary".into());
-        }
-        let (pin, to) = super::primary_at(l).ok_or("the primary is not in the list")?;
-        let p = l.cluster.member(&l.cluster.primary);
-        (pin, to, p.and_then(|p| p.link))
+        let (pin, to) = super::member_at(l, id).ok_or("that server is not in the list")?;
+        (pin, to, l.cluster.member(id).and_then(|m| m.link))
     };
     let what = what();
     let mut wrong = String::new();

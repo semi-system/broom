@@ -868,9 +868,9 @@
   "address_on_the_direct_cable": "Address on the direct cable (empty = none)",
   "sv_direct_cable": "Direct cable",
   "sv_pcs": "PCs",
-  "sv_what_it_does": "Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. No server takes over from another yet.",
+  "sv_what_it_does": "Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. When one is down, its PCs start from another.",
   "sv_add_help": "This server becomes the primary: it answers DHCP for the room. Press the button, then type the code on the other server's own Servers page.",
-  "sv_join_help": "This server becomes a secondary: it gets the machines, settings and accounts of the primary, and its DHCP server is off. The database it has now is kept in a file.",
+  "sv_join_help": "This server becomes a secondary: it gets the machines, settings and accounts of the primary, and answers DHCP only while the primary does not. The database it has now is kept in a file.",
   "sv_weight_help": "The higher weight goes first when a server has to take over. A direct cable between the servers has a network of its own; each server needs its address on it.",
   "sv_live": "running",
   "sv_lan_down": "its cable to the PCs is out",
@@ -904,5 +904,13 @@
   "sv_k_games": "iSCSI disk",
   "sv_k_image": "Image",
   "sv_k_iso": "ISO file",
-  "sv_k_driver": "Driver package"
+  "sv_k_driver": "Driver package",
+  "sv_homes": "Which server each PC starts from",
+  "sv_homes_help": "A PC tries its own server first, then the others by weight. Its own set-up is kept on two servers, so it does not set itself up again when one is down. Broom shares the PCs out; choose here to decide yourself.",
+  "sv_pc_or_group": "PC or group",
+  "sv_spread": "Share the PCs out again",
+  "sv_spread_done": "shared out",
+  "sv_auto": "Let Broom choose",
+  "sv_bases": "PCs whose own set-up is on two servers:",
+  "sv_leaving": "restarting"
 }
