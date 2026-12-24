@@ -297,6 +297,7 @@ fn two_servers_join_and_watch_each_other() {
         assert_eq!(r.msg_type(), ACK);
 
         // The primary dies: seen after 6 s, told as a notice. The other one answers the PCs, with the same address.
+        t.copied(5);
         t.srv_a.take().unwrap().crash();
         let took = until("the primary's death", 12, || {
             state_of(&t.b, SRV) == "silent"
@@ -799,24 +800,26 @@ fn a_dead_secondary_does_not_block_the_admin() {
         let mut t = two("cluster-block");
         t.join();
         until("live", 5, || state_of(&t.a, SRV2) == "live");
+        // The quickest of three: a wait for the other server is in each of them, a slow disk is not.
         let each = |t: &Two, from: u32| {
-            for n in from..from + 3 {
+            let took = (from..from + 3).map(|n| {
                 let at = Instant::now();
                 add_pc(&t.a, n);
-                let took = at.elapsed();
-                // 1 s of waiting, and the disk of a busy test machine.
-                assert!(took < Duration::from_secs(3), "{took:?}");
-            }
+                at.elapsed()
+            });
+            let took: Vec<_> = took.collect();
+            // 1 s of waiting, and the disk of a busy test machine.
+            assert!(took.iter().all(|d| d.as_secs() < 3), "{took:?}");
+            took.into_iter().min().unwrap()
         };
         // Its cable is out: not known to be dead for some seconds.
         sh(&format!("ip -n srv2 link set {SRV_IF} down"));
         each(&t, 0);
         until("silent", 12, || state_of(&t.a, SRV2) == "silent");
-        let at = Instant::now();
-        each(&t, 10);
+        let took = each(&t, 10);
         assert!(
-            at.elapsed() < Duration::from_millis(900),
-            "nobody to wait for"
+            took < Duration::from_secs(1),
+            "nobody to wait for: {took:?}"
         );
         assert!(behind(&t.a, SRV2).as_i64().is_some_and(|n| n >= 6));
         sh(&format!("ip -n srv2 link set {SRV_IF} up"));

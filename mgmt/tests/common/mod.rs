@@ -184,8 +184,14 @@ pub struct Server {
 impl Server {
     /// SIGSTOP: it hangs; SIGCONT: it goes on.
     pub fn signal(&self, n: i32) {
+        let pid = self.child.id() as i32;
         // SAFETY: a signal to the child this test started.
-        unsafe { libc::kill(self.child.id() as i32, n) };
+        unsafe { libc::kill(pid, n) };
+        if n == libc::SIGSTOP {
+            // Its other threads run on until the one that got the signal stops them all.
+            // SAFETY: waits for that child to stop; no status is asked for.
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WUNTRACED) };
+        }
     }
 
     /// Start and wait until the web answers.
