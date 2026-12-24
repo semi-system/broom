@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 /// Server side of the veth pair (netns "srv") and the client side (the test's own netns).
 pub const SRV: &str = "10.99.0.1";
 pub const CLI: &str = "10.99.0.2";
+/// The second server of `two_servers` (netns "srv2").
+pub const SRV2: &str = "10.99.0.3";
 pub const SRV_IF: &str = "srv0";
 pub const CLI_IF: &str = "cli0";
 pub const PASSWORD: &str = "integration-test";
@@ -62,7 +64,7 @@ pub fn sandbox(test: &str, body: impl FnOnce()) {
     );
 }
 
-fn sh(script: &str) {
+pub fn sh(script: &str) {
     let st = Command::new("sh").args(["-ec", script]).status().unwrap();
     assert!(st.success(), "{script}");
 }
@@ -79,6 +81,29 @@ fn net_setup() {
          ip -n srv link set lo up
          ip -n srv addr add {SRV}/24 dev {SRV_IF}
          ip -n srv link set {SRV_IF} up"
+    ));
+}
+
+/// A second server (netns "srv2", SRV2) on the same LAN: the three cables end in a switch of their own (netns "sw"),
+/// so nothing on it is lost with a server. Before any server starts.
+pub fn two_servers() {
+    sh(&format!(
+        "ip link del {CLI_IF}
+         ip netns add srv2
+         ip netns add sw
+         ip -n sw link add lan type bridge
+         ip -n sw link set lan up
+         ip link add {CLI_IF} type veth peer name p1 netns sw
+         ip -n srv link add {SRV_IF} type veth peer name p2 netns sw
+         ip -n srv2 link add {SRV_IF} type veth peer name p3 netns sw
+         for p in p1 p2 p3; do ip -n sw link set $p master lan up; done
+         ip addr add {CLI}/24 dev {CLI_IF}
+         ip link set {CLI_IF} up
+         ip -n srv addr add {SRV}/24 dev {SRV_IF}
+         ip -n srv link set {SRV_IF} up
+         ip -n srv2 link set lo up
+         ip -n srv2 addr add {SRV2}/24 dev {SRV_IF}
+         ip -n srv2 link set {SRV_IF} up"
     ));
 }
 
@@ -152,6 +177,7 @@ impl Drop for Home {
 pub struct Server {
     child: Child,
     home: PathBuf,
+    at: &'static str,
 }
 
 impl Server {
@@ -190,6 +216,23 @@ impl Server {
         args: &[&str],
         envs: &[(&str, &str)],
     ) -> Server {
+        Server::spawn_at(SRV, home, bin, args, envs)
+    }
+
+    /// Start and wait, as the second server (`two_servers`).
+    pub fn start_second(home: &Home) -> Server {
+        let s = Server::spawn_at(SRV2, home, std::path::Path::new(BIN), &[], &[]);
+        s.wait_up();
+        s
+    }
+
+    fn spawn_at(
+        at: &'static str,
+        home: &Home,
+        bin: &std::path::Path,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Server {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -202,8 +245,18 @@ impl Server {
         } else {
             &["--https-port", "0"]
         };
-        let child = Command::new("ip")
-            .args(["netns", "exec", "srv"])
+        let mut cmd = Command::new("ip");
+        if at == SRV {
+            cmd.args(["netns", "exec", "srv"]);
+        } else {
+            // Its own /run too: the iSCSI daemon's socket is there. The same one after a restart.
+            let run = home.0.join("run");
+            std::fs::create_dir_all(&run).unwrap();
+            cmd.args(["netns", "exec", "srv2", "sh", "-ec"])
+                .arg("mount --bind \"$0\" /run; exec \"$@\"")
+                .arg(run);
+        }
+        let child = cmd
             .arg(bin)
             .arg("--skip-preflight")
             .args(https)
@@ -220,6 +273,7 @@ impl Server {
         Server {
             child,
             home: home.0.clone(),
+            at,
         }
     }
 
@@ -231,8 +285,8 @@ impl Server {
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(30) {
             // A public path: with HTTPS on, the sign-in API is on https:// only.
-            if std::net::TcpStream::connect((SRV, 80)).is_ok()
-                && Http::new().get("/api/tls/port").status == 200
+            if std::net::TcpStream::connect((self.at, 80)).is_ok()
+                && Http::at(self.at).get("/api/tls/port").status == 200
             {
                 return;
             }

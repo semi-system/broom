@@ -803,7 +803,9 @@ pub(crate) fn router_boot_file(secure_boot_clients: bool) -> &'static str {
 /// Stops the previous listeners after the new ones are bound (config change from the web).
 pub async fn start(st: &SharedState) -> Result<String, String> {
     let cfg = Cfg::load(&*st.db)?;
-    let full = st.db.get_config("dhcp_mode", "off") == "full";
+    // One DHCP server per cluster, whatever this server's setting says.
+    let secondary = crate::cluster::secondary();
+    let full = st.db.get_config("dhcp_mode", "off") == "full" && !secondary;
     let bind = |port: u16, bcast: bool| {
         udp(
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port),
@@ -871,6 +873,8 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
             "DHCP {}-{} on {on} (server {}), TFTP :69",
             cfg.start, cfg.end, cfg.server
         )
+    } else if secondary {
+        format!("DHCP server off (the primary server has it) — TFTP :69 on {on}")
     } else {
         format!(
             "DHCP server off — TFTP :69 on {on}: set the LAN's DHCP to next-server {} + boot file {} (legacy BIOS clients: undionly.kpxe)",

@@ -538,6 +538,16 @@ async fn set_dhcp(
             dhcp_field_ok(k, val.trim()).map_err(bad)?;
         }
     }
+    if b.mode.as_deref() == Some("full") && crate::cluster::secondary() {
+        return Err(bad(
+            "the DHCP server stays off here: this server is in a cluster and the primary has it (Servers page)",
+        ));
+    }
+    if b.mode.as_deref() == Some("off") && crate::cluster::leads_others() {
+        return Err(bad(
+            "the DHCP server stays on: the other servers count on it — remove them on the Servers page first",
+        ));
+    }
     // When the DHCP server is on, it needs a bound interface (empty = all interfaces → a rogue DHCP server on a
     // WAN/VPN link). "off" needs nothing.
     let mode = b

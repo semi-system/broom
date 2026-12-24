@@ -10,12 +10,17 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// A TCP connection to the server's `port` — from this host, or from `from`: the address of one of the PCs of
 /// `super::add_pcs` (the server then sees that PC's IP and, by ARP, its network card).
 pub fn connect(from: Option<Ipv4Addr>, port: u16) -> std::io::Result<TcpStream> {
+    connect_to(SRV, from, port)
+}
+
+/// The same to the server at `to` (`super::two_servers`).
+fn connect_to(to: &str, from: Option<Ipv4Addr>, port: u16) -> std::io::Result<TcpStream> {
     let Some(ip) = from else {
-        return TcpStream::connect((SRV, port));
+        return TcpStream::connect((to, port));
     };
     let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
     s.bind(&SocketAddr::from((ip, 0)).into())?;
-    s.connect(&SocketAddr::from((SRV.parse::<Ipv4Addr>().unwrap(), port)).into())?;
+    s.connect(&SocketAddr::from((to.parse::<Ipv4Addr>().unwrap(), port)).into())?;
     Ok(s.into())
 }
 
@@ -55,11 +60,21 @@ pub struct Http {
     pub tls: Option<std::sync::Arc<tokio_rustls::rustls::ClientConfig>>,
     /// The PC it asks from (`connect`); None = this host.
     pub from: Option<Ipv4Addr>,
+    /// The server it asks; None = SRV.
+    pub to: Option<&'static str>,
 }
 
 impl Http {
     pub fn new() -> Http {
         Http::default()
+    }
+
+    /// A client of the server at `to`.
+    pub fn at(to: &'static str) -> Http {
+        Http {
+            to: Some(to),
+            ..Http::default()
+        }
     }
 
     /// What the PC at `ip` asks itself (its firmware, iPXE).
@@ -96,6 +111,7 @@ impl Http {
         Http {
             tls: self.tls.clone(),
             from: self.from,
+            to: self.to,
             ..Http::default()
         }
     }
@@ -147,7 +163,9 @@ impl Http {
 
     pub fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Resp {
         let port = if self.tls.is_some() { 443 } else { 80 };
-        let tcp = connect(self.from, port).unwrap_or_else(|e| panic!("connect {SRV}:{port}: {e}"));
+        let to = self.to.unwrap_or(SRV);
+        let tcp = connect_to(to, self.from, port)
+            .unwrap_or_else(|e| panic!("connect {to}:{port}: {e}"));
         tcp.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         let mut s: Box<dyn ReadWrite> = match &self.tls {
             None => Box::new(tcp),
@@ -163,7 +181,7 @@ impl Http {
             body.len()
         );
         if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
-            req += &format!("Host: {SRV}\r\n");
+            req += &format!("Host: {to}\r\n");
         }
         if let Some(c) = &self.cookie {
             req += &format!("Cookie: {c}\r\n");
@@ -292,6 +310,25 @@ impl Dhcp {
 
     /// Broadcast one message, wait for the server's answer to the same xid.
     pub fn exchange(&self, mt: u8, mac: [u8; 6], xid: u32, opts: &[(u8, &[u8])]) -> DhcpReply {
+        self.ask(mt, mac, xid, opts)
+            .unwrap_or_else(|e| panic!("no DHCP answer to type {mt}: {e}"))
+    }
+
+    /// Nobody answers a DISCOVER within `wait`.
+    pub fn silent(&self, mac: [u8; 6], xid: u32, wait: Duration) -> bool {
+        self.sock.set_read_timeout(Some(wait)).unwrap();
+        let r = self.ask(DISCOVER, mac, xid, &[]);
+        self.sock.set_read_timeout(Some(TIMEOUT)).unwrap();
+        r.is_err()
+    }
+
+    fn ask(
+        &self,
+        mt: u8,
+        mac: [u8; 6],
+        xid: u32,
+        opts: &[(u8, &[u8])],
+    ) -> std::io::Result<DhcpReply> {
         let mut p = vec![0u8; 236];
         p[..3].copy_from_slice(&[1, 1, 6]); // BOOTREQUEST, Ethernet, 6-byte MAC
         p[4..8].copy_from_slice(&xid.to_be_bytes());
@@ -308,10 +345,7 @@ impl Dhcp {
         self.sock.send_to(&p, (Ipv4Addr::BROADCAST, 67)).unwrap();
         let mut buf = [0u8; 1500];
         loop {
-            let n = self
-                .sock
-                .recv(&mut buf)
-                .unwrap_or_else(|e| panic!("no DHCP answer to type {mt}: {e}"));
+            let n = self.sock.recv(&mut buf)?;
             let b = &buf[..n];
             if n < 240
                 || b[0] != 2
@@ -333,12 +367,12 @@ impl Dhcp {
                 i += 2 + len;
             }
             let file_end = b[108..236].iter().position(|&c| c == 0).unwrap_or(128);
-            return DhcpReply {
+            return Ok(DhcpReply {
                 yiaddr: ip(16),
                 siaddr: ip(20),
                 file: String::from_utf8_lossy(&b[108..108 + file_end]).into_owned(),
                 opts,
-            };
+            });
         }
     }
 }

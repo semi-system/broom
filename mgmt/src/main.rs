@@ -570,6 +570,9 @@ async fn main() {
         volumes::mount_all(&state);
     }
 
+    // Before DHCP: a server that is not its cluster's primary does not answer it.
+    cluster::load(&state);
+
     // Built-in DHCP server + TFTP + iSCSI targets.
     if preflight::is_root() {
         match dhcp::start(&state).await {
@@ -639,6 +642,8 @@ async fn main() {
         });
     }
 
+    cluster::run(&state);
+
     // Server resources every 2 s → web pages (alert banner over the threshold, Server page).
     tokio::spawn(sysmon::run(state.clone()));
     tokio::spawn(update::background(state.clone())); // auto update + schedule
@@ -702,6 +707,7 @@ async fn main() {
         .merge(sysmon::routes()) // Server page: services up or down
         .merge(disks::routes()) // client disks: inventory, Broom disk, hide the others
         .merge(dns::routes()) // DNS server for healthy machines (Network page)
+        .merge(cluster::routes()) // several servers: joining, who is alive (Servers page)
         .merge(volumes::routes()) // server disks: format, mount, images / games disks on them
         .merge(auth::routes()) // admin login
         .merge(hostnet::routes()) // this server's own static IP (Network page)

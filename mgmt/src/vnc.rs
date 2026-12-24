@@ -178,6 +178,11 @@ pub fn since(mac: &str) -> Option<u64> {
     AGENTS.lock().get(&mac.to_lowercase()).map(|a| a.since)
 }
 
+/// Their MACs (lower case).
+pub(crate) fn macs() -> Vec<String> {
+    AGENTS.lock().keys().cloned().collect()
+}
+
 /// Agents connected now (Services card).
 pub fn count() -> usize {
     AGENTS.lock().len()
