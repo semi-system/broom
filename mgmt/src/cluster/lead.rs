@@ -10,6 +10,9 @@ use super::beat::State;
 
 /// No server says that it is the primary for this long: another one becomes it. A Broom that crashed is back by then.
 pub const PROMOTE: Duration = Duration::from_secs(30);
+/// A cable that was just put in carries nothing for this long at worst: a switch that looks for loops first. Hearing
+/// nobody says nothing until then.
+const SWITCH: Duration = Duration::from_secs(60);
 /// A primary that starts asks the others for this long.
 pub const ASK: Duration = Duration::from_secs(10);
 /// A better one that does nothing is waited for this long.
@@ -34,6 +37,8 @@ pub struct Other {
     pub quiet: Option<Duration>,
     /// Since when it is heard, counted from its last start. None = not heard yet.
     pub back: Option<Duration>,
+    /// It crashes again and again: no primary to wait for, whatever it says between two crashes.
+    pub failing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +54,8 @@ pub struct View {
     pub copy: bool,
     /// How long its own network card to the PCs has had a link. Zero = it has none.
     pub lan: Duration,
+    /// Somebody was heard over it since it has one.
+    pub met: bool,
     /// How long it has listened.
     pub up: Duration,
     pub others: Vec<Other>,
@@ -92,8 +99,9 @@ pub fn next(v: &View) -> Do {
         // There was a later one, and it is gone: like any other server from here on.
     }
     // One whose cable to the PCs is out says over the direct one that it is the primary, and serves nobody.
-    let serves = |o: &Other| o.claims && o.state != State::LanDown;
-    if v.others.iter().any(serves) || v.lan < PROMOTE || !v.copy {
+    let serves = |o: &Other| o.claims && o.state != State::LanDown && !o.failing;
+    let settled = if v.met { PROMOTE } else { SWITCH };
+    if v.others.iter().any(serves) || v.lan < settled || !v.copy {
         return Do::Nothing;
     }
     // What a later version does is not known here.
@@ -111,13 +119,16 @@ pub fn next(v: &View) -> Do {
     if old().any(|o| matches!(o.state, State::Never | State::Leaving)) {
         return Do::Nothing;
     }
-    let quiet = v.others.iter().filter_map(|o| o.quiet).min();
+    let works = |o: &&Other| !o.failing;
+    let quiet = v.others.iter().filter(works);
+    let quiet = quiet.filter_map(|o| o.quiet).min();
     // Just back from a restart: it asks first (`ASK`), and is let ask.
-    let back = old().filter_map(|o| o.back).min();
+    let back = old().filter(works).filter_map(|o| o.back).min();
     let quiet = quiet.unwrap_or(v.up).min(back.unwrap_or(v.up));
     // The primary itself had its time: it is there, and does not say that it is one.
     let better = |o: &Other| {
         o.state == State::Live
+            && !o.failing
             && o.id != v.primary
             && o.copy
             && (o.term, o.seq, o.weight, &o.id) > (v.term, v.seq, v.weight, &v.me)
@@ -136,15 +147,16 @@ pub enum Outcome {
     Follow,
     /// Only here something was changed: be the primary, with the next term.
     Lead,
-    /// The same, but this server reaches no PC: compare again later.
+    /// The same, but this server cannot be the primary now: compare again later.
     Wait,
 }
 
 /// `common`: they know the last change both have. `mine`, `theirs`: things an administrator changed since, on each.
-/// `lan`: this server's cable to the PCs is in. Without it, it would be replaced again after half a minute, for ever.
-pub fn outcome(common: bool, mine: usize, theirs: usize, lan: bool) -> Outcome {
+/// `can`: this server's cable to the PCs is in, and it stays up. Otherwise it would be replaced again after a moment,
+/// for ever.
+pub fn outcome(common: bool, mine: usize, theirs: usize, can: bool) -> Outcome {
     match common && mine > 0 && theirs == 0 {
-        true if lan => Outcome::Lead,
+        true if can => Outcome::Lead,
         true => Outcome::Wait,
         false => Outcome::Follow,
     }

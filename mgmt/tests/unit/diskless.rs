@@ -399,7 +399,7 @@ fn boot_scripts_let_their_drives_go() {
     assert!(failed.starts_with(
         "sanunhook --drive 0x80 ||\nsanunhook --drive 0x81 ||\necho Could not boot w11"
     ));
-    assert!(failed.ends_with("chain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n"));
+    assert!(failed.ends_with("\nexit 1\n"));
     // The boot debug screen (Settings) says more.
     let d = boot_script("sanboot --drive 0x80 x || goto failed", "w11", true);
     assert!(d.contains("echo Attaching server disk...\n"), "{d}");

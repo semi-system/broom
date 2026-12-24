@@ -158,6 +158,9 @@ pub enum Answer {
         changes: usize,
         disks: Vec<Item>,
         list: List,
+        /// The caller lost the role because it crashed again and again, not long ago: it does not take it back yet.
+        #[serde(default)]
+        failing: bool,
     },
     No {
         why: String,
@@ -421,12 +424,13 @@ pub async fn call(
     all.await.map_err(|e| format!("{to}: {e}"))
 }
 
-/// Answer the servers that call on `l`, for ever. `member`: is this the SHA-256 of a member's certificate. `answer` gets
-/// the caller's.
+/// Answer the servers that call on `l`, for ever. `member`: is this the SHA-256 of a member's certificate; `server`: is
+/// this the address of one. `answer` gets the caller's certificate.
 pub fn serve<F: Future<Output = impl Into<Reply> + Send> + Send + 'static>(
     l: TcpListener,
     me: &Identity,
     member: impl Fn([u8; 32]) -> bool + Send + Sync + 'static,
+    server: impl Fn(std::net::IpAddr) -> bool + Send + Sync + 'static,
     answer: impl Fn([u8; 32], Ask) -> F + Send + Sync + 'static,
 ) -> Result<impl Future<Output = ()> + Send + 'static, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -439,14 +443,17 @@ pub fn serve<F: Future<Output = impl Into<Reply> + Send> + Send + 'static>(
         )));
     let tls = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
     let (answer, member) = (Arc::new(answer), Arc::new(member));
-    // Any host of the LAN can connect: a few at a time each, before a certificate is even looked at.
+    // Any host of the LAN can connect: a few at a time each, before a certificate is even looked at. The other servers
+    // are counted apart, so that nobody can keep them out.
     let caps = crate::conncap::Caps::new("cluster", 16, 256);
+    let strangers = crate::conncap::Caps::new("cluster, other hosts", 4, 64);
     Ok(async move {
         loop {
             let Ok((tcp, peer)) = l.accept().await else {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
+            let caps = if server(peer.ip()) { &caps } else { &strangers };
             let Some(held) = caps.admit(peer.ip()) else {
                 continue;
             };

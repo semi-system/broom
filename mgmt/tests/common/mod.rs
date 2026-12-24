@@ -22,6 +22,27 @@ pub const PASSWORD: &str = "integration-test";
 const BIN: &str = env!("CARGO_BIN_EXE_bootrom-mgmt");
 const INNER: &str = "BROOM_IT_INNER";
 
+/// The server's binary without its debug information: each server keeps a copy for its iSCSI daemon, and dozens of
+/// 300 MB ones do not fit into /tmp. Made once per build.
+fn bin() -> PathBuf {
+    let made = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let small = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bootrom-mgmt-small");
+    if made(&small) > made(Path::new(BIN)) {
+        return small;
+    }
+    // Not the process id: each test has a namespace of its own for those.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let new = small.with_extension(now.to_string());
+    let strip = Command::new("strip")
+        .args(["--strip-debug", "-o"])
+        .args([&new, Path::new(BIN)])
+        .status();
+    match strip.is_ok_and(|s| s.success()) && std::fs::rename(&new, &small).is_ok() {
+        true => small,
+        false => BIN.into(), // no binutils here
+    }
+}
+
 /// Run `body` as root in fresh user + network + mount + PID namespaces: ports 67/69/80/3260 bind without sudo, /run is
 /// a private tmpfs (no systemd, no host sockets or locks), and every process started inside (the server, its iSCSI
 /// daemon) dies with the test. The test runs itself again inside `unshare`; outside it only checks that run passed.
@@ -208,7 +229,7 @@ impl Server {
 
     /// Start without waiting (for runs that are expected to exit).
     pub fn spawn(home: &Home, args: &[&str]) -> Server {
-        Server::spawn_bin(home, std::path::Path::new(BIN), args, &[])
+        Server::spawn_bin(home, &bin(), args, &[])
     }
 
     /// Start and wait, from another copy of the binary (an update replaces its own file) and with extra environment.
@@ -241,7 +262,16 @@ impl Server {
 
     /// Start and wait, as the second server (`two_servers`).
     pub fn start_second(home: &Home) -> Server {
-        let s = Server::spawn_at(SRV2, home, std::path::Path::new(BIN), &[], &[]);
+        let s = Server::spawn_at(SRV2, home, &bin(), &[], &[]);
+        s.wait_up();
+        s
+    }
+
+    /// Start and wait: the server of namespace `net` ("srv", "srv2"), which has another address now.
+    pub fn start_moved(home: &Home, net: &str, at: &'static str) -> Server {
+        let first = if net == "srv" { SRV } else { SRV2 };
+        let mut s = Server::spawn_at(first, home, &bin(), &[], &[]);
+        s.at = at;
         s.wait_up();
         s
     }

@@ -17,6 +17,7 @@ mod db;
 mod dedup;
 mod devices;
 mod dhcp;
+mod dhcpwatch;
 mod diag;
 mod disk;
 mod diskless;

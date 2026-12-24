@@ -13,6 +13,7 @@ fn view(others: Vec<Other>) -> View {
         seq: 10,
         copy: true,
         lan: S(3600),
+        met: true,
         up: S(3600),
         others,
     }
@@ -29,6 +30,7 @@ fn a() -> Other {
         copy: true,
         quiet: Some(S(0)),
         back: Some(S(3600)),
+        failing: false,
     }
 }
 
@@ -343,4 +345,50 @@ fn of_two_primaries_one_gives_way() {
             assert!(gives(&x) != gives(&y), "{t1} {w1} {t2} {w2}: {x:?} {y:?}");
         }
     }
+}
+
+/// It is never away for half a minute, and says that it is the primary between two crashes.
+#[test]
+fn a_primary_that_keeps_crashing_is_not_waited_for() {
+    let bad = Other {
+        failing: true,
+        back: Some(S(1)),
+        ..a()
+    };
+    assert_eq!(next(&view(vec![bad.clone()])), Do::Promote(4));
+    let now = Other {
+        claims: false,
+        ..bad.clone()
+    };
+    assert_eq!(next(&view(vec![now])), Do::Promote(4));
+    // Another one is the primary already, or was a moment ago.
+    let is = |claims, quiet| Other {
+        claims,
+        quiet: Some(S(quiet)),
+        ..c()
+    };
+    assert_eq!(next(&view(vec![bad.clone(), is(true, 0)])), Do::Nothing);
+    assert_eq!(next(&view(vec![bad.clone(), is(false, 9)])), Do::Nothing);
+    // One that crashes is no better candidate.
+    let c = Other {
+        failing: true,
+        seq: 99,
+        ..c()
+    };
+    assert_eq!(next(&view(vec![dead(30), c])), Do::Promote(4));
+}
+
+/// A switch that looks for loops carries nothing for up to a minute after a cable was put in.
+#[test]
+fn a_cable_just_put_in_proves_nothing() {
+    let of = |lan, met| {
+        next(&View {
+            lan: S(lan),
+            met,
+            ..view(vec![dead(300)])
+        })
+    };
+    assert_eq!(of(59, false), Do::Nothing);
+    assert_eq!(of(60, false), Do::Promote(4));
+    assert_eq!(of(30, true), Do::Promote(4), "it works: somebody was heard");
 }

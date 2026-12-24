@@ -17,6 +17,7 @@ async fn server(me: &Identity) -> (SocketAddr, Seen) {
         l,
         me,
         |_| false,
+        |_| false,
         move |who, ask| {
             s.lock().push((who, ask));
             std::future::ready(Answer::Ok)
@@ -41,6 +42,7 @@ async fn long_requests_are_for_members() {
         l,
         &b,
         move |who| who == member,
+        |_| false,
         |_, ask| {
             std::future::ready(match ask {
                 Ask::Reports(l) => Answer::No {
@@ -232,6 +234,7 @@ async fn screens_leave_room_for_requests() {
         l,
         &b,
         move |who| who == member,
+        |_| false,
         move |_, ask| async move {
             if !matches!(ask, Ask::Screen { .. }) {
                 return Reply::Say(Answer::Ok);
@@ -266,4 +269,23 @@ async fn screens_leave_room_for_requests() {
         Answer::Ok
     );
     assert!(screen(&c, at, b.sha, ask()).await.is_err(), "a stranger");
+}
+
+/// Any host of the PCs' network can hold connections open: the other servers get theirs all the same.
+#[tokio::test]
+async fn strangers_do_not_use_up_the_servers_connections() {
+    let (a, b) = (identity("a"), identity("b"));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = l.local_addr().unwrap();
+    let ok = |_, _| std::future::ready(Answer::Ok);
+    let server = |ip: std::net::IpAddr| ip == Ipv4Addr::LOCALHOST;
+    tokio::spawn(serve(l, &b, |_| false, server, ok).unwrap());
+    let mut held = Vec::new();
+    for n in 0..300u32 {
+        let s = tokio::net::TcpSocket::new_v4().unwrap();
+        let from = Ipv4Addr::new(127, 0, 1, (n % 200) as u8 + 1);
+        s.bind((from, 0).into()).unwrap();
+        held.push(s.connect(at).await.unwrap());
+    }
+    assert!(call(&a, at, Some(b.sha), |_| Ask::List).await.is_ok());
 }

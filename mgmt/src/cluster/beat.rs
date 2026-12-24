@@ -20,6 +20,12 @@ const GAP: Duration = Duration::from_secs(1);
 pub const RESTART: Duration = Duration::from_secs(120);
 /// Two packets of a server come within this time.
 const NOW: Duration = Duration::from_millis(2500);
+/// A server that died without a word this often within this time cannot be the primary: it never stays away long enough
+/// for another one to take over by the clock.
+const CRASHES: usize = 3;
+const CRASHED: Duration = Duration::from_secs(300);
+/// So many packets of an earlier start, among those of a later one: two servers send under the same name.
+const TWINS: u32 = 5;
 const MAC: usize = 32;
 
 /// The way a packet went.
@@ -69,6 +75,9 @@ pub struct Beat {
     /// It is going down on purpose: a restart, an update.
     #[serde(default)]
     pub leaving: bool,
+    /// Its clock (unix seconds). 0 = a version that did not say.
+    #[serde(default)]
+    pub now: u64,
     pub version: String,
 }
 
@@ -159,6 +168,10 @@ struct Peer {
     led: Option<Duration>,
     /// Its start number, and when it was first heard with it.
     came: Option<(u64, Duration)>,
+    /// When it came back from a start it had not announced.
+    crashes: Vec<Duration>,
+    /// Packets of an earlier start than the newest, and when the first of them came.
+    twins: Option<(u32, Duration)>,
     newer: Option<(String, Duration)>,
     /// The state `changes` told last.
     told: Option<State>,
@@ -204,6 +217,14 @@ impl Peers {
         };
         let e = self.peer(&b.id);
         let n = (b.start, b.seq);
+        // It knows this server's own start number, so it is sent now: by another process than the newest packet was.
+        if b.heard == start && e.last.as_ref().is_some_and(|l| b.start < l.start) {
+            let t = e.twins.get_or_insert((0, now));
+            if now.saturating_sub(t.1) > FIRST {
+                *t = (if t.0 >= TWINS { TWINS } else { 0 }, now);
+            }
+            t.0 += 1;
+        }
         if e.heard.get(&b.link).is_some_and(|(last, _)| n <= *last)
             || e.last.as_ref().is_some_and(|l| b.start < l.start)
         {
@@ -215,10 +236,13 @@ impl Peers {
             .insert(b.link, (n, if proven { Some(now) } else { before }));
         e.newer = None;
         if proven {
-            e.left = b.leaving.then(|| e.left.unwrap_or(now));
             if e.came.is_none_or(|(n, _)| n != b.start) {
+                if e.came.is_some() && e.left.is_none() {
+                    e.crashes.push(now);
+                }
                 e.came = Some((b.start, now));
             }
+            e.left = b.leaving.then(|| e.left.unwrap_or(now));
             if b.led || (b.primary && b.lan) {
                 e.led = Some(now);
             }
@@ -279,14 +303,37 @@ impl Peers {
         }
     }
 
+    /// It crashes again and again.
+    pub fn failing(&self, id: &str) -> bool {
+        self.all.get(id).is_some_and(|e| {
+            let lately = |t: &&Duration| self.clock.saturating_sub(**t) < CRASHED;
+            !self.twin(id) && e.crashes.iter().filter(lately).count() >= CRASHES
+        })
+    }
+
+    /// Two servers send under this name: the disk of one was copied.
+    pub fn twin(&self, id: &str) -> bool {
+        let t = self.all.get(id).and_then(|e| e.twins);
+        t.is_some_and(|(n, since)| n >= TWINS && self.clock.saturating_sub(since) <= 2 * FIRST)
+    }
+
+    /// Some server was heard over the PCs' network within the last `t`.
+    pub fn met(&self, t: Duration) -> bool {
+        let over = |id: &String| self.ago(id, Link::Lan).is_some_and(|a| a < t);
+        self.all.keys().any(over)
+    }
+
     /// A primary that PCs can reach is heard here, this moment: not one that another server hears.
     pub fn primary_heard(&self) -> bool {
-        self.all.iter().any(|(id, e)| {
-            let now = [Link::Lan, Link::Direct]
-                .iter()
-                .any(|l| self.ago(id, *l).is_some_and(|t| t < NOW));
-            now && e.last.as_ref().is_some_and(|b| b.primary && b.lan)
-        })
+        self.all
+            .iter()
+            .filter(|(id, _)| !self.failing(id))
+            .any(|(id, e)| {
+                let now = [Link::Lan, Link::Direct]
+                    .iter()
+                    .any(|l| self.ago(id, *l).is_some_and(|t| t < NOW));
+                now && e.last.as_ref().is_some_and(|b| b.primary && b.lan)
+            })
     }
 
     /// Since when `id` does not say that it is the primary, to PCs that can reach it, or that it hears one. None = never

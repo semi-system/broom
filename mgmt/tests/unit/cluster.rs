@@ -91,6 +91,7 @@ pub(crate) fn beat_from_x(seq: u64, f: impl FnOnce(&mut Beat)) {
         pcs: 0,
         room: 1,
         leaving: false,
+        now: 0,
         led: false,
         version: String::new(),
     };

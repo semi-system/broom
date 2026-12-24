@@ -389,13 +389,15 @@ pub(crate) fn ask(servers: &[Ipv4Addr], page: &str, opts: &str) -> String {
     )
 }
 
-/// The boot menu of one of several servers: an entry that fails asks every server again, as this one may be gone since
-/// the menu was drawn. (`goto start` alone, after the shell, still draws the menu.)
+/// The boot menu: an entry that fails asks the servers again, as this one may be gone since the menu was drawn. (`goto
+/// start` alone, after the shell, still draws the menu.)
 fn menu_failover(script: String, servers: &[Ipv4Addr]) -> String {
-    if servers.len() < 2 {
-        return script;
-    }
-    script.replace("|| goto start\n", "|| goto ask\n") + &ask(servers, ROUTE, "")
+    let end = match servers.len() {
+        // One server: its menu as it is now, or the one on the screen when it does not answer.
+        0 | 1 => format!(":ask\nchain {REPLACE}{MENU}{WHO} || goto start\n"),
+        _ => ask(servers, ROUTE, ""),
+    };
+    script.replace("|| goto start\n", "|| goto ask\n") + &end
 }
 
 fn route_script(servers: &[Ipv4Addr]) -> String {
@@ -411,15 +413,9 @@ fn ask_again() -> String {
     ask(&me_first(), ROUTE, REPLACE)
 }
 
-/// The end of a script that a menu entry, or a PC's page with no menu, started and that could not boot. One server: it
-/// is asked again, with the `opts` given. Several: the failure goes back to the page that started it, which asks them
-/// all (see `ask` for why this script does not do it itself).
-pub(crate) fn not_booted(opts: &str) -> String {
-    match servers().len() {
-        0 | 1 => ask(&[], ROUTE, opts),
-        _ => "exit 1\n".into(),
-    }
-}
+/// The end of a script that a menu entry, or a PC's page with no menu, started and that could not boot: the failure goes
+/// back to the page that started it, which asks the servers again (see `ask` for why this script does not do it itself).
+pub(crate) const NOT_BOOTED: &str = "exit 1\n";
 
 /// GET /route.ipxe — which servers this PC asks for its boot menu, and in which order.
 #[utoipa::path(get, path = "/route.ipxe", tag = "Boot", params(("mac" = Option<String>, Query), ("ip" = Option<String>, Query)), responses((status = 200, body = String, content_type = "text/plain")))]
@@ -572,7 +568,7 @@ pub(crate) fn with_download_status(bs: &str) -> String {
     }
     if added {
         out.push_str(":dlfail\necho Boot file download failed\nsleep 5\n");
-        out.push_str(&not_booted(""));
+        out.push_str(NOT_BOOTED);
     }
     out
 }
@@ -918,7 +914,7 @@ pub async fn start(
         );
         return script(format!(
             "#!ipxe\necho Image '{name}' is not for this machine's group\nsleep 3\n{}",
-            not_booted("")
+            NOT_BOOTED
         ));
     }
     let boot = img
@@ -981,7 +977,7 @@ pub async fn start(
             format!(
                 "#!ipxe\necho Image '{name}' is not published yet (no boot_script)\nsleep 3\n\
                  {}",
-                not_booted("")
+                NOT_BOOTED
             )
         }
     })
@@ -1004,7 +1000,7 @@ pub async fn capture(State(st): State<SharedState>, Query(q): Q) -> impl IntoRes
 fn capture_script(st: &SharedState, mac: &str, ip: &str) -> String {
     // From the menu it is an entry; with no menu it is the PC's page for this start.
     let end = if pc_menu(st) {
-        not_booted("")
+        NOT_BOOTED.to_string()
     } else {
         ask(&me_first(), ROUTE, "")
     };
@@ -1073,7 +1069,7 @@ fn back_to_menu(st: &SharedState, msg: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
         .collect();
-    format!("#!ipxe\necho {msg}\nsleep 5\n{}", not_booted(""))
+    format!("#!ipxe\necho {msg}\nsleep 5\n{}", NOT_BOOTED)
 }
 
 /// `msg` on the PC's screen, then it asks the server again (no menu on the PCs: a refused or failed boot).
@@ -1082,7 +1078,7 @@ fn again(msg: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
         .collect();
-    format!("#!ipxe\necho {msg}\n{PAUSE}{}", not_booted(REPLACE))
+    format!("#!ipxe\necho {msg}\n{PAUSE}{}", NOT_BOOTED)
 }
 
 /// GET /boot/diskless?golden=&mac=&ip= — a registered machine of the golden's groups boots it from the server, no disk.

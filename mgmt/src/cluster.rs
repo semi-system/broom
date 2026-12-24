@@ -23,7 +23,7 @@ use axum::{
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -98,6 +98,20 @@ static ROOM: AtomicU32 = AtomicU32::new(0);
 static LEAVING: AtomicBool = AtomicBool::new(false);
 /// This server's boot interface and address, read by `watch`.
 static HERE: Mutex<(String, Option<Ipv4Addr>)> = Mutex::new((String::new(), None));
+/// The address of everybody on the PCs' network, read by `watch`.
+static EVERYBODY: Mutex<Option<Ipv4Addr>> = Mutex::new(None);
+/// How far this server's clock is ahead of each other one's, in seconds, as it was heard last.
+static AHEAD: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
+/// Clocks this far apart are said, in seconds.
+const CLOCKS: i64 = 120;
+
+/// The time for DHCP leases: that of the server whose clock is furthest behind. The ends of the leases are written by
+/// all of them, and a server whose clock is ahead would take the ones that still run for ended.
+pub(crate) fn lease_now() -> u64 {
+    let ahead = AHEAD.lock();
+    let ahead = ahead.iter().flatten().map(|(_, s)| *s).max().unwrap_or(0);
+    crate::now_secs().saturating_sub(ahead.max(0) as u64)
+}
 
 /// It is the primary, and no other one is.
 fn leads(l: &Live) -> bool {
@@ -256,6 +270,7 @@ fn sure_at_start(c: &Cluster) -> bool {
 
 fn set_mode(st: &SharedState, m: Mode) -> Result<(), String> {
     st.db.set_mode(m)?;
+    *AHEAD.lock() = None;
     data::reset();
     files::reset();
     tell::reset();
@@ -364,6 +379,9 @@ async fn sockets() -> Result<(UdpSocket, TcpListener), String> {
     let udp = UdpSocket::bind(at).map_err(e)?;
     udp.set_read_timeout(Some(BREATH)).map_err(e)?;
     udp.set_write_timeout(Some(BREATH)).map_err(e)?;
+    udp.set_broadcast(true).map_err(e)?;
+    // Room for what comes while this server hangs for a moment, or while somebody floods the port.
+    let _ = socket2::SockRef::from(&udp).set_recv_buffer_size(4 << 20);
     Ok((udp, TcpListener::bind(at).await.map_err(e)?))
 }
 
@@ -381,7 +399,15 @@ fn begin(
     let key = crate::tls::parse_fingerprint(&c.key).ok_or("the cluster key is damaged")?;
     let st2 = st.clone();
     let member = |who| caller(&who).is_some();
-    let served = link::serve(tcp, me, member, move |who, ask| {
+    let server = |ip| {
+        let g = LIVE.lock();
+        let l = g.as_ref();
+        l.is_some_and(|l| {
+            let of = |m| data::addresses(l, m).into_iter().any(|a| ip == a);
+            l.cluster.others().any(of)
+        })
+    };
+    let served = link::serve(tcp, me, member, server, move |who, ask| {
         let st = st2.clone();
         async move {
             match ask {
@@ -578,9 +604,16 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
         && let Some(me) = l.cluster.member(&l.cluster.me)
     {
         let c = &l.cluster;
+        let everybody = *EVERYBODY.lock();
         for m in c.others() {
             let direct = m.link.filter(|_| me.link.is_some());
-            for (link, to) in [(Link::Lan, Some(m.addr)), (Link::Direct, direct)] {
+            // One that is not heard may have another address now, as this server may.
+            let lost = everybody.filter(|_| !l.peers.over(&m.id, Link::Lan));
+            let lan_to = [m.addr]
+                .into_iter()
+                .chain(lost)
+                .map(|a| (Link::Lan, Some(a)));
+            for (link, to) in lan_to.chain([(Link::Direct, direct)]) {
                 let Some(to) = to else {
                     continue;
                 };
@@ -604,6 +637,7 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     room: ROOM.load(Ordering::Relaxed),
                     led: (leads(l) && lan) || l.peers.primary_heard(),
                     leaving: LEAVING.load(Ordering::Relaxed),
+                    now: crate::now_secs(),
                     version: crate::VERSION.into(),
                 };
                 out.push((to, b));
@@ -630,6 +664,17 @@ fn hear(key: &[u8; 32], cluster: &str, raw: &[u8]) {
     {
         if heard > l.start {
             l.start = heard + 1;
+        }
+        // Said now, not recorded earlier.
+        if let Packet::Beat(b) = &p
+            && b.now != 0
+            && b.heard == l.start
+        {
+            let ahead = crate::now_secs() as i64 - b.now as i64;
+            AHEAD
+                .lock()
+                .get_or_insert_default()
+                .insert(b.id.clone(), ahead);
         }
         l.peers.hear(p, l.start);
     }
@@ -695,8 +740,12 @@ fn look(st: &SharedState, said: &mut String) {
     let iface = link.map_or(iface, |(i, _)| i);
     let own = own_addr(st);
     *HERE.lock() = (iface, own);
+    let mask = st.db.get_config("dhcp_netmask", "255.255.255.0");
+    let mask = mask.trim().parse::<Ipv4Addr>().ok();
+    *EVERYBODY.lock() = own.zip(mask).map(|(a, m)| a | !m);
     PCS.store(pcs(st, own), Ordering::Relaxed);
 
+    say_wrong(st);
     let (news, moved) = {
         let mut g = LIVE.lock();
         let Some(l) = g.as_mut() else {
@@ -757,6 +806,43 @@ fn look(st: &SharedState, said: &mut String) {
     tell::note_dhcp(st);
     if let Err(e) = tell::settle_homes(st) {
         tracing::error!("cluster: homes: {e}");
+    }
+}
+
+/// Say once what is wrong with a server for longer than a moment: its clock, or that there are two of it.
+fn say_wrong(st: &SharedState) {
+    static SAID: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let ahead = AHEAD.lock().clone().unwrap_or_default();
+    let mut now = Vec::new();
+    if let Some(l) = LIVE.lock().as_ref() {
+        for m in l.cluster.others() {
+            let s = ahead.get(&m.id).copied().unwrap_or(0);
+            if s.abs() > CLOCKS {
+                let (n, how) = (s.abs() / 60, if s > 0 { "behind" } else { "ahead of" });
+                let e = format!(
+                    "Servers: the clock of {} is {n} minutes {how} this server's. Set both by the network (NTP): the \
+                     times of leases, schedules and lists are not right.",
+                    m.name
+                );
+                now.push((format!("cluster:clock:{}", m.id), e));
+            }
+            if l.peers.twin(&m.id) {
+                let e = format!(
+                    "Servers: two machines run as {} ({}): the disk of one is a copy of the other's. Switch the copy \
+                     off, or install Broom anew on it.",
+                    m.name, m.addr
+                );
+                now.push((format!("cluster:twin:{}", m.id), e));
+            }
+        }
+    }
+    let mut said = SAID.lock();
+    let said = said.get_or_insert_default();
+    said.retain(|k| now.iter().any(|(n, _)| n == k));
+    for (k, e) in now {
+        if said.insert(k.clone()) {
+            crate::notices::warn(st, &k, &e);
+        }
     }
 }
 
@@ -930,8 +1016,8 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
-        (Ask::Meet { trail, disks }, Some(_)) if !secondary() && !role::handing() => {
-            tokio::task::spawn_blocking(move || role::compared(&st, &trail, &disks))
+        (Ask::Meet { trail, disks }, Some(id)) if !secondary() && !role::handing() => {
+            tokio::task::spawn_blocking(move || role::compared(&st, &id, &trail, &disks))
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
@@ -1087,7 +1173,7 @@ fn admit(
             ));
         }
         // Its own DHCP server gave that address away and would take it back: a server's is never handed out.
-        let now = crate::now_secs() as i64;
+        let now = lease_now() as i64;
         let leases = st.db.leases().map_err(|e| e.to_string())?;
         if leases.iter().any(|l| {
             l.ip.as_deref() == Some(&*addr.to_string())

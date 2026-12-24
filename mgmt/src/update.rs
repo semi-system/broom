@@ -1016,11 +1016,20 @@ pub(crate) async fn background(st: SharedState) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         let s = cfg_settings(&st);
+        let now = crate::now_secs();
         // A secondary is told by the primary.
-        if (!s.auto && s.at.is_none()) || crate::cluster::secondary() {
+        if crate::cluster::secondary() {
+            // Or it would begin the moment this server becomes the primary, with the PCs of both on it.
+            if s.at.is_some_and(|at| now >= at) {
+                let note = "Scheduled update skipped: this server is a secondary, the primary updates all servers.";
+                let _ = st.db.set_config(KEY_AT, "");
+                let _ = st.db.set_config(KEY_NOTE, note);
+            }
             continue;
         }
-        let now = crate::now_secs();
+        if !s.auto && s.at.is_none() {
+            continue;
+        }
         let st2 = st.clone();
         let (did, back) = tokio::task::spawn_blocking(move || {
             let d = tick(&s, now, &Real(st2), &mut bg);

@@ -67,16 +67,18 @@ pub(super) async fn stop_copying() {
     }
 }
 
-/// A server that has something only here, and whose cable to the PCs is out, compares again after this long.
+/// A server that has something only here, and cannot be the primary now, compares again after this long.
 const AGAIN: Duration = Duration::from_secs(10);
+const WAITS: &str = "something was changed only here, but this server cannot be the primary yet: its cable to the PCs \
+                     is out, or it crashed again and again";
 
 /// Look, decide, do: for ever. A change of role holds BUSY: leaving the cluster ends this task only in between.
 pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     // Since when this server's network card to the PCs has a link, by the clock of `Peers`.
-    let mut link: Option<Duration> = None;
+    let mut link: Option<Duration> = Some(Duration::ZERO);
     let mut said = String::new();
-    // When it was last compared with another primary while its cable was out.
-    let mut met: Option<Instant> = None;
+    // When it was last compared with another primary, and has to wait before it may take the role.
+    let mut waits: Option<Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let lan = super::lan_up(&HERE.lock().0.clone());
@@ -99,11 +101,18 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
             Some(Do::Sure) => sure(&st).await,
             Some(Do::Promote(term)) => {
                 let old = primary_name();
+                let failing = LIVE.lock().as_ref().is_some_and(|l| {
+                    let p = &l.cluster.primary;
+                    l.peers.failing(p) && l.peers.heard(p)
+                });
                 let r = take_lead(&st, term).await;
                 if r.is_ok() {
+                    let why = match failing {
+                        true => "keeps crashing: look at its log",
+                        false => "did not answer for half a minute",
+                    };
                     let mut e = format!(
-                        "Servers: {old} did not answer for half a minute. This server is the primary now: make changes \
-                         here."
+                        "Servers: {old} {why}. This server is the primary now: make changes here."
                     );
                     let l = blocking(&st, files::lacking_here).await.unwrap_or_default();
                     if !l.is_empty() {
@@ -117,10 +126,14 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
                 r
             }
             // Nothing new comes of asking every second.
-            Some(Do::Meet(_)) if !lan && met.is_some_and(|t| t.elapsed() < AGAIN) => continue,
+            Some(Do::Meet(_)) if waits.is_some_and(|t| t.elapsed() < AGAIN) => continue,
             Some(Do::Meet(id)) => {
-                met = Some(Instant::now());
-                meet(&st, &me, &id, lan).await
+                let r = meet(&st, &me, &id, lan).await;
+                waits = matches!(r, Ok(false)).then(Instant::now);
+                match r {
+                    Ok(false) => Err(WAITS.into()),
+                    r => r.map(|_| ()),
+                }
             }
         };
         let e = r.err().unwrap_or_default();
@@ -146,6 +159,7 @@ fn view(l: &Live, head: Head, lan: Duration) -> Option<View> {
             copy: b.is_some_and(|b| b.data.uid != 0),
             quiet: l.peers.quiet(&m.id),
             back: l.peers.back(&m.id),
+            failing: l.peers.failing(&m.id),
         }
     });
     Some(View {
@@ -157,6 +171,7 @@ fn view(l: &Live, head: Head, lan: Duration) -> Option<View> {
         seq: head.seq,
         copy: head.uid != 0,
         lan,
+        met: l.peers.met(lan),
         up: l.peers.up(),
         others: others.collect(),
     })
@@ -275,33 +290,45 @@ fn go_on_copying(st: &SharedState) {
 /// The higher one's answer to a server with the journal `trail` and `disks`: what both know, what was done only here,
 /// and what there is here. Blocking. Both count alike: when the caller takes the role because of what it has, this
 /// server finds nothing to take it back for.
-pub(super) fn compared(st: &SharedState, trail: &[(i64, i64)], disks: &[files::Item]) -> Answer {
-    let list = LIVE.lock().as_ref().map(|l| l.cluster.list());
-    let r = list.ok_or(super::NOT_IN.to_string()).and_then(|list| {
-        let Met { common, changes } = st.db.meet(trail)?;
-        Ok(Answer::Met {
-            common,
-            changes: changes + files::ahead_of(st, disks)?.len(),
-            disks: files::as_it_is(st)?,
-            list,
-        })
-    });
+pub(super) fn compared(
+    st: &SharedState,
+    id: &str,
+    trail: &[(i64, i64)],
+    disks: &[files::Item],
+) -> Answer {
+    let live = LIVE.lock();
+    let l = live.as_ref();
+    let l = l.map(|l| (l.cluster.list(), l.peers.failing(id)));
+    drop(live);
+    let r = l
+        .ok_or(super::NOT_IN.to_string())
+        .and_then(|(list, failing)| {
+            let Met { common, changes } = st.db.meet(trail)?;
+            Ok(Answer::Met {
+                common,
+                changes: changes + files::ahead_of(st, disks)?.len(),
+                disks: files::as_it_is(st)?,
+                list,
+                failing,
+            })
+        });
     r.unwrap_or_else(|why| Answer::No { why })
 }
 
 /// Server `id` is the primary with the higher rank: follow it, unless only this server's administrator did something.
-/// `lan`: this server's cable to the PCs is in.
-async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Result<(), String> {
+/// `lan`: this server's cable to the PCs is in. false = it has to wait before it can be the primary.
+async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Result<bool, String> {
     doubt(st).await?;
     let (trail, disks) = blocking(st, |st| Ok((st.db.trail()?, files::as_it_is(st)?))).await?;
     let ask = || Ask::Meet { trail, disks };
-    let (common, changes, disks, list) = match data::ask_member(me, id, ask).await?.0 {
+    let (common, changes, disks, list, can) = match data::ask_member(me, id, ask).await?.0 {
         Answer::Met {
             common,
             changes,
             disks,
             list,
-        } => (common, changes, disks, list),
+            failing,
+        } => (common, changes, disks, list, lan && !failing),
         Answer::No { why } => return Err(why),
         a => return Err(format!("{a:?}")),
     };
@@ -325,21 +352,17 @@ async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Resu
         ahead.len() + whole.len()
     );
     let mine = own + ahead.len() + whole.len();
-    match lead::outcome(common.is_some(), mine, changes, lan) {
+    match lead::outcome(common.is_some(), mine, changes, can) {
         Outcome::Lead => {
             take_lead(st, list.term.max(term) + 1).await?;
             let e = "Servers: another server was the primary for a while, but nothing was changed there. This server \
                      has the later changes and is the primary again.";
             crate::notices::warn(st, "cluster:role", e);
         }
-        Outcome::Wait => {
-            return Err(
-                "something was changed only here, and this server reaches no PC: it waits for its cable".into(),
-            );
-        }
+        Outcome::Wait => return Ok(false),
         Outcome::Follow => give_way(st, me, common, list, ahead, whole).await?,
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Follow the primary of `list`, which has this server's changes up to `common`. `ahead`: disks that only this server

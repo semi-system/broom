@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use crate::SharedState;
+use crate::cluster::lease_now as now;
 use crate::db::{Db, Lease};
-use crate::now_secs as now;
 
 const MAGIC: [u8; 4] = [99, 130, 83, 99];
 const DISCOVER: u8 = 1;
@@ -767,8 +767,13 @@ pub(crate) fn udp(
     tokio::net::UdpSocket::from_std(s.into())
 }
 
+/// A PC that took this server's offer asks for it within this time.
+const OFFERED: std::time::Duration = std::time::Duration::from_secs(20);
+
 async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
     let mut buf = [0u8; 1500];
+    // The PCs this server made an offer to lately.
+    let mut offered: HashMap<[u8; 16], std::time::Instant> = HashMap::new();
     loop {
         let (n, from) = match sock.recv_from(&mut buf).await {
             Ok(x) => x,
@@ -780,10 +785,20 @@ async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
         let (SocketAddr::V4(_), Some(req)) = (from, parse(&buf[..n])) else {
             continue;
         };
-        // One server of a cluster answers; the others listen, for the day it is gone.
-        if !crate::cluster::answers_dhcp() {
+        // One server of a cluster answers; the others listen, for the day it is gone. An offer made in its place is kept
+        // when it comes back: it does not answer a PC that names another server.
+        offered.retain(|_, t| t.elapsed() < OFFERED);
+        let kept = req.opt(53) == Some(&[REQUEST])
+            && req.opt(54).is_some()
+            && offered.contains_key(&req.chaddr);
+        if !crate::cluster::answers_dhcp() && !kept {
             continue;
         }
+        let question = crate::dhcpwatch::of(&req);
+        if question == crate::dhcpwatch::Of::Own {
+            continue;
+        }
+        let who = req.chaddr;
         // The SQLite reads/writes of one packet run on a blocking thread, not on a runtime worker: a DHCP flood then
         // queues here instead of stalling the web, TFTP and every other task.
         let st2 = st.clone();
@@ -793,6 +808,9 @@ async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
                 cfg.for_pc(l);
             }
             let out = handle(&req, &cfg, &Store::load(&*st2.db, now()));
+            if question == crate::dhcpwatch::Of::Another {
+                return out.reply;
+            }
             if !out.log.is_empty() {
                 if out.warn {
                     tracing::warn!("{}", out.log);
@@ -807,6 +825,9 @@ async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
         .ok()
         .flatten();
         if let Some((p, dest)) = reply {
+            if p.opt(53) == Some(&[OFFER]) && offered.len() < 4096 {
+                offered.insert(who, std::time::Instant::now());
+            }
             let to = match dest {
                 Dest::Broadcast => SocketAddrV4::new(Ipv4Addr::BROADCAST, 68),
                 Dest::Unicast(a) => a,
@@ -881,7 +902,10 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
         cfg.server,
         cfg.iface.clone(),
     ))];
-    handles.extend(dhcp.map(|d| tokio::spawn(serve(d, 67, st.clone()))));
+    if let Some(d) = dhcp {
+        handles.push(tokio::spawn(serve(d, 67, st.clone())));
+        handles.push(tokio::spawn(crate::dhcpwatch::watch(st.clone())));
+    }
     // Swap in ONE step: whatever was running (also the listeners of an Apply that ran at the same time) is stopped,
     // so two Applies can never leave an extra listener behind with an old config.
     let old = std::mem::replace(&mut *st.net.lock(), handles);

@@ -548,13 +548,10 @@ fn the_menu_is_the_default() {
     assert!(!super::pc_menu(&st));
     st.db.set_config(super::PC_MENU_KEY, "1").unwrap();
     assert!(super::pc_menu(&st));
-    // With the menu on a refused boot goes back to it, as before; with it off the server is asked again.
-    assert!(
-        super::back_to_menu(&st, "no")
-            .ends_with("sleep 5\nchain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n")
-    );
+    // A refused boot goes back to the page that started it, with the menu on or off.
+    assert!(super::back_to_menu(&st, "no").ends_with("sleep 5\nexit 1\n"));
     st.db.set_config(super::PC_MENU_KEY, "0").unwrap();
-    assert!(super::back_to_menu(&st, "no").ends_with(&format!("{PAUSE}{}", ask_again())));
+    assert!(super::back_to_menu(&st, "no").ends_with(&format!("{PAUSE}{}", super::NOT_BOOTED)));
 }
 
 const S1: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 11);
@@ -598,9 +595,13 @@ fn one_server_is_asked_as_before() {
                 format!("chain --autofree --replace /boot.ipxe{Q}\n")
             );
         }
+        // An entry that failed: the menu again, in place of the script that shows it now. iPXE on a legacy BIOS hangs
+        // after some that are kept behind one another.
         assert_eq!(
             super::menu_failover("x || goto start\n".into(), one),
-            "x || goto start\n"
+            format!(
+                "x || goto ask\n:ask\nchain --autofree --replace /boot.ipxe{Q} || goto start\n"
+            )
         );
     }
 }

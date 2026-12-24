@@ -2250,6 +2250,122 @@ fn a_primary_without_its_cable_does_not_come_back() {
     });
 }
 
+/// A primary that crashes again and again, never away for half a minute: another one takes the role, and keeps it.
+#[test]
+fn a_primary_that_keeps_crashing_is_replaced() {
+    sandbox("a_primary_that_keeps_crashing_is_replaced", || {
+        let mut t = two("cl-crash");
+        t.join();
+        led_by(&t, SRV, 5);
+        // The other one has listened for long enough to know.
+        std::thread::sleep(Duration::from_secs(30));
+        for n in 1..=8 {
+            if role(&t.b) == "primary" {
+                break;
+            }
+            assert!(n < 8, "still the primary after {n} crashes");
+            until("it runs", 15, || role(&t.a) == "primary");
+            std::thread::sleep(Duration::from_secs(1));
+            t.srv_a.take().unwrap().crash();
+            t.srv_a = Some(Server::start(&t.home_a));
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        led_by(&t, SRV2, 20);
+        let said = t.b.get("/api/notices").text();
+        assert!(said.contains("keeps crashing"), "{said}");
+        add_pc(&t.b, 7);
+        t.copied(20);
+    });
+}
+
+/// The PC took the other server's offer, and the primary is back before it asked for the address: that one still
+/// gives it.
+#[test]
+fn an_offer_is_kept() {
+    sandbox("an_offer_is_kept", || {
+        let mut t = two("cl-offer");
+        t.join();
+        led_by(&t, SRV, 5);
+        let dhcp = Dhcp::open();
+        t.srv_a.take().unwrap().crash();
+        until("the other one answers", 15, || {
+            let l = dhcp.offers(MAC, 1, Duration::from_millis(300));
+            l.iter().any(|o| o.siaddr.to_string() == SRV2)
+        });
+        let ip = dhcp.exchange(DISCOVER, MAC, 2, &[]).yiaddr.octets();
+        t.srv_a = Some(Server::start(&t.home_a));
+        until("the primary answers alone", 15, || {
+            let l = dhcp.offers([2, 0, 0, 0, 9, 7], 3, Duration::from_millis(300));
+            l.len() == 1 && l[0].siaddr.to_string() == SRV
+        });
+        let from: std::net::Ipv4Addr = SRV2.parse().unwrap();
+        let r = dhcp.exchange(REQUEST, MAC, 2, &[(50, &ip), (54, &from.octets())]);
+        assert_eq!((r.msg_type(), r.yiaddr.octets()), (ACK, ip));
+    });
+}
+
+/// Both servers get new addresses while neither hears the other, and there is no direct cable.
+#[test]
+fn both_servers_move_at_once() {
+    sandbox("both_servers_move_at_once", || {
+        let mut t = two("cl-moved");
+        t.join();
+        led_by(&t, SRV, 5);
+        t.srv_a.take().unwrap().stop();
+        t.srv_b.take().unwrap().stop();
+        const NEW: [&str; 2] = ["10.99.0.4", "10.99.0.5"];
+        for (home, new) in [&t.home_a, &t.home_b].into_iter().zip(NEW) {
+            let db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
+            let set = "UPDATE config SET value=?1 WHERE key='dhcp_server_ip'";
+            assert_eq!(db.execute(set, [new]).unwrap(), 1);
+        }
+        sh(&format!(
+            "ip -n srv addr add {}/24 dev {SRV_IF}; ip -n srv2 addr add {}/24 dev {SRV_IF}
+             ip -n srv addr del {SRV}/24 dev {SRV_IF}; ip -n srv2 addr del {SRV2}/24 dev {SRV_IF}",
+            NEW[0], NEW[1]
+        ));
+        let _servers = [
+            Server::start_moved(&t.home_a, "srv", NEW[0]),
+            Server::start_moved(&t.home_b, "srv2", NEW[1]),
+        ];
+        let sign = |at| pw::sign_in_via(Http::at(at), "admin", PASSWORD).unwrap();
+        (t.a, t.b) = (sign(NEW[0]), sign(NEW[1]));
+        until("they hear each other", 30, || {
+            state_of(&t.a, NEW[1]) == "live" && state_of(&t.b, NEW[0]) == "live"
+        });
+        assert_eq!(role(&t.a), "primary");
+        add_pc(&t.a, 3);
+        t.copied(10);
+    });
+}
+
+/// A server left while the primary was off, and somebody turned its DHCP server on: both say that there are two.
+#[test]
+fn two_dhcp_servers_are_noticed() {
+    sandbox("two_dhcp_servers_are_noticed", || {
+        let mut t = two("cl-dhcp");
+        t.join();
+        led_by(&t, SRV, 5);
+        t.srv_a.take().unwrap().stop();
+        ok(&t.b, "/api/cluster/leave", json!({}));
+        let on = json!({"mode": "full", "iface": SRV_IF, "server_ip": SRV2, "netmask": "255.255.255.0",
+            "range_start": "10.99.0.100", "range_end": "10.99.0.200", "lease": "12h"});
+        ok(&t.b, "/api/dhcp", on);
+        t.srv_a = Some(Server::start(&t.home_a));
+        t.a = login();
+        for (h, other) in [(&t.a, SRV2), (&t.b, SRV)] {
+            until("two DHCP servers", 40, || {
+                let said = h.get("/api/notices").text();
+                said.contains("Another DHCP server") && said.contains(other)
+            });
+        }
+        let leases = shared(&t.home_a)
+            .into_iter()
+            .filter(|l| l.starts_with("leases"));
+        assert_eq!(leases.count(), 0, "the question took no address");
+    });
+}
+
 /// The primary's cable to the PCs is out, and the two servers still hear each other over the direct one.
 #[test]
 fn a_primary_without_its_cable_is_replaced() {

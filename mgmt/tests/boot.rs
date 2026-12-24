@@ -229,7 +229,7 @@ fn linux_client_boots() {
         }
         assert!(asked("ubu").contains("kernel "), "what it was handed");
         assert!(
-            !asked("other").contains("kernel ") && asked("other").contains("/boot.ipxe?"),
+            !asked("other").contains("kernel ") && asked("other").ends_with("\nexit 1\n"),
             "another entry asked for by hand: refused, back to the server's choice"
         );
         let cap = anon

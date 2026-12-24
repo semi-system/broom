@@ -23,6 +23,7 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
         room: 60,
         leaving: false,
         led: false,
+        now: 0,
         version: "2026-12-24".into(),
     }
 }
@@ -349,4 +350,61 @@ fn the_last_word_of_a_primary() {
     t.pass(&mut p, 500);
     heard(&mut p, beat("a", 6, 2, Link::Lan));
     assert_eq!(p.back("a"), Some(Duration::from_millis(500)));
+}
+
+#[test]
+fn one_that_crashes_again_and_again_is_told_from_one_that_restarts() {
+    let (mut t, mut p) = Now::new();
+    let start = |p: &mut Peers, t: &mut Now, n: u64, goodbye: bool| {
+        heard(p, beat("a", n, 1, Link::Lan));
+        t.pass(p, 5000);
+        let leaving = Beat {
+            leaving: goodbye,
+            ..beat("a", n, 2, Link::Lan)
+        };
+        heard(p, leaving);
+        t.pass(p, 1000);
+    };
+    for n in 1..=9 {
+        start(&mut p, &mut t, n, true);
+    }
+    assert!(!p.failing("a"), "each one was announced");
+    for n in 10..=12 {
+        assert!(!p.failing("a"));
+        start(&mut p, &mut t, n, false);
+    }
+    heard(&mut p, beat("a", 13, 1, Link::Lan));
+    assert!(p.failing("a"));
+    assert!(!p.primary_heard(), "not one that others can count on");
+    for n in 2..300 {
+        heard(&mut p, beat("a", 13, n, Link::Lan));
+        t.pass(&mut p, 1000);
+    }
+    assert!(!p.failing("a"), "it has been up for five minutes");
+    assert!(p.primary_heard() && !p.twin("a"));
+}
+
+/// The disk of a server was copied, and both machines run.
+#[test]
+fn two_servers_of_one_name() {
+    let (mut t, mut p) = Now::new();
+    // Each one goes above the other's number when it hears of it (`Beat::heard`).
+    for n in 0..10 {
+        heard(&mut p, beat("a", 100 + n, 2 * n, Link::Lan));
+        heard(&mut p, beat("a", 50 + n, 2 * n + 1, Link::Lan));
+        t.pass(&mut p, 1000);
+    }
+    assert!(p.twin("a") && !p.failing("a"));
+    t.pass(&mut p, 130_000);
+    assert!(!p.twin("a"), "one of them is off");
+}
+
+#[test]
+fn somebody_was_heard_over_the_pcs_network() {
+    let (mut t, mut p) = Now::new();
+    heard(&mut p, beat("a", 5, 1, Link::Direct));
+    assert!(!p.met(Duration::from_secs(9)));
+    heard(&mut p, beat("a", 5, 1, Link::Lan));
+    t.pass(&mut p, 5000);
+    assert!(p.met(Duration::from_secs(9)) && !p.met(Duration::from_secs(4)));
 }

@@ -125,7 +125,7 @@ fn wimboot_script_boots_plain_winpe() {
         "startnet.cmd?t=abc123&ip=${net0/ip}&mask=${net0/netmask}&gw=${net0/gateway} startnet.cmd || goto failed"
     ));
     assert!(s.contains("boot || goto failed\n:failed\n"));
-    assert!(s.ends_with("chain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n"));
+    assert!(s.ends_with("\nexit 1\n"));
 }
 
 #[test]
