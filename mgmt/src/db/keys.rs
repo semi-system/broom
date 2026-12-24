@@ -76,6 +76,8 @@ const KEYS: [(Kind, &[&str]); 3] = [
     (
         Kind::Server,
         &[
+            // Which cluster this server is in, and as whom.
+            "cluster",
             "dhcp_server_ip",
             "dhcp_iface",
             "volumes",

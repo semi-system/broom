@@ -11,6 +11,7 @@ mod auth;
 mod bench;
 mod boot;
 mod capture;
+mod cluster;
 mod conncap;
 mod db;
 mod dedup;
