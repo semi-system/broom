@@ -576,7 +576,7 @@ pub async fn run(st: SharedState) {
         // gives it back whenever programs need it.
         let (mt, ma) = (mem_total(), meminfo("MemAvailable:"));
         let ram_used = mt.saturating_sub(ma);
-        let ram = (mt > 0).then(|| 100.0 * ram_used as f64 / mt as f64);
+        let ram = (mt > 0).then_some(100.0 * ram_used as f64 / mt as f64);
         let cache = meminfo("Cached:") + meminfo("Buffers:");
 
         let net1 = iface.as_deref().and_then(net_bytes);
