@@ -53,3 +53,8 @@ Games and large software go on shared disks every Windows PC mounts as a drive.
 The same name replaces the package. Assign it by hardware ID, group or all machines; a change is installed once into
 each PC's driver layer (one extra restart). Packages marked **network card** are also given to Windows PE by
 [Add hardware](diskless.md#add-hardware).
+
+**Common network cards → Download and install** adds the signed drivers of Realtek RTL8111/8168, 8125, 8126, 8127 and
+Intel I217, I218, I219, I225, I226: the server downloads them from Microsoft's Update Catalog and checks their sha256.
+PCs that boot from their SSD and have one of these cards install the driver at their next boot (one extra restart). A
+server without internet: upload a `.zip` as above.

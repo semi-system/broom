@@ -203,7 +203,8 @@ Upload the powered-off VM folder (only `.vmx` / `.vmdk` are sent, in parallel ch
   it **BASE**; don't leave it on for guests.
 - **Drivers** (Drivers page): packages matched by hardware ID, group or "all machines". A changed set is installed
   once into a driver layer over the base (one extra restart); later boots start with it. Two packages for the same
-  device: Windows picks (best match, then newest `DriverVer`).
+  device: Windows picks (best match, then newest `DriverVer`). *Common network cards* downloads the signed drivers of
+  common Realtek and Intel cards from Microsoft's Update Catalog into the library (the server needs internet).
 - **iSCSI disks** (iSCSI Disks page): game libraries on the server, mounted read-only under a drive letter, writes
   kept on the PC's SSD until reboot. Update one in a session of the **Maintenance** page (a PC as its update machine,
   or the VM on the server): install, shut down, **Save**: a new version, picked up by each PC at its next boot.
