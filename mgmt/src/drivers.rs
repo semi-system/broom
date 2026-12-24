@@ -43,7 +43,7 @@ fn upload_dir(name: &str) -> PathBuf {
 }
 
 /// What the stage downloads: /tftp/broom-drivers/<name>.tar.gz.
-fn tar_path(name: &str) -> PathBuf {
+pub(crate) fn tar_path(name: &str) -> PathBuf {
     crate::tftp_dir()
         .join("broom-drivers")
         .join(format!("{name}.tar.gz"))

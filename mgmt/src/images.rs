@@ -284,7 +284,7 @@ async fn rollback(
     let img = image_of(&st, b.id)?;
     let version = b.version;
     spawn_job(&st, img.name.clone(), "rollback", move |st, name, steps| {
-        let disk_target = img.os == "linux" && img.cache_mode != "zram";
+        let disk_target = crate::publish::from_disk(st, &img);
         let in_use = || {
             Err::<(), String>(
                 "clients are connected; rolling back replaces the shared disk golden they are reading. \
@@ -694,7 +694,7 @@ fn spawn_publish(
             if let Some(img) = st
                 .db
                 .image_by_name(name)?
-                .filter(|i| i.os == "linux" && i.cache_mode != "zram")
+                .filter(|i| crate::publish::from_disk(st, i))
                 && crate::publish::image_in_use(st, &img.name)
             {
                 return Err("clients are connected to this disk-cache image — shut them down (or set it to zram cache), \

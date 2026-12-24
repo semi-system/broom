@@ -2,7 +2,7 @@
 // its own process in its own network namespace; a third one is the PCs' side.
 mod common;
 
-use common::clients::{ACK, DISCOVER, Dhcp, Http, OFFER, REQUEST};
+use common::clients::{ACK, DISCOVER, Dhcp, Http, Iscsi, OFFER, REQUEST};
 use common::*;
 
 use serde_json::{Value, json};
@@ -905,5 +905,279 @@ fn a_secondary_is_read_only() {
         assert_eq!(t.b.post("/api/cluster/leave", &json!({})).status, 200);
         add_pc(&t.b, 5);
         assert_eq!(t.b.get("/api/auth/status").json()["primary"], Value::Null);
+    });
+}
+
+// ---------- disks ----------
+
+fn ok(h: &Http, path: &str, body: Value) -> Value {
+    let r = h.post(path, &body);
+    assert_eq!(r.status, 200, "{path}: {}", r.text());
+    r.json()
+}
+
+/// A golden made of a file that is in its folder already.
+fn golden(h: &Http, home: &Home, name: &str, disk: &[u8]) {
+    let img = home.0.join(format!("goldens/{name}/golden.img"));
+    std::fs::create_dir_all(img.parent().unwrap()).unwrap();
+    std::fs::write(&img, disk).unwrap();
+    ok(
+        h,
+        "/api/diskless/golden",
+        json!({"name": name, "os": "windows", "size_gb": 16, "groups": []}),
+    );
+}
+
+/// What `h` says of `name` on the server at `addr`.
+fn on(h: &Http, name: &str, addr: &str) -> Value {
+    let c = cluster(h);
+    let server = |s: &&Value| s["addr"] == addr;
+    let id = &c["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(server)
+        .unwrap()["id"];
+    let l = c["disks"].as_array().unwrap().iter();
+    l.filter(|d| d["name"] == name)
+        .flat_map(|d| d["on"].as_array().unwrap())
+        .find(|o| o["server"] == *id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn has(h: &Http, name: &str, addr: &str) -> bool {
+    on(h, name, addr)["ok"] == true
+}
+
+/// `data` is what the disk `target` of the server at `to` begins with.
+fn reads(to: &str, target: &str, data: &[u8]) {
+    let mut d =
+        Iscsi::login_at(to, target).unwrap_or_else(|e| panic!("{target} at {to}: refused {e:?}"));
+    for (i, want) in data.chunks(256 << 10).enumerate() {
+        let lba = (i * (256 << 10) / 512) as u32;
+        let got = d.read(lba, (want.len() / 512) as u16);
+        assert!(got == want, "{target} at {to}: LBA {lba}");
+    }
+}
+
+/// The first `n` bytes of a disk's file.
+fn head(p: &std::path::Path, n: usize) -> Vec<u8> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    let f = std::fs::File::open(p).unwrap();
+    f.take(n as u64).read_to_end(&mut b).unwrap();
+    b
+}
+
+/// What every disk's target name begins with: the same on both servers of a cluster.
+fn iqn(home: &Home) -> String {
+    let db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let get = "SELECT value FROM config WHERE key = 'iqn_base'";
+    db.query_row(get, [], |r| r.get(0)).unwrap()
+}
+
+/// PC `pc` updates the games disk `name`: `data` at its start becomes a new version.
+fn save_games(h: &Http, iqn: &str, pc: &Pc, id: i64, name: &str, ver: u64, data: &[u8]) {
+    ok(h, "/api/games/update", json!({"name": name, "id": id}));
+    let mut d = Iscsi::login_from(pc.ip, &format!("{iqn}:games-{name}.g{ver}")).unwrap();
+    for (i, b) in data.chunks(64 << 10).enumerate() {
+        d.write(i as u32 * 128, b);
+    }
+    drop(d);
+    until("the update saved", 10, || {
+        h.post("/api/games/save", &json!({"name": name})).status == 200
+    });
+    ok(h, "/api/games/update", json!({"name": name, "id": null}));
+}
+
+/// Everything PCs boot from is on the second server too, under the same names, and follows what is done on the first.
+#[test]
+fn disks_reach_the_other_server() {
+    sandbox("disks_reach_the_other_server", || {
+        let mut t = two("cluster-disks");
+        let pcs = add_pcs(1);
+        let id = ok(
+            &t.a,
+            "/api/machines",
+            json!({"mac": pcs[0].mac, "ip": pcs[0].ip.to_string(), "hostname": "pc01"}),
+        )["id"]
+            .as_i64()
+            .unwrap();
+        let iqn = iqn(&t.home_a);
+        let w11 = pattern(3 << 20, 7);
+        golden(&t.a, &t.home_a, "w11", &w11);
+        ok(
+            &t.a,
+            "/api/games/disk",
+            json!({"name": "steam", "size_gb": 1, "letter": "G"}),
+        );
+        let one = pattern(1 << 20, 3);
+        save_games(&t.a, &iqn, &pcs[0], id, "steam", 0, &one);
+        let linux = linux_golden(&t.home_a.0);
+        publish_golden(&t.a, "ubuntu", &linux);
+        let iso = pattern(300_001, 9);
+        ok(
+            &t.a,
+            "/api/diskless/iso/upload-start",
+            json!({"name": "setup.iso", "os": "windows"}),
+        );
+        let n = iso.len();
+        let up = format!("/api/diskless/iso/upload-chunk?name=setup.iso&offset=0&total={n}");
+        assert_eq!(t.a.put(&up, &iso).status, 200);
+        ok(
+            &t.a,
+            "/api/diskless/iso/upload-done",
+            json!({"name": "setup.iso", "os": "windows"}),
+        );
+        t.join();
+
+        for name in ["w11", "steam", "ubuntu", "setup.iso"] {
+            until(&format!("{name} on the second server"), 60, || {
+                has(&t.a, name, SRV2)
+            });
+            assert!(has(&t.b, name, SRV2), "{name}: said on the second one too");
+        }
+        // A disk of the second server is the first one's, to the byte.
+        for v in 0..=1 {
+            let data = if v == 1 { &one[..] } else { &[0; 1 << 20][..] };
+            reads(SRV2, &format!("{iqn}:games-steam.g{v}"), data);
+        }
+        let img = t.home_b.0.join("goldens/w11/golden.img");
+        assert!(head(&img, w11.len()) == w11, "the golden");
+        assert_eq!(
+            std::fs::read(t.home_b.0.join("isos/setup.iso")).unwrap(),
+            iso
+        );
+        let files = |h: &Home| {
+            let mut l: Vec<_> = ["tftp/broom/ubuntu", "images/ubuntu"]
+                .iter()
+                .flat_map(|d| std::fs::read_dir(h.0.join(d)).unwrap().flatten())
+                .filter(|e| e.path().is_file() && e.file_name() != "image.sha256")
+                .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap()))
+                .collect();
+            l.sort();
+            l
+        };
+        assert!(files(&t.home_a) == files(&t.home_b), "the hybrid image");
+        reads(SRV2, &format!("{iqn}:ubuntu.g1"), &linux.disk);
+
+        // Another version, saved while a PC of the second server uses the one before.
+        let mut old = Iscsi::login_at(SRV2, &format!("{iqn}:games-steam.g1")).unwrap();
+        let two = pattern(1 << 20, 5);
+        save_games(&t.a, &iqn, &pcs[0], id, "steam", 1, &two);
+        until("the new version", 30, || {
+            on(&t.a, "steam", SRV2)["ver"] == 2
+        });
+        reads(SRV2, &format!("{iqn}:games-steam.g2"), &two);
+        assert!(old.read(0, 512) == one[..256 << 10], "it keeps its own");
+        drop(old);
+
+        // What was deleted on the first goes here too.
+        ok(&t.a, "/api/games/delete", json!({"name": "steam"}));
+        ok(
+            &t.a,
+            "/api/diskless/iso/delete",
+            json!({"name": "setup.iso"}),
+        );
+        until("both gone", 30, || {
+            !t.home_b.0.join("games/steam").exists() && !t.home_b.0.join("isos/setup.iso").exists()
+        });
+        assert!(has(&t.a, "w11", SRV2), "{}", cluster(&t.a)["disks"]);
+
+        // A version made while the second server is off stays on the first until it has it.
+        ok(
+            &t.a,
+            "/api/games/disk",
+            json!({"name": "epic", "size_gb": 1, "letter": "H"}),
+        );
+        until("the new disk", 30, || has(&t.a, "epic", SRV2));
+        t.srv_b.take().unwrap().crash();
+        save_games(&t.a, &iqn, &pcs[0], id, "epic", 0, &one);
+        save_games(&t.a, &iqn, &pcs[0], id, "epic", 1, &two);
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        until("both versions", 30, || has(&t.a, "epic", SRV2));
+        assert!(t.home_b.0.join("games/epic/layer-1/blocks").exists());
+        reads(SRV2, &format!("{iqn}:games-epic.g2"), &two);
+
+        // The first server dead, the second started anew: it serves all of it by itself.
+        t.srv_a.take().unwrap().crash();
+        t.srv_b.take().unwrap().crash();
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        until("the image served", 20, || {
+            Iscsi::login_at(SRV2, &format!("{iqn}:ubuntu.g1")).is_ok()
+        });
+        reads(SRV2, &format!("{iqn}:ubuntu.g1"), &linux.disk);
+        reads(SRV2, &format!("{iqn}:games-epic.g2"), &two);
+    });
+}
+
+/// A server killed while it copies a disk: nothing half-made is served, and the copy goes on after the start.
+#[test]
+fn a_copy_cut_off_goes_on() {
+    sandbox("a_copy_cut_off_goes_on", || {
+        let mut t = two("cluster-cut");
+        // 400 MB, every 8 MB of them another data.
+        let mut disk = Vec::with_capacity(400 << 20);
+        let piece = pattern(8 << 20, 1);
+        for i in 0..50u8 {
+            disk.extend(piece.iter().map(|b| b ^ i));
+        }
+        golden(&t.a, &t.home_a, "w11", &disk);
+        t.join();
+        let img = t.home_b.0.join("goldens/w11/golden.img");
+        let mut cut = 0;
+        until("the whole golden", 120, || {
+            let o = on(&t.a, "w11", SRV2);
+            assert!(o["ok"] != true || img.exists(), "said to be whole: {o}");
+            use std::os::unix::fs::MetadataExt;
+            let half = std::fs::metadata(img.with_file_name("copy").join("golden.img"));
+            if cut < 2 && half.is_ok_and(|m| m.blocks() * 512 > (cut + 1) * (50 << 20)) {
+                cut += 1;
+                t.srv_b.take().unwrap().crash();
+                assert!(!img.exists(), "cut off in the middle");
+                t.srv_b = Some(Server::start_second(&t.home_b));
+            }
+            o["ok"] == true
+        });
+        assert_eq!(cut, 2, "it was seen copying");
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), 16 << 30);
+        assert!(head(&img, disk.len()) == disk, "the same data");
+        assert!(!img.with_file_name("copy").exists(), "nothing left over");
+    });
+}
+
+/// A golden and an ISO of the same names as the cluster's: the joining server's own are set aside, not lost.
+#[test]
+fn what_a_server_had_before_is_kept() {
+    sandbox("what_a_server_had_before_is_kept", || {
+        let mut t = two("cluster-aside");
+        let (theirs, own) = (pattern(1 << 20, 1), pattern(1 << 20, 2));
+        golden(&t.a, &t.home_a, "w11", &theirs);
+        // Files the database of the second does not know (a server with goldens of its own cannot join): it was in
+        // another cluster, or its database is a new one.
+        for name in ["w11", "mine"] {
+            let d = t.home_b.0.join("goldens").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("golden.img"), &own).unwrap();
+        }
+        t.join();
+        until("the cluster's golden", 60, || has(&t.a, "w11", SRV2));
+        let dir = t.home_b.0.join("goldens");
+        assert!(head(&dir.join("w11/golden.img"), 1 << 20) == theirs);
+        let kept: Vec<_> = std::fs::read_dir(dir.join(".aside"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("golden.img"))
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(head(&kept[0], 1 << 20) == own, "its own is still there");
+        assert!(
+            head(&dir.join("mine/golden.img"), 1 << 20) == own,
+            "one the cluster does not have stays where it was"
+        );
+        let n = t.b.get("/api/notices").text();
+        assert!(n.contains(".aside"), "said to the admin: {n}");
     });
 }

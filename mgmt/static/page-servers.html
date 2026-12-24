@@ -1,7 +1,7 @@
 <section id="page-servers">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-4"><h1 class="h4 mb-0 me-auto" data-i18n="servers">Servers</h1>
     <button class="btn btn-sm btn-outline-secondary" data-click="loadServers" title="Refresh" data-i18n-title="refresh" aria-label="Refresh" data-i18n-aria-label="refresh"><svg class="ic" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
-  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. For now images are not copied, and no server takes over from another yet.</p>
+  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. No server takes over from another yet.</p>
   <div class="alert alert-danger" id="sv_trouble" role="alert" hidden></div>
   <div class="row g-3 mb-3" id="sv_alone" hidden>
   <div class="col-lg-6"><div class="card card-body h-100">
@@ -31,6 +31,12 @@
       <button class="btn btn-sm btn-outline-danger" id="sv_leave" data-click="svLeave" data-i18n="leave_the_cluster">Leave the cluster</button>
       <span id="sv_msg" class="msg"></span>
     </div>
+  </div>
+  <div class="card card-body mb-3" id="sv_disks" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="sv_disks">Disks on each server</h2>
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0">
+      <thead><tr><th data-i18n="sv_kind">Kind</th><th data-i18n="name">Name</th><th data-i18n="servers">Servers</th><th></th></tr></thead>
+      <tbody></tbody></table></div>
   </div>
   <div class="card card-body mb-3" id="sv_codebox" hidden>
     <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="code_for_the_new_server">Code for the new server</h2>

@@ -233,8 +233,7 @@ pub fn publish(
         match crate::goldenram::set_ram(st, name, true) {
             Ok(()) => cache = "RAM",
             Err(e) => {
-                tracing::warn!("image {name}: golden not loaded into RAM ({e}) → cache_mode=disk");
-                let _ = st.db.set_cache_mode(id, "disk");
+                crate::publish::ram_refused(st, id, name, &e);
                 cache = "disk (RAM refused: see the log)";
             }
         }

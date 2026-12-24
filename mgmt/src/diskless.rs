@@ -40,6 +40,7 @@ use std::path::PathBuf;
 
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise, ok};
+use crate::cluster::files::{Kind, away, keep_from};
 use crate::db::Machine;
 use crate::iscsid::golden;
 use crate::machines::{clean_groups, for_group, machine_by_id, who};
@@ -270,13 +271,18 @@ fn configs(st: &SharedState) -> Result<Vec<golden::Config>, String> {
     // (most bytes one machine may hold per disk and session, % of the drive kept free): see "room" below.
     let room = (pc_gb(st) << 30, free_pct(st));
     let limits = group_limits(st);
+    let retain = crate::pins::keep(st);
     let mut out = Vec::new();
     for g in goldens(st) {
         let path = golden_img(st, &g.name)?;
-        if !path.exists() {
+        if !path.exists() || away(Kind::Golden, &g.name) {
             continue;
         }
-        let maint = g.maint.and_then(|id| all.iter().find(|m| m.id == id));
+        // Maintenance is the primary's.
+        let maint = g
+            .maint
+            .filter(|_| !crate::cluster::secondary())
+            .and_then(|id| all.iter().find(|m| m.id == id));
         // "Add hardware" (onboard.rs) running: its VM on this server writes the golden, through 127.0.0.1 (no LAN
         // host can send from the loopback address).
         // Same for the maintenance VM (vmmaint.rs, Maintenance page).
@@ -301,9 +307,15 @@ fn configs(st: &SharedState) -> Result<Vec<golden::Config>, String> {
                 update_key,
                 ram: g.ram,
                 reserve: crate::publish::ram_reserve(st),
-                retain: crate::pins::keep(st),
+                retain,
                 min_free_pct: crate::pins::min_free_pct(st),
-                keep_from: crate::pins::keep_from(&g.pins),
+                keep_from: keep_from(
+                    st,
+                    Kind::Golden,
+                    &g.name,
+                    crate::pins::keep_from(&g.pins),
+                    retain,
+                ),
             },
             dir: wb.join(&g.name).to_string_lossy().into(),
             machines: targets_of(&g, &all)

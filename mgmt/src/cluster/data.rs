@@ -47,7 +47,7 @@ pub(super) fn reset() {
     *HEAD.lock() = Head::default();
 }
 
-async fn blocking<R: Send + 'static>(
+pub(super) async fn blocking<R: Send + 'static>(
     st: &SharedState,
     f: impl FnOnce(&SharedState) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
@@ -247,6 +247,7 @@ async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong>
     let keys = match ask(me, || Ask::Changes(after))
         .await
         .map_err(Wrong::Unreachable)?
+        .0
     {
         Answer::Changes(l) if l.is_empty() => return Ok(()),
         Answer::Changes(l) => blocking(st, move |st| {
@@ -301,7 +302,7 @@ pub(super) async fn report(st: SharedState, me: Arc<Identity>) {
             if upto == 0 {
                 return Ok(false);
             }
-            match ask(&me, || Ask::Reports(list)).await? {
+            match ask(&me, || Ask::Reports(list)).await?.0 {
                 Answer::Ok => blocking(&st, move |st| st.db.outbox_done(upto)).await?,
                 a => return Err(format!("{a:?}")),
             }
@@ -322,22 +323,28 @@ pub(super) async fn report(st: SharedState, me: Arc<Identity>) {
     }
 }
 
-/// Ask the primary, at the first of its addresses that answers.
-async fn ask(me: &Identity, what: impl FnOnce() -> Ask) -> Result<Answer, String> {
-    let (pin, to) = {
+/// Ask the primary, at the first of its addresses that answers. → its answer, and whether it came over the direct
+/// cable.
+pub(super) async fn ask(
+    me: &Identity,
+    what: impl FnOnce() -> Ask,
+) -> Result<(Answer, bool), String> {
+    let (pin, to, cable) = {
         let g = LIVE.lock();
         let l = g.as_ref().ok_or(super::NOT_IN)?;
         if l.cluster.role() == Role::Primary {
             return Err("this server is the primary".into());
         }
-        super::primary_at(l).ok_or("the primary is not in the list")?
+        let (pin, to) = super::primary_at(l).ok_or("the primary is not in the list")?;
+        let p = l.cluster.member(&l.cluster.primary);
+        (pin, to, p.and_then(|p| p.link))
     };
     let what = what();
     let mut wrong = String::new();
     for a in to {
         let ask = what.clone();
         match link::call(me, (a, PORT).into(), Some(pin), |_| ask).await {
-            Ok((a, _)) => return Ok(a),
+            Ok((answer, _)) => return Ok((answer, Some(a) == cable)),
             Err(e) => wrong = e,
         }
     }

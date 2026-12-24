@@ -15,6 +15,13 @@ function svData(s){if(s.primary)return '';
   const [c,text]=s.behind==null?['secondary',_t('sv_data_unknown','not known')]:s.behind<0?['warning',_t('sv_copying','copying')]:
     s.behind?['warning',_t('sv_behind','changes missing:')+' '+s.behind]:['success',_t('sv_up_to_date','up to date')];
   return `<span class="badge text-bg-${esc(c)}">${esc(text)}</span>`;}
+// Goldens, disks, images...: which servers have each, and why one does not (cluster/files.rs).
+const SV_KIND={golden:()=>_t('sv_k_golden','Diskless golden'),games:()=>_t('sv_k_games','iSCSI disk'),image:()=>_t('sv_k_image','Image'),iso:()=>_t('sv_k_iso','ISO file'),driver:()=>_t('sv_k_driver','Driver package')};
+function svLate(on){return on.filter(o=>!o.ok).map(o=>{const s=svById(o.server),t=o.pct!=null?_t('sv_copying','copying')+' '+o.pct+' %':o.why||(o.ver!=null?_t('sv_older','older version'):_t('sv_missing','not there yet'));
+  return `<div class="small ${o.why&&o.pct==null?'text-danger-emphasis':'text-body-secondary'}"><b>${esc(s?.name||'')}</b>: ${esc(t)}</div>`;}).join('');}
+function svDisk(d){const ok=d.on.filter(o=>o.ok).length,all=d.on.length;
+  return `<tr><td>${esc((SV_KIND[d.kind]||SV_KIND.golden)())}</td><td class="mono">${esc(d.name)}${d.ver?' <span class="text-body-secondary">g'+esc(d.ver)+'</span>':''}</td>
+    <td><span class="badge text-bg-${ok===all?'success':'warning'}">${esc(_t('sv_on','on')+' '+ok+' / '+all)}</span></td><td>${svLate(d.on)}</td></tr>`;}
 const ago=s=>s<120?s+' s':s<7200?Math.floor(s/60)+' min':Math.floor(s/3600)+' h';
 function svLink(s){if(!s.link)return '';
   const up=s.me?null:s.link_ago!=null&&s.link_ago<6;
@@ -29,7 +36,7 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   $('sv_codebox').hidden=!svCode;
   if(svCode){$('sv_codetext').textContent=svCode;
     $('sv_codeleft').textContent=_t('sv_code_help','On the new server: Servers page, Join a cluster, with this address and this code:')+' '+d.addr+' · '+_t('sv_minutes_left','minutes left:')+' '+Math.ceil(d.code_left/60);}
-  if(!d.in){svClose();return;}
+  if(!d.in){$('sv_disks').hidden=true;svClose();return;}
   $('sv_more').hidden=!lead;$('sv_primary').hidden=lead;
   $('sv_leave').hidden=lead&&others.length>0;
   const p=d.servers.find(s=>s.primary);
@@ -40,6 +47,9 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
     <td>${s.primary?'<span class="badge text-bg-primary">'+esc(_t('primary','primary'))+'</span>':esc(_t('secondary','secondary'))}</td>
     <td>${svState(s)}</td><td>${svData(s)}</td><td>${svLink(s)}</td><td>${s.state==='live'?esc(s.pcs):''}</td><td class="mono small">${esc(s.version)}</td>
     <td>${lead?`<div class="d-flex gap-1"><button class="btn btn-sm btn-outline-secondary" ${act('svEdit',s.id)}>${esc(_t('edit','Edit'))}</button>${s.me?'':` <button class="btn btn-sm btn-outline-danger" ${act('svRemove',s.id)}>${esc(_t('remove','Remove'))}</button>`}</div>`:''}</td></tr>`).join('');
+  const disks=d.servers.length>1?d.disks||[]:[];
+  $('sv_disks').hidden=!disks.length;
+  document.querySelector('#sv_disks tbody').innerHTML=disks.map(svDisk).join('');
   if(svEditId&&!svById(svEditId))svClose();}
 async function svInvite(){try{const r=await j('/api/cluster/invite',mk({}));svCode=r.code;}catch(e){toast(e.message,true);}loadServers();}
 async function svJoin(){const m=document.getElementById('sv_jmsg'),b=document.getElementById('sv_join'),body={addr:v('sv_addr'),code:v('sv_code')};

@@ -861,7 +861,7 @@
   "address_on_the_direct_cable": "Địa chỉ trên dây nối thẳng (để trống = không có)",
   "sv_direct_cable": "Dây nối thẳng",
   "sv_pcs": "Số máy",
-  "sv_what_it_does": "Nhiều server Broom cho một phòng máy. Server nào cũng có danh sách máy, cài đặt và tài khoản của server chính. Hiện image chưa được sao chép, và chưa có server nào tự tiếp quản server khác.",
+  "sv_what_it_does": "Nhiều server Broom cho một phòng máy. Server nào cũng có danh sách máy, cài đặt và tài khoản của server chính. Các đĩa mà máy trạm khởi động được sao chép sang từng server. Hiện chưa có server nào tự tiếp quản server khác.",
   "sv_add_help": "Server này thành server chính: nó cấp DHCP cho phòng máy. Bấm nút, rồi nhập mã ở trang Các server của server kia.",
   "sv_join_help": "Server này thành server phụ: nhận danh sách máy, cài đặt và tài khoản của server chính, và DHCP của nó tắt. Cơ sở dữ liệu hiện có được giữ lại trong một file.",
   "sv_weight_help": "Khi cần thay thế, server có trọng số cao hơn được chọn trước. Dây nối thẳng giữa các server là một mạng riêng; mỗi server cần một địa chỉ trên mạng đó.",
@@ -887,5 +887,15 @@
   "sv_behind": "thay đổi còn thiếu:",
   "sv_up_to_date": "đã đủ",
   "sv_follows": "Đây là server phụ. Nó hiển thị dữ liệu của server chính; muốn thay đổi thì làm ở server chính.",
-  "sv_keeps": "Cơ sở dữ liệu hiện có được giữ trong thư mục Broom, tên file:"
+  "sv_keeps": "Cơ sở dữ liệu hiện có được giữ trong thư mục Broom, tên file:",
+  "sv_disks": "Đĩa trên từng server",
+  "sv_kind": "Loại",
+  "sv_on": "có trên",
+  "sv_older": "bản cũ hơn",
+  "sv_missing": "chưa có",
+  "sv_k_golden": "Golden không ổ cứng",
+  "sv_k_games": "Đĩa iSCSI",
+  "sv_k_image": "Image",
+  "sv_k_iso": "File ISO",
+  "sv_k_driver": "Gói driver"
 }

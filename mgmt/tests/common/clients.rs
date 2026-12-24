@@ -462,6 +462,12 @@ impl Iscsi {
         Iscsi::login_on(s, target)
     }
 
+    /// The same at the server at `to` (`two_servers`).
+    pub fn login_at(to: &str, target: &str) -> Result<Iscsi, (u8, u8)> {
+        let s = TcpStream::connect((to, 3260)).unwrap_or_else(|e| panic!("connect {to}:3260: {e}"));
+        Iscsi::login_on(s, target)
+    }
+
     /// Logged in, or None (nothing listening yet, or refused).
     pub fn try_login(target: &str) -> Option<Iscsi> {
         Iscsi::login_on(TcpStream::connect((SRV, 3260)).ok()?, target).ok()

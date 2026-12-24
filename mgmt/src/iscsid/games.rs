@@ -487,6 +487,15 @@ impl Registry {
                     if !s.cfg.ram {
                         to_file(s)?;
                     }
+                    // Versions another server saved, copied here since (mgmt, cluster/files.rs).
+                    while s.update_users == 0 && layer_dir(&dir, s.ver + 1).is_dir() {
+                        let ov = Arc::new(open_layer(&dir, s.ver + 1, size)?);
+                        s.ver += 1;
+                        s.layers.push(Layer { ver: s.ver, ov });
+                        s.update = None;
+                        s.old_idle = Instant::now();
+                        tracing::info!("{} {name}: version g{} ready (a copy)", self.what, s.ver);
+                    }
                 }
                 _ => {
                     let lun = open_lun(&cfg)?;

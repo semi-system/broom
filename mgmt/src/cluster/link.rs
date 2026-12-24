@@ -2,6 +2,7 @@
 // own, known to the other by its SHA-256 since the joining (names, issuers and dates mean nothing here). One request and
 // its answer per connection: 4 bytes of length, then JSON.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -10,6 +11,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
+use super::copy::{self, Mine, Part};
+use super::files::{Have, Item, What};
 use super::state::List;
 use crate::db::{Dump, Entry, Head, Report};
 
@@ -87,6 +90,10 @@ pub enum Ask {
     Changes(Head),
     /// What PCs told the caller.
     Reports(Vec<Report>),
+    /// The disks and images the primary has; `have`: what the caller has.
+    Things { have: Vec<Have> },
+    /// A piece of one file of them.
+    Part { what: What, mine: Mine },
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -106,6 +113,13 @@ pub enum Answer {
     Changes(Vec<Entry>),
     /// All shared data: the caller's is too old, or another history.
     Copy(Dump),
+    Things {
+        list: Vec<Item>,
+        /// What each server has.
+        have: HashMap<String, Vec<Have>>,
+    },
+    /// Its bytes come behind the JSON.
+    Part(Part),
     No {
         why: String,
     },
@@ -231,7 +245,18 @@ pub async fn call(
         .await?;
         // A server that dies meanwhile is noticed soon; a long answer has its time.
         let n = within(HOLD + TIMEOUT, length(&mut s, MAX_ANSWER)).await?;
-        let a = within(TRANSFER, body(&mut s, n)).await?;
+        let mut a = within(TRANSFER, body(&mut s, n)).await?;
+        if let Answer::Part(p) = &mut a {
+            if p.len as u64 > copy::PIECE * copy::BLOCK {
+                return Err("a piece that is too long".into());
+            }
+            p.bytes = vec![0; p.len];
+            within(TRANSFER, async {
+                let r = s.read_exact(&mut p.bytes).await;
+                r.map(|_| ()).map_err(|e| e.to_string())
+            })
+            .await?;
+        }
         let _ = s.shutdown().await;
         Ok::<_, String>((a, theirs))
     };
@@ -286,7 +311,14 @@ pub fn serve<F: Future<Output = Answer> + Send + 'static>(
                     })
                     .await?;
                     let a = answer(who, ask).await;
-                    within(TRANSFER, send(&mut s, &a)).await?;
+                    within(TRANSFER, async {
+                        send(&mut s, &a).await?;
+                        if let Answer::Part(p) = &a {
+                            s.write_all(&p.bytes).await.map_err(|e| e.to_string())?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
                     let _ = tokio::time::timeout(TIMEOUT, s.shutdown()).await;
                     Ok::<_, String>(())
                 };

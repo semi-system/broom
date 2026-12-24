@@ -1,0 +1,1359 @@
+// cluster/files.rs — every server of a cluster has the disks: goldens, games disks, hybrid images, ISO files and driver
+// packages. The database rows about them come with the shared data (data.rs); here come the files.
+// - A secondary asks the primary every few seconds for the list of what it has, and says in the same request what it
+//   has itself. What is missing it fetches one thing at a time, block by block (copy.rs, disk.rs), and serves it under
+//   the names the primary uses.
+// - The primary keeps the versions of a disk the others still need (`keep_from`).
+// - Everybody gets everybody's holdings: for the Servers page, and to know which server a PC can boot from.
+// - What a server had before it joined is not the cluster's: never deleted, only set aside. copies.json has what is.
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+use super::LIVE;
+use super::copy::{self, Mine, Part};
+use super::data::{self, blocking};
+use super::disk::{self, Disk, Holder, Need};
+use super::link::{Answer, Ask, Identity};
+use crate::SharedState;
+
+/// How often a secondary asks for the list. A new version is on its way after half of that on average.
+const ASK: Duration = Duration::from_secs(3);
+/// Something that could not be copied is tried again after this long.
+const AGAIN: Duration = Duration::from_secs(20);
+/// Bytes a second over the PCs' network when its speed is not known: a third of a gigabit.
+const LAN: u64 = 40 << 20;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    // In the order they are copied: the small ones first, then what most PCs need.
+    Driver,
+    Golden,
+    Image,
+    Games,
+    Iso,
+}
+
+/// One file of an item, as the primary has it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Info {
+    pub path: String,
+    pub len: u64,
+    /// Its modification time, in ns: a part of what identifies an image (hash::stamp).
+    pub time: u64,
+    /// Bytes it takes on the disk.
+    pub used: u64,
+}
+
+impl Info {
+    fn stamp(&self) -> String {
+        format!("{} {}", self.len, self.time)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Item {
+    pub kind: Kind,
+    pub name: String,
+    /// Another one with every change: of a disk, its newest version's.
+    pub id: String,
+    pub files: Vec<Info>,
+    pub disk: Option<Disk>,
+}
+
+/// What a server has of an item, or why it does not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Have {
+    pub kind: Kind,
+    pub name: String,
+    /// "" = nothing yet.
+    pub id: String,
+    /// Of a disk: the oldest and the newest version it can serve.
+    #[serde(default)]
+    pub from: u64,
+    #[serde(default)]
+    pub ver: u64,
+    /// Being copied: how far, in percent.
+    #[serde(default)]
+    pub pct: Option<u8>,
+    #[serde(default)]
+    pub why: Option<String>,
+}
+
+/// Which file a question is about. `stamp`: of the file the list named, so that a copy is never made of two files.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct What {
+    pub kind: Kind,
+    pub name: String,
+    pub path: String,
+    pub stamp: String,
+}
+
+type Key = (Kind, String);
+type Haves = HashMap<String, Vec<Have>>;
+
+/// On a secondary: what the primary has. None = not heard yet since the start.
+static LIST: Mutex<Option<Vec<Item>>> = Mutex::new(None);
+/// What each server has, this one included.
+static HAVE: Mutex<Option<Haves>> = Mutex::new(None);
+/// On the primary: each other server's disks (cluster/holds.json).
+static HOLDS: Mutex<Option<HashMap<String, HashMap<String, Held>>>> = Mutex::new(None);
+/// Not served for a moment: their files are being exchanged.
+static AWAY: Mutex<Option<HashSet<Key>>> = Mutex::new(None);
+/// What is being copied: (it, bytes looked at, bytes in all).
+static NOW: Mutex<Option<(Key, u64, u64)>> = Mutex::new(None);
+/// What could not be copied, when, and why.
+static WRONG: Mutex<Option<HashMap<Key, (Instant, String)>>> = Mutex::new(None);
+/// There may be something to copy.
+static WAKE: Notify = Notify::const_new();
+/// Something was copied: tell the others.
+static TELL: Notify = Notify::const_new();
+/// copies.json is read, changed and written as one step.
+static COPIES: Mutex<()> = Mutex::new(());
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Held {
+    ver: u64,
+    id: String,
+    ok_at: u64,
+}
+
+/// Another cluster, or none.
+pub(super) fn reset() {
+    *LIST.lock() = None;
+    *HAVE.lock() = None;
+    *HOLDS.lock() = None;
+    *AWAY.lock() = None;
+    *NOW.lock() = None;
+    *WRONG.lock() = None;
+}
+
+/// The files here that belong to a cluster this server is leaving.
+pub(super) fn forget() {
+    reset();
+    for f in ["copies.json", "holds.json"] {
+        let _ = std::fs::remove_file(super::dir().join(f));
+    }
+}
+
+fn key(kind: Kind, name: &str) -> Key {
+    (kind, name.to_string())
+}
+
+fn text(k: &Key) -> String {
+    format!("{}/{}", serde_json::json!(k.0).as_str().unwrap_or(""), k.1)
+}
+
+fn read_json<T: serde::de::DeserializeOwned + Default>(file: &str) -> T {
+    std::fs::read(super::dir().join(file))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn write_json(file: &str, v: &impl Serialize) -> Result<(), String> {
+    let p = super::dir().join(file);
+    crate::tls::private_dir(&super::dir()).map_err(|e| e.to_string())?;
+    let json = serde_json::to_vec(v).map_err(|e| e.to_string())?;
+    crate::versions::write_durable(&p, &json).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+type Copies = BTreeMap<String, String>;
+
+fn copies() -> Copies {
+    read_json("copies.json")
+}
+
+/// The state `id` of `k` (None = no state) is one the cluster knows.
+fn note(k: &Key, id: Option<&str>) -> Result<(), String> {
+    let _one = COPIES.lock();
+    let mut c = copies();
+    let k = text(k);
+    if c.get(&k).map(String::as_str) == id {
+        return Ok(());
+    }
+    match id {
+        Some(id) => c.insert(k, id.to_string()),
+        None => c.remove(&k),
+    };
+    write_json("copies.json", &c)
+}
+
+// ---------- what is here ----------
+
+/// The folder of a disk and its file's name.
+fn disk_at(st: &SharedState, kind: Kind, name: &str) -> Result<(PathBuf, &'static str), String> {
+    match kind {
+        Kind::Golden => Ok((
+            crate::diskless::dir_of(st, "golden")?.join(name),
+            "golden.img",
+        )),
+        Kind::Games => Ok((crate::games::folder(name), "games.img")),
+        _ => Err("not a disk".into()),
+    }
+}
+
+/// Where file `path` of an item lies. `path` may come from another server: it never leads out of the item's folders.
+fn place(st: &SharedState, kind: Kind, name: &str, path: &str) -> Result<PathBuf, String> {
+    let plain = |p: &str| {
+        !p.is_empty()
+            && Path::new(p)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+    };
+    if !plain(name) || name.contains('/') || !plain(path) {
+        return Err("not a file of this server's disks".into());
+    }
+    match kind {
+        Kind::Golden | Kind::Games => Ok(disk_at(st, kind, name)?.0.join(path)),
+        Kind::Image => {
+            let (part, rest) = path.split_once('/').ok_or("no such file")?;
+            Ok(image_part(name, part)?.join(rest))
+        }
+        Kind::Iso => Ok(crate::diskless::dir_of(st, "iso")?.join(name)),
+        Kind::Driver => Ok(crate::drivers::tar_path(name)),
+    }
+}
+
+/// The folder of a part of an image's files: the disk, what a Linux client boots, what a Windows client's stage fetches.
+fn image_part(name: &str, part: &str) -> Result<PathBuf, String> {
+    match part {
+        "image" => Ok(crate::images_dir().join(name)),
+        "boot" => Ok(crate::tftp_dir().join("broom").join(name)),
+        "win" => Ok(crate::tftp_dir().join("broom-win").join(name)),
+        _ => Err("no such part".into()),
+    }
+}
+
+fn info(at: &Path, path: String) -> Option<Info> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(at).ok().filter(|m| m.is_file())?;
+    let t = m.modified().ok()?;
+    let t = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(Info {
+        path,
+        len: m.len(),
+        time: t.as_nanos() as u64,
+        used: m.blocks() * 512,
+    })
+}
+
+/// An image's files. Not golden.vhdx, which is made while it is read, nor anything half-made.
+fn image_files(name: &str) -> Vec<Info> {
+    let mut out: Vec<Info> = Vec::new();
+    let img = crate::images_dir().join(name);
+    out.extend(info(&img.join("image.img"), "image/image.img".into()));
+    for (dir, as_) in [
+        (img.join("orig"), "image/orig"),
+        (image_part(name, "boot").unwrap_or_default(), "boot"),
+        (image_part(name, "win").unwrap_or_default(), "win"),
+    ] {
+        for p in crate::golden::walk(&dir) {
+            let rel = p.strip_prefix(&dir).unwrap_or(&p).to_string_lossy();
+            if !rel.starts_with("golden.vhdx") && !rel.ends_with(".tmp") {
+                out.extend(info(&p, format!("{as_}/{rel}")));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// An image as published: the same on two servers when its files and what the database says of it are the same.
+fn image_id(st: &SharedState, i: &crate::db::Image, files: &[Info]) -> String {
+    let mut h = blake3::Hasher::new();
+    let mut add = |s: &str| {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    add(&crate::publish::iqn_of(st, &i.name));
+    add(i.hash.as_deref().unwrap_or(""));
+    add(&i.cache_mode);
+    for f in files {
+        add(&f.path);
+        add(&f.stamp());
+    }
+    h.finalize().to_hex()[..32].to_string()
+}
+
+fn image(st: &SharedState, i: &crate::db::Image) -> Option<Item> {
+    if i.boot_script.is_none() || st.job_running(&i.name) {
+        return None;
+    }
+    let files = image_files(&i.name);
+    files.iter().find(|f| f.path == "image/image.img")?;
+    Some(Item {
+        kind: Kind::Image,
+        name: i.name.clone(),
+        id: image_id(st, i, &files),
+        files,
+        disk: None,
+    })
+}
+
+fn one_file(st: &SharedState, kind: Kind, name: &str) -> Option<Item> {
+    let f = info(&place(st, kind, name, "file").ok()?, "file".into())?;
+    Some(Item {
+        kind,
+        name: name.into(),
+        id: f.stamp(),
+        files: vec![f],
+        disk: None,
+    })
+}
+
+fn layered(st: &SharedState, kind: Kind, name: &str, name_new: bool) -> Option<Item> {
+    let (dir, img) = disk_at(st, kind, name).ok()?;
+    let d = disk::read(&dir, img, name_new)?;
+    let mut files = vec![info(&dir.join(img), img.into())?];
+    for v in d.base + 1..=d.top {
+        for f in ["ovl", "blocks"] {
+            let p = format!("layer-{v}/{f}");
+            files.push(info(&dir.join(&p), p)?);
+        }
+    }
+    Some(Item {
+        kind,
+        name: name.into(),
+        id: d.id(d.top).into(),
+        files,
+        disk: Some(d),
+    })
+}
+
+/// The names the database has, by kind.
+fn names(st: &SharedState) -> Result<Vec<Key>, String> {
+    let mut out: Vec<Key> = Vec::new();
+    out.extend(st.db.drivers()?.into_iter().map(|d| (Kind::Driver, d.name)));
+    let g = crate::diskless::goldens(st);
+    out.extend(g.into_iter().map(|g| (Kind::Golden, g.name)));
+    out.extend(st.db.images()?.into_iter().map(|i| (Kind::Image, i.name)));
+    let g = crate::games::disks(st);
+    out.extend(g.into_iter().map(|d| (Kind::Games, d.name)));
+    let l = crate::diskless::isos(st);
+    out.extend(l.into_iter().map(|i| (Kind::Iso, i.name)));
+    Ok(out)
+}
+
+/// `k` as this server has it.
+fn here(st: &SharedState, k: &Key, name_new: bool) -> Option<Item> {
+    match k.0 {
+        Kind::Golden | Kind::Games => layered(st, k.0, &k.1, name_new),
+        Kind::Iso | Kind::Driver => one_file(st, k.0, &k.1),
+        Kind::Image => image(st, &st.db.image_by_name(&k.1).ok()??),
+    }
+}
+
+/// Everything this server has whole. `lead`: it is the primary, so what it has counts.
+fn items(st: &SharedState, lead: bool) -> Result<Vec<Item>, String> {
+    let known = copies();
+    let keys = names(st)?.into_iter();
+    let mut l: Vec<Item> = keys
+        .filter_map(|k| {
+            let i = here(st, &k, lead)?;
+            // A disk is served whatever version it has reached; a file is the whole one or not.
+            (lead || i.disk.is_some() || known.get(&text(&k)) == Some(&i.id)).then_some(i)
+        })
+        .collect();
+    l.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+    Ok(l)
+}
+
+fn have_of(i: &Item) -> Have {
+    let d = i.disk.as_ref();
+    Have {
+        kind: i.kind,
+        name: i.name.clone(),
+        id: i.id.clone(),
+        from: d.map_or(0, |d| d.base),
+        ver: d.map_or(0, |d| d.top),
+        pct: None,
+        why: None,
+    }
+}
+
+/// Image `name` lies here as the database describes it.
+pub(crate) fn image_whole(st: &SharedState, name: &str) -> bool {
+    here(st, &key(Kind::Image, name), false)
+        .is_some_and(|i| copies().get(&text(&key(Kind::Image, name))) == Some(&i.id))
+}
+
+// ---------- for the disks' own code ----------
+
+/// The files of disk `name` are being exchanged: not served now.
+pub(crate) fn away(kind: Kind, name: &str) -> bool {
+    AWAY.lock()
+        .as_ref()
+        .is_some_and(|a| a.contains(&key(kind, name)))
+}
+
+/// The oldest version of disk `name` that has to stay on this server: `pins` (a group held on it), what other servers
+/// still need, and what lies in aside/. `retain`: versions are kept until the drive is short of room.
+pub(crate) fn keep_from(
+    st: &SharedState,
+    kind: Kind,
+    name: &str,
+    pins: Option<u64>,
+    retain: bool,
+) -> Option<u64> {
+    let Ok((dir, img)) = disk_at(st, kind, name) else {
+        return pins;
+    };
+    let role = LIVE.lock().as_ref().map(|l| l.cluster.role());
+    let others = role.and_then(|r| {
+        let d = disk::read(&dir, img, false)?;
+        match r {
+            super::Role::Primary => disk::hold(&d, &holders(&key(kind, name)), crate::now_secs()),
+            // The same versions as the primary: a group can be held on any of them.
+            super::Role::Secondary if retain => None,
+            super::Role::Secondary => {
+                let l = LIST.lock();
+                let r = l.as_ref().and_then(|l| find(l, kind, name));
+                let base = r.and_then(|i| i.disk.as_ref()).map_or(0, |d| d.base);
+                (base < d.top).then_some(base)
+            }
+        }
+    });
+    [pins, others, disk::aside_on(&dir)]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
+fn find<'a>(l: &'a [Item], kind: Kind, name: &str) -> Option<&'a Item> {
+    l.iter().find(|i| i.kind == kind && i.name == name)
+}
+
+/// Push the disks' settings to the daemon: versions to keep, new versions, disks that are away.
+fn sync(st: &SharedState) {
+    let _ = crate::games::sync(st); // and the goldens; both log their own errors
+}
+
+// ---------- on the primary ----------
+
+/// Every other server, for disk `k`.
+fn holders(k: &Key) -> Vec<Holder> {
+    let ids: Vec<String> = LIVE.lock().as_ref().map_or_else(Vec::new, |l| {
+        l.cluster.others().map(|m| m.id.clone()).collect()
+    });
+    let now = crate::now_secs();
+    let mut g = HOLDS.lock();
+    let all = g.get_or_insert_with(|| read_json("holds.json"));
+    let k = text(k);
+    let mut new = false;
+    let out = ids
+        .iter()
+        .map(|id| {
+            let its = all.entry(id.clone()).or_default();
+            // Not heard of it yet: its time begins now.
+            let h = its.entry(k.clone()).or_insert_with(|| {
+                new = true;
+                Held {
+                    ver: 0,
+                    id: String::new(),
+                    ok_at: now,
+                }
+            });
+            Holder {
+                ver: (!h.id.is_empty()).then(|| (h.ver, h.id.clone())),
+                ok_at: h.ok_at,
+            }
+        })
+        .collect();
+    if new && let Err(e) = write_json("holds.json", all) {
+        tracing::error!("cluster: {e}");
+    }
+    out
+}
+
+/// Server `id` has `have`; this one has `mine`. → another version may have to stay, or may go.
+fn note_holds(id: &str, have: &[Have], mine: &[Item]) -> bool {
+    let now = crate::now_secs();
+    let mut g = HOLDS.lock();
+    let all = g.get_or_insert_with(|| read_json("holds.json"));
+    // Servers that left do not count any more, nor do disks that are gone.
+    if let Some(l) = LIVE.lock().as_ref() {
+        all.retain(|id, _| l.cluster.member(id).is_some());
+    }
+    let its = all.entry(id.to_string()).or_default();
+    let before = its.clone();
+    its.clear();
+    let (mut moved, mut save) = (false, false);
+    for i in mine.iter().filter(|i| i.disk.is_some()) {
+        let k = text(&key(i.kind, &i.name));
+        let h = have.iter().find(|h| h.kind == i.kind && h.name == i.name);
+        let was = before.get(&k);
+        let ok = h.is_some_and(|h| h.id == i.id);
+        let new = Held {
+            ver: h.map_or(0, |h| h.ver),
+            id: h.map_or(String::new(), |h| h.id.clone()),
+            ok_at: if ok {
+                now
+            } else {
+                was.map_or(now, |w| w.ok_at)
+            },
+        };
+        let same = was.is_some_and(|w| (w.ver, &w.id) == (new.ver, &new.id));
+        moved |= !same;
+        // Once an hour is enough for the time alone.
+        save |= !same || was.is_some_and(|w| now.abs_diff(w.ok_at) > 3600 && ok);
+        its.insert(k, new);
+    }
+    save |= before.len() != its.len();
+    if save && let Err(e) = write_json("holds.json", all) {
+        tracing::error!("cluster: {e}");
+    }
+    moved
+}
+
+/// Server `id` asks what there is, and says what it has.
+pub(super) fn things(st: &SharedState, id: &str, have: Vec<Have>) -> Answer {
+    let list = match items(st, true) {
+        Ok(l) => l,
+        Err(why) => return Answer::No { why },
+    };
+    // Known to be in the cluster: this server may be told to replace or delete them one day.
+    for i in &list {
+        let there = |h: &Have| (h.kind, &h.name, &h.id) == (i.kind, &i.name, &i.id);
+        if have.iter().any(there)
+            && let Err(e) = note(&key(i.kind, &i.name), Some(&i.id))
+        {
+            tracing::error!("cluster: {e}");
+        }
+    }
+    if note_holds(id, &have, &list) {
+        sync(st);
+    }
+    let all = {
+        let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
+        let mut g = HAVE.lock();
+        let all = g.get_or_insert_default();
+        all.insert(id.to_string(), have);
+        if let Some(me) = me {
+            all.insert(me, list.iter().map(have_of).collect());
+        }
+        if let Some(l) = LIVE.lock().as_ref() {
+            all.retain(|id, _| l.cluster.member(id).is_some());
+        }
+        all.clone()
+    };
+    Answer::Things { list, have: all }
+}
+
+/// A piece of a file of this server, for another one.
+pub(super) fn piece(st: &SharedState, w: &What, m: &Mine) -> Answer {
+    let r = (|| -> Result<Part, String> {
+        let p = place(st, w.kind, &w.name, &w.path)?;
+        let f = File::open(&p).map_err(|_| "gone")?;
+        // The file that is open, not the one of that name now.
+        let i = info(
+            Path::new(&format!("/proc/self/fd/{}", fd(&f))),
+            String::new(),
+        );
+        let i = i.ok_or("gone")?;
+        // A disk's file changes when a merge writes into it, in blocks that are in a layer too: its size is enough.
+        let layered = matches!(w.kind, Kind::Golden | Kind::Games);
+        if i.stamp() != w.stamp && !(layered && i.len.to_string() == w.stamp) {
+            return Err("changed".into());
+        }
+        crate::dedup::run_idle(|| copy::part(&f, i.len, m))
+    })();
+    match r {
+        Ok(p) => Answer::Part(p),
+        Err(why) => Answer::No { why },
+    }
+}
+
+fn fd(f: &File) -> i32 {
+    std::os::fd::AsRawFd::as_raw_fd(f)
+}
+
+// ---------- on a secondary ----------
+
+/// What this server has of the primary's things, with what is being copied and what went wrong.
+fn mine(st: &SharedState) -> Vec<Have> {
+    let mut out: Vec<Have> = match items(st, false) {
+        Ok(l) => l.iter().map(have_of).collect(),
+        Err(e) => {
+            tracing::error!("cluster: {e}");
+            return Vec::new();
+        }
+    };
+    let list = LIST.lock().clone().unwrap_or_default();
+    let now = NOW.lock().clone();
+    let wrong = WRONG.lock().clone().unwrap_or_default();
+    for i in list {
+        let k = key(i.kind, &i.name);
+        let n = out.iter().position(|h| h.kind == k.0 && h.name == k.1);
+        let n = n.unwrap_or_else(|| {
+            out.push(Have {
+                kind: i.kind,
+                name: i.name.clone(),
+                id: String::new(),
+                from: 0,
+                ver: 0,
+                pct: None,
+                why: None,
+            });
+            out.len() - 1
+        });
+        let h = &mut out[n];
+        if h.id == i.id {
+            continue;
+        }
+        h.pct = now
+            .as_ref()
+            .filter(|n| n.0 == k)
+            .map(|(_, done, all)| (done * 100 / (*all).max(1)).min(99) as u8);
+        h.why = wrong.get(&k).map(|(_, e)| e.clone());
+    }
+    out
+}
+
+/// Ask the primary what there is, for ever.
+pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
+    loop {
+        let r: Result<(), String> = async {
+            let have = blocking(&st, |st| Ok(mine(st))).await?;
+            let (list, all) = match data::ask(&me, || Ask::Things { have }).await?.0 {
+                Answer::Things { list, have } => (list, have),
+                Answer::No { why } => return Err(why),
+                a => return Err(format!("{a:?}")),
+            };
+            *HAVE.lock() = Some(all);
+            let list = Some(list);
+            let changed = std::mem::replace(&mut *LIST.lock(), list.clone()) != list;
+            if changed {
+                WAKE.notify_one();
+                blocking(&st, |st| {
+                    sync(st);
+                    Ok(())
+                })
+                .await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = r {
+            tracing::debug!("cluster: files: {e}");
+        }
+        let _ = tokio::time::timeout(ASK, TELL.notified()).await;
+    }
+}
+
+enum Stop {
+    /// The list is not right any more: look again.
+    Changed,
+    /// Said on the page, tried again later.
+    Wrong(String),
+}
+
+impl From<String> for Stop {
+    fn from(e: String) -> Stop {
+        Stop::Wrong(e)
+    }
+}
+
+/// Copy what is missing here, for ever.
+pub(super) async fn fetch(st: SharedState, me: Arc<Identity>) {
+    // An exchange of files that a power cut ended.
+    let _ = blocking(&st, |st| {
+        finish_all(st);
+        Ok(())
+    })
+    .await;
+    loop {
+        let list = LIST.lock().clone();
+        let mut busy = false;
+        if let Some(list) = list {
+            if let Err(e) = blocking(&st, clean).await {
+                tracing::error!("cluster: {e}");
+            }
+            for i in list {
+                let k = key(i.kind, &i.name);
+                let wait = |w: &HashMap<Key, (Instant, String)>| {
+                    w.get(&k).is_some_and(|(t, _)| t.elapsed() < AGAIN)
+                };
+                if WRONG.lock().as_ref().is_some_and(wait) {
+                    continue;
+                }
+                let r = get(&st, &me, &i).await;
+                *NOW.lock() = None;
+                match r {
+                    Ok(false) => {
+                        if let Some(w) = WRONG.lock().as_mut() {
+                            w.remove(&k);
+                        }
+                    }
+                    Ok(true) => {
+                        if let Some(w) = WRONG.lock().as_mut() {
+                            w.remove(&k);
+                        }
+                        busy = true;
+                        TELL.notify_one();
+                        break; // the list may have changed meanwhile
+                    }
+                    Err(Stop::Changed) => {
+                        busy = true;
+                        TELL.notify_one();
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        break;
+                    }
+                    Err(Stop::Wrong(e)) => {
+                        let old = WRONG
+                            .lock()
+                            .get_or_insert_default()
+                            .insert(k.clone(), (Instant::now(), e.clone()));
+                        if old.is_none_or(|(_, o)| o != e) {
+                            tracing::warn!("cluster: {} not copied: {e}", text(&k));
+                        }
+                        TELL.notify_one();
+                    }
+                }
+            }
+        }
+        if !busy {
+            let _ = tokio::time::timeout(Duration::from_secs(5), WAKE.notified()).await;
+        }
+    }
+}
+
+/// Every disk whose exchange a power cut ended: completed.
+fn finish_all(st: &SharedState) {
+    for (kind, name) in names(st).unwrap_or_default() {
+        if let Ok((dir, img)) = disk_at(st, kind, &name)
+            && let Err(e) = disk::finish(&dir, img)
+        {
+            tracing::error!("cluster: {name}: {e}");
+        }
+    }
+    sync(st);
+}
+
+/// Bring `i` one step closer to what the primary has. false = nothing was missing.
+async fn get(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Stop> {
+    match i.kind {
+        Kind::Golden | Kind::Games => get_disk(st, me, i).await,
+        _ => get_files(st, me, i).await,
+    }
+}
+
+/// Bytes a second this server may fetch over the PCs' network: a third of it, the PCs come first.
+fn lan_limit() -> u64 {
+    let iface = super::HERE.lock().0.clone();
+    let mbit = crate::sysmon::boot_link(&iface).and_then(|(_, s)| s);
+    mbit.map_or(LAN, |m| (m * 1_000_000 / 8 / 3).max(4 << 20))
+}
+
+/// File `f` of `i` into `to`, whatever `to` has already. On the disk when this returns.
+async fn copy_file(
+    st: &SharedState,
+    me: &Identity,
+    i: &Item,
+    f: &Info,
+    stamp: String,
+    to: PathBuf,
+) -> Result<(), Stop> {
+    let (len, to2) = (f.len, to.clone());
+    let need = f.used.min(f.len);
+    let out = blocking(st, move |_| {
+        let e = |e: std::io::Error| format!("{}: {e}", to2.display());
+        let dir = to2.parent().ok_or("no folder")?;
+        std::fs::create_dir_all(dir).map_err(e)?;
+        let out = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&to2)
+            .map_err(e)?;
+        out.set_len(len).map_err(e)?;
+        let has = info(&to2, String::new()).map_or(0, |i| i.used);
+        crate::publish::need_space(dir, need.saturating_sub(has), "the copy")?;
+        Ok(Arc::new(out))
+    })
+    .await?;
+    let what = What {
+        kind: i.kind,
+        name: i.name.clone(),
+        path: f.path.clone(),
+        stamp,
+    };
+    let (mut from, limit) = (0, lan_limit());
+    while from < len.div_ceil(copy::BLOCK) {
+        let t = Instant::now();
+        let o = out.clone();
+        let m = blocking(st, move |_| copy::mine(&o, len, from)).await?;
+        let ask = || Ask::Part {
+            what: what.clone(),
+            mine: m,
+        };
+        let (p, direct) = match data::ask(me, ask).await {
+            Ok((Answer::Part(p), direct)) => (p, direct),
+            Ok((Answer::No { why }, _)) if why == "changed" || why == "gone" => {
+                return Err(Stop::Changed);
+            }
+            Ok((Answer::No { why }, _)) => return Err(Stop::Wrong(why)),
+            Ok(_) => return Err(Stop::Changed), // it is not the primary any more
+            Err(e) => {
+                tracing::debug!("cluster: files: {e}");
+                return Err(Stop::Changed);
+            }
+        };
+        let next = p.next;
+        if next <= from {
+            return Err(Stop::Wrong("the primary's answer makes no sense".into()));
+        }
+        let o = out.clone();
+        let came = blocking(st, move |_| copy::store(&o, len, &p)).await?;
+        if let Some(n) = NOW.lock().as_mut() {
+            n.1 += (next.min(len.div_ceil(copy::BLOCK)) - from) * copy::BLOCK;
+        }
+        from = next;
+        if !direct {
+            let due = Duration::from_secs_f64(came as f64 / limit as f64);
+            tokio::time::sleep(due.saturating_sub(t.elapsed())).await;
+        }
+    }
+    let (to2, time) = (to, f.time);
+    blocking(st, move |_| {
+        out.set_modified(std::time::UNIX_EPOCH + Duration::from_nanos(time))
+            .and_then(|_| out.sync_all())
+            .map_err(|e| format!("{}: {e}", to2.display()))
+    })
+    .await?;
+    Ok(())
+}
+
+fn begin(i: &Item, files: &[Info]) {
+    let all = files.iter().map(|f| f.len).sum();
+    *NOW.lock() = Some((key(i.kind, &i.name), 0, all));
+}
+
+/// Run `f` while the daemon does not serve disk `i`. Refused while a PC uses it.
+fn not_served(
+    st: &SharedState,
+    i: &Item,
+    f: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let k = key(i.kind, &i.name);
+    let set = |on: bool| {
+        let mut g = AWAY.lock();
+        let a = g.get_or_insert_default();
+        match on {
+            true => a.insert(k.clone()),
+            false => a.remove(&k),
+        };
+    };
+    let idle = || match in_use(i.kind, &i.name) {
+        0 => Ok(()),
+        n => Err(format!(
+            "{n} PC(s) still use the version here: exchanged once they restart"
+        )),
+    };
+    idle()?;
+    set(true);
+    sync(st);
+    // One that logged in just before.
+    let r = idle().and_then(|_| f());
+    set(false);
+    sync(st);
+    r
+}
+
+/// Sessions on disk `name` of this server.
+fn in_use(kind: Kind, name: &str) -> usize {
+    let own = crate::iscsi::diskless_status().unwrap_or_default();
+    let of = own
+        .iter()
+        .filter(|i| i.games == (kind == Kind::Games) && i.disk.name == name);
+    // A PC's own disk counts as a session of the shared one too.
+    let own = of.map(|i| {
+        let pcs = i.machines.iter().filter(|m| m.connected).count();
+        pcs.max(i.disk.sessions)
+    });
+    let own = own.max().unwrap_or(0);
+    let shared = match kind {
+        Kind::Games => crate::iscsi::games_status().unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let shared = shared.iter().find(|i| i.name == name);
+    own.max(shared.map_or(0, |i| i.sessions))
+}
+
+/// The PCs' own layers on a disk whose history is another one now: a base layer fits one version of one disk.
+fn drop_layers(st: &SharedState, kind: Kind, name: &str) -> Result<(), String> {
+    let wb = crate::diskless::dir_of(st, "writeback")?;
+    let d = match kind {
+        Kind::Games => wb.join(format!(".games-{name}")),
+        _ => wb.join(name),
+    };
+    match crate::volumes::remove_tree_deep(&d) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", d.display())),
+        _ => Ok(()),
+    }
+}
+
+fn aside(st: &SharedState, k: &Key, at: &Path) -> Result<(), String> {
+    let to = disk::set_aside(at)?;
+    let name = &k.1;
+    crate::notices::warn(
+        st,
+        &format!("cluster:aside:{}", text(k)),
+        &format!(
+            "Servers: this server had {name} from before; the cluster has another {name}. Its files were moved to {}",
+            to.display()
+        ),
+    );
+    Ok(())
+}
+
+async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Stop> {
+    let r = i.disk.clone().ok_or_else(|| "no disk".to_string())?;
+    let (kind, name) = (i.kind, i.name.clone());
+    let (dir, img) = disk_at(st, kind, &name)?;
+    let (l, dir2) = blocking(st, move |_| Ok((disk::read(&dir, img, false), dir))).await?;
+    let dir = dir2;
+    let k = key(kind, &name);
+    // Files that nobody will ask for again.
+    let stale = |keep: Option<u64>| {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.strip_prefix("copy-")
+                .is_some_and(|v| v.parse().ok() != keep)
+            {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    };
+    match disk::need(l.as_ref(), &r) {
+        Need::Nothing => {
+            let l = l.unwrap_or_default();
+            note(&k, Some(&i.id))?;
+            stale(None);
+            if l.size < r.size {
+                // The primary's grew: so does this one, empty at its end.
+                let (i, p) = (i.clone(), dir.join(img));
+                blocking(st, move |st| {
+                    not_served(st, &i, || {
+                        let f = File::options().write(true).open(&p);
+                        f.and_then(|f| f.set_len(r.size))
+                            .map_err(|e| format!("{}: {e}", p.display()))
+                    })
+                })
+                .await?;
+                return Ok(true);
+            }
+            Ok(false)
+        }
+        Need::Layers(v, _) => {
+            stale(Some(v));
+            let files: Vec<Info> = i
+                .files
+                .iter()
+                .filter(|f| f.path.starts_with(&format!("layer-{v}/")))
+                .cloned()
+                .collect();
+            if files.len() != 2 {
+                return Err(Stop::Changed);
+            }
+            begin(i, &files);
+            for f in &files {
+                let to = dir.join(f.path.replacen("layer-", "copy-", 1));
+                copy_file(st, me, i, f, f.stamp(), to).await?;
+            }
+            let id = r.id(v).to_string();
+            blocking(st, move |st| {
+                if served(kind, &name).is_some_and(|d| d.update_connected) {
+                    return Err("its maintenance machine is still on".into());
+                }
+                disk::put_layer(&dir, v, &id)?;
+                note(&k, Some(&id))?;
+                sync(st);
+                tracing::info!("cluster: {name}: version g{v} is here");
+                Ok(())
+            })
+            .await?;
+            Ok(true)
+        }
+        Need::Back(v) => {
+            let i = i.clone();
+            blocking(st, move |st| {
+                not_served(st, &i, || disk::back(&dir, v))?;
+                crate::notices::warn(
+                    st,
+                    &format!("cluster:aside:{}", text(&k)),
+                    &format!(
+                        "Servers: this server had versions of {} that the primary does not have. They were set aside \
+                         in {}",
+                        i.name,
+                        dir.join("aside").display()
+                    ),
+                );
+                Ok(())
+            })
+            .await?;
+            Ok(true)
+        }
+        Need::Whole { same } => {
+            if r.merging {
+                return Err(Stop::Changed);
+            }
+            let known = same
+                || l.as_ref()
+                    .is_some_and(|l| copies().get(&text(&k)).is_some_and(|c| c == l.id(l.top)));
+            let (i2, dir2, had) = (i.clone(), dir.clone(), l.is_some());
+            let (len, same2) = (r.size, same);
+            blocking(st, move |st| {
+                let k = key(i2.kind, &i2.name);
+                let lost = had && (!known || disk::aside_on(&dir2).is_some());
+                if lost {
+                    not_served(st, &i2, || {
+                        aside(st, &k, &dir2)?;
+                        drop_layers(st, i2.kind, &i2.name)
+                    })?;
+                }
+                new_place(st, i2.kind, &i2.name, &dir2)?;
+                let to = dir2.join("copy").join(img);
+                if had && !lost && same2 && !to.exists() {
+                    let part = to.with_extension("seed");
+                    let _ = std::fs::create_dir_all(dir2.join("copy"));
+                    let used = info(&dir2.join(img), String::new()).map_or(0, |i| i.used);
+                    if crate::publish::need_space(&dir2, used, "the copy").is_ok() {
+                        copy::seed(&dir2.join(img), &part, len)?;
+                        std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+            let f = i.files.iter().find(|f| f.path == img);
+            let f = f.ok_or(Stop::Changed)?;
+            begin(i, std::slice::from_ref(f));
+            let to = dir.join("copy").join(img);
+            copy_file(st, me, i, f, f.len.to_string(), to).await?;
+            // Merged into meanwhile: some blocks are of a later version. Once more, only those travel.
+            let now = fresh(st, me, kind, &name).await?;
+            let nd = now.disk.as_ref().ok_or(Stop::Changed)?;
+            if nd.merging || nd.base != r.base || nd.id(nd.base) != r.id(r.base) {
+                return Err(Stop::Changed);
+            }
+            let i = i.clone();
+            blocking(st, move |st| {
+                disk::ready(&dir, &r)?;
+                not_served(st, &i, || {
+                    disk::finish(&dir, img)?;
+                    if !same {
+                        drop_layers(st, i.kind, &i.name)?;
+                    }
+                    note(&k, Some(r.id(r.base)))
+                })?;
+                tracing::info!("cluster: {}: the disk is here, version g{}", i.name, r.base);
+                Ok(())
+            })
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
+fn served(kind: Kind, name: &str) -> Option<crate::iscsid::games::Info> {
+    match kind {
+        Kind::Golden => crate::diskless::served(name).map(|i| i.disk),
+        _ => crate::iscsi::games_status()?
+            .into_iter()
+            .find(|i| i.name == name),
+    }
+}
+
+/// The primary's list as it is this moment.
+async fn fresh(st: &SharedState, me: &Identity, kind: Kind, name: &str) -> Result<Item, Stop> {
+    let have = blocking(st, |st| Ok(mine(st))).await?;
+    match data::ask(me, || Ask::Things { have }).await {
+        Ok((Answer::Things { list, .. }, _)) => {
+            let i = find(&list, kind, name).cloned();
+            *LIST.lock() = Some(list);
+            i.ok_or(Stop::Changed)
+        }
+        _ => Err(Stop::Changed),
+    }
+}
+
+/// The folder of something this server does not have yet, on the drive its own settings choose.
+fn new_place(st: &SharedState, kind: Kind, name: &str, dir: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(dir).is_err() {
+        match kind {
+            Kind::Golden => {
+                if let Some(d) = crate::volumes::choose(st, "golden", None)? {
+                    crate::volumes::link(st, &d, dir, &Path::new("goldens").join(name))?;
+                }
+            }
+            _ => {
+                let kind = if kind == Kind::Image {
+                    "image"
+                } else {
+                    "games"
+                };
+                let d = crate::volumes::choose(st, kind, None)?;
+                crate::volumes::create_on(st, d.as_deref(), kind, name)?;
+            }
+        }
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// `p` with `.copy` behind its name: where it lies until it is whole.
+fn beside(p: &Path) -> PathBuf {
+    let mut n = p.as_os_str().to_owned();
+    n.push(".copy");
+    n.into()
+}
+
+/// Images, ISO files, driver packages.
+async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Stop> {
+    let k = key(i.kind, &i.name);
+    let (i2, k2) = (i.clone(), k.clone());
+    let there = blocking(st, move |st| {
+        let l = here(st, &k2, false);
+        let whole = l.as_ref().is_some_and(|l| l.id == i2.id);
+        if whole {
+            if copies().get(&text(&k2)) != Some(&i2.id) {
+                note(&k2, Some(&i2.id))?;
+                serve(st, &k2)?;
+            }
+            return Ok(true);
+        }
+        // Its own from before it joined.
+        let at = match i2.kind {
+            Kind::Image => crate::images_dir().join(&i2.name),
+            _ => place(st, i2.kind, &i2.name, "file")?,
+        };
+        let file = match i2.kind {
+            Kind::Image => at.join("image.img"),
+            _ => at.clone(),
+        };
+        if file.exists() && !copies().contains_key(&text(&k2)) {
+            aside(st, &k2, &at)?;
+        }
+        if i2.kind == Kind::Image {
+            new_place(st, i2.kind, &i2.name, &at)?;
+        }
+        Ok(false)
+    })
+    .await?;
+    if there {
+        return Ok(false);
+    }
+    begin(i, &i.files);
+    for f in &i.files {
+        let at = place(st, i.kind, &i.name, &f.path)?;
+        let to = staged(st, i, f)?;
+        let (at2, to2, f2) = (at.clone(), to.clone(), f.clone());
+        // What has not changed is linked, an older one is what the copy begins with.
+        let linked = blocking(st, move |_| {
+            if let Some(d) = to2.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            let old = info(&at2, String::new());
+            if old.as_ref().is_some_and(|o| o.stamp() == f2.stamp()) {
+                let _ = std::fs::remove_file(&to2);
+                if std::fs::hard_link(&at2, &to2).is_ok() {
+                    return Ok(true);
+                }
+            }
+            if let Some(o) = old.filter(|o| o.len > 64 << 20 && !to2.exists())
+                && crate::publish::need_space(&at2, o.used, "the copy").is_ok()
+            {
+                let part = beside(&to2);
+                copy::seed(&at2, &part, f2.len)?;
+                std::fs::rename(&part, &to2).map_err(|e| e.to_string())?;
+            }
+            Ok(false)
+        })
+        .await?;
+        match linked {
+            true => {
+                if let Some(n) = NOW.lock().as_mut() {
+                    n.1 += f.len;
+                }
+            }
+            false => copy_file(st, me, i, f, f.stamp(), to).await?,
+        }
+    }
+    let i = i.clone();
+    let done = blocking(st, move |st| {
+        exchange(st, &i)?;
+        // The database may be a moment ahead of the files, or behind them.
+        let now = here(st, &k, false).is_some_and(|l| l.id == i.id);
+        note(&k, now.then_some(&i.id))?;
+        if now {
+            serve(st, &k)?;
+            tracing::info!("cluster: {} is here", text(&k));
+        }
+        Ok(now)
+    })
+    .await?;
+    if done { Ok(true) } else { Err(Stop::Changed) }
+}
+
+/// Where file `f` lies until all of `i` is here.
+fn staged(st: &SharedState, i: &Item, f: &Info) -> Result<PathBuf, String> {
+    let at = place(st, i.kind, &i.name, &f.path)?;
+    let Some((part, rest)) = f.path.split_once('/').filter(|_| i.kind == Kind::Image) else {
+        // The library may be a link to a file on a disk.
+        if i.kind == Kind::Iso
+            && std::fs::symlink_metadata(&at).is_err()
+            && let Some(d) = crate::volumes::choose(st, "iso", None)?
+        {
+            let dir = crate::volumes::folder_on(st, &d, "isos")?;
+            return Ok(beside(&dir.join(&i.name)));
+        }
+        return Ok(beside(&std::fs::canonicalize(&at).unwrap_or(at)));
+    };
+    let dir = image_part(&i.name, part)?;
+    Ok(match part {
+        // On the image's own drive.
+        "image" => dir.join("copy").join(rest),
+        _ => beside(&dir).join(rest),
+    })
+}
+
+/// The staged files of `i` take their places. Cut off in between, `i` is not whole and all of it is looked at again.
+fn exchange(st: &SharedState, i: &Item) -> Result<(), String> {
+    let e = |p: &Path| {
+        let p = p.display().to_string();
+        move |e: std::io::Error| format!("{p}: {e}")
+    };
+    if i.kind != Kind::Image {
+        let at = place(st, i.kind, &i.name, "file")?;
+        let from = staged(st, i, &i.files[0])?;
+        let mut to = from.clone();
+        to.set_extension("");
+        std::fs::rename(&from, &to).map_err(e(&from))?;
+        if std::fs::symlink_metadata(&at).is_err() {
+            std::os::unix::fs::symlink(&to, &at).map_err(e(&at))?; // on another disk
+        }
+        return Ok(());
+    }
+    let dir = crate::images_dir().join(&i.name);
+    let new = dir.join("copy");
+    let mut moves = vec![(new.join("orig"), dir.join("orig"))];
+    for part in ["boot", "win"] {
+        let d = image_part(&i.name, part)?;
+        moves.push((beside(&d), d));
+    }
+    for (from, to) in moves {
+        match std::fs::remove_dir_all(&to) {
+            Err(x) if x.kind() != std::io::ErrorKind::NotFound => return Err(e(&to)(x)),
+            _ => {}
+        }
+        if from.exists() {
+            std::fs::rename(&from, &to).map_err(e(&from))?;
+        }
+    }
+    let (from, to) = (new.join("image.img"), dir.join("image.img"));
+    std::fs::rename(&from, &to).map_err(e(&from))?;
+    let _ = std::fs::remove_dir_all(&new);
+    crate::versions::sync_fs(&dir)
+}
+
+/// Something that is whole now: PCs can get it.
+fn serve(st: &SharedState, k: &Key) -> Result<(), String> {
+    if k.0 != Kind::Image {
+        return Ok(());
+    }
+    let Some(i) = st.db.image_by_name(&k.1)? else {
+        return Ok(());
+    };
+    match i.os.as_str() {
+        "windows" => crate::goldenram::restore(st, &i),
+        _ => crate::publish::serve_copy(st, &i),
+    }
+}
+
+/// What the cluster had and has no more goes here too.
+fn clean(st: &SharedState) -> Result<(), String> {
+    let keep: HashSet<String> = names(st)?.iter().map(text).collect();
+    let gone: Vec<String> = copies().into_keys().filter(|k| !keep.contains(k)).collect();
+    for t in gone {
+        let Some((kind, name)) = t.split_once('/') else {
+            continue;
+        };
+        let Ok(kind) = serde_json::from_value::<Kind>(kind.into()) else {
+            continue;
+        };
+        if matches!(kind, Kind::Golden | Kind::Games) && in_use(kind, name) > 0 {
+            continue;
+        }
+        let r = match kind {
+            Kind::Golden | Kind::Games => {
+                sync(st);
+                let (dir, _) = disk_at(st, kind, name)?;
+                // With versions that only this server has: those are for the admin to delete.
+                let r = match disk::aside_on(&dir) {
+                    Some(_) => aside(st, &key(kind, name), &dir),
+                    None => crate::volumes::remove_tree_deep(&dir).map_err(|e| e.to_string()),
+                };
+                r.and_then(|_| drop_layers(st, kind, name))
+            }
+            Kind::Image => {
+                if crate::publish::image_in_use(st, name) {
+                    continue;
+                }
+                crate::publish::unpublish(st, name);
+                crate::volumes::remove_tree(&crate::images_dir().join(name))
+                    .map_err(|e| e.to_string())
+            }
+            Kind::Iso | Kind::Driver => {
+                crate::volumes::remove_file_link(&place(st, kind, name, "file")?)
+                    .map_err(|e| e.to_string())
+            }
+        };
+        if let Err(e) = r {
+            tracing::warn!("cluster: {t} is gone from the cluster; deleting it here: {e}");
+        }
+        note(&key(kind, name), None)?;
+        tracing::info!("cluster: {t} deleted, as on the primary");
+    }
+    Ok(())
+}
+
+// ---------- the Servers page ----------
+
+/// Each thing and which of the servers `ids` have it, for GET /api/cluster.
+pub(super) fn status(primary: &str, ids: &[String]) -> serde_json::Value {
+    let g = HAVE.lock();
+    let Some(all) = g.as_ref() else {
+        return serde_json::json!([]);
+    };
+    let Some(top) = all.get(primary) else {
+        return serde_json::json!([]);
+    };
+    let rows = top.iter().map(|t| {
+        let on = ids.iter().map(|id| {
+            let h = all
+                .get(id)
+                .and_then(|l| l.iter().find(|h| h.kind == t.kind && h.name == t.name));
+            serde_json::json!({
+                "server": id,
+                "ok": h.is_some_and(|h| h.id == t.id),
+                "ver": h.filter(|h| !h.id.is_empty()).map(|h| h.ver),
+                "pct": h.and_then(|h| h.pct),
+                "why": h.and_then(|h| h.why.clone()),
+            })
+        });
+        serde_json::json!({
+            "kind": t.kind,
+            "name": t.name,
+            "ver": matches!(t.kind, Kind::Golden | Kind::Games).then_some(t.ver),
+            "on": on.collect::<Vec<_>>(),
+        })
+    });
+    rows.collect::<Vec<_>>().into()
+}

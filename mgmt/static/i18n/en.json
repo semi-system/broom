@@ -868,7 +868,7 @@
   "address_on_the_direct_cable": "Address on the direct cable (empty = none)",
   "sv_direct_cable": "Direct cable",
   "sv_pcs": "PCs",
-  "sv_what_it_does": "Several Broom servers for one room. Each has the machines, settings and accounts of the primary. For now images are not copied, and no server takes over from another yet.",
+  "sv_what_it_does": "Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. No server takes over from another yet.",
   "sv_add_help": "This server becomes the primary: it answers DHCP for the room. Press the button, then type the code on the other server's own Servers page.",
   "sv_join_help": "This server becomes a secondary: it gets the machines, settings and accounts of the primary, and its DHCP server is off. The database it has now is kept in a file.",
   "sv_weight_help": "The higher weight goes first when a server has to take over. A direct cable between the servers has a network of its own; each server needs its address on it.",
@@ -894,5 +894,15 @@
   "sv_behind": "changes missing:",
   "sv_up_to_date": "up to date",
   "sv_follows": "This server is a secondary. It shows the data of the primary; changes are made there.",
-  "sv_keeps": "The database it has now is kept in the Broom folder as"
+  "sv_keeps": "The database it has now is kept in the Broom folder as",
+  "sv_disks": "Disks on each server",
+  "sv_kind": "Kind",
+  "sv_on": "on",
+  "sv_older": "older version",
+  "sv_missing": "not there yet",
+  "sv_k_golden": "Diskless golden",
+  "sv_k_games": "iSCSI disk",
+  "sv_k_image": "Image",
+  "sv_k_iso": "ISO file",
+  "sv_k_driver": "Driver package"
 }

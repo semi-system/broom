@@ -5,10 +5,11 @@
 //   cluster/beat.rs   the heartbeat packet, and who is live
 //   cluster/link.rs   TLS requests between the servers
 //   cluster/data.rs   the shared data: every server has it
+//   cluster/files.rs  the disks and images: every server has them (copy.rs one file, disk.rs a disk with versions)
 // This file connects them to the sockets, the database and the web API.
 // - One server is the primary: it answers DHCP and its list is the one that counts. The others are secondaries; their
 //   DHCP server stays off (dhcp::start asks `secondary`), whatever the setting says.
-// - What is NOT here yet: images on a secondary, booting a PC from another server, a new primary.
+// - What is NOT here yet: booting a PC from another server, a new primary.
 // - A server in no cluster opens no port and sends nothing.
 use axum::{
     Json, Router,
@@ -27,7 +28,10 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 mod beat;
+mod copy;
 mod data;
+mod disk;
+pub(crate) mod files;
 mod join;
 mod link;
 mod state;
@@ -210,6 +214,7 @@ fn mode_of(c: &Cluster) -> Mode {
 fn set_mode(st: &SharedState, m: Mode) -> Result<(), String> {
     st.db.set_mode(m)?;
     data::reset();
+    files::reset();
     data::note_head(st);
     Ok(())
 }
@@ -340,6 +345,8 @@ fn begin(
     if c.role() == Role::Secondary {
         t.push(tokio::spawn(data::pull(st.clone(), me.clone())));
         t.push(tokio::spawn(data::report(st.clone(), me.clone())));
+        t.push(tokio::spawn(files::watch(st.clone(), me.clone())));
+        t.push(tokio::spawn(files::fetch(st.clone(), me.clone())));
     }
     *TROUBLE.lock() = None;
     Ok(())
@@ -398,6 +405,7 @@ async fn exit(st: &SharedState) -> Result<(), String> {
         let _ = tokio::task::spawn_blocking(move || thread.join()).await;
     }
     *TROUBLE.lock() = None;
+    files::forget();
     for f in ["key.pem", "cert.pem"] {
         let _ = std::fs::remove_file(dir().join(f));
     }
@@ -777,6 +785,16 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
     match (ask, caller(&who)) {
         (Ask::Changes(after), Some(id)) if !secondary() => data::changes(st, id, after).await,
         (Ask::Reports(l), Some(_)) if !secondary() => data::reports(st, l).await,
+        (Ask::Things { have }, Some(id)) if !secondary() => {
+            tokio::task::spawn_blocking(move || files::things(&st, &id, have))
+                .await
+                .unwrap_or_else(|e| Answer::No { why: e.to_string() })
+        }
+        (Ask::Part { what, mine }, Some(_)) if !secondary() => {
+            tokio::task::spawn_blocking(move || files::piece(&st, &what, &mine))
+                .await
+                .unwrap_or_else(|e| Answer::No { why: e.to_string() })
+        }
         (ask, _) => tokio::task::spawn_blocking(move || answer_short(&st, who, ask))
             .await
             .unwrap_or_else(|e| Answer::No { why: e.to_string() }),
@@ -1013,6 +1031,8 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
         .map_or(0, |i| i.left(Instant::now()))
         .into();
     out["servers"] = servers.into();
+    let ids: Vec<String> = c.members.iter().map(|m| m.id.clone()).collect();
+    out["disks"] = files::status(&c.primary, &ids);
     Json(out)
 }
 

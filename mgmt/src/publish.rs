@@ -130,9 +130,9 @@ pub fn run_publish(st: &SharedState, name: &str, steps: &mut Steps) -> Result<St
         .db
         .image_by_name(name)?
         .ok_or(format!("image '{name}' not found in DB"))?;
-    let (id, os) = (img.id, img.os);
+    let (id, os) = (img.id, img.os.clone());
     // publish_iscsi refuses this anyway: before a rebuild below, not minutes after it.
-    if os == "linux" && img.cache_mode != "zram" && image_in_use(st, name) {
+    if from_disk(st, &img) && image_in_use(st, name) {
         return Err(IN_USE.into());
     }
     // Whatever is served is in one piece (clients read the golden start to end): image.img in pieces — a version
@@ -198,8 +198,17 @@ pub fn start_iscsi(st: &SharedState) {
 /// already holds (the move job) — restored too, its job status left to the caller, its failure returned.
 pub(crate) fn restore_targets(st: &SharedState, held: Option<&str>) -> Result<(), String> {
     let mut out = Ok(());
-    // A secondary has the list of images, not (yet) the images themselves.
+    // A secondary makes no new generation: it serves what the primary published, once it is here.
     if crate::cluster::secondary() {
+        for img in st.db.images().unwrap_or_default() {
+            if img.os == "linux"
+                && img.boot_script.is_some()
+                && crate::cluster::files::image_whole(st, &img.name)
+                && let Err(e) = serve_copy(st, &img)
+            {
+                tracing::error!("image {}: {e}", img.name);
+            }
+        }
         return out;
     }
     let have: Vec<String> = crate::iscsi::list()
@@ -264,6 +273,44 @@ pub(crate) fn restore_targets(st: &SharedState, held: Option<&str>) -> Result<()
     out
 }
 
+/// On a secondary: serve Linux image `img`, copied from the primary, under the name the primary uses. Not enough RAM
+/// for its RAM copy → from the disk, on this server only. Blocking.
+pub(crate) fn serve_copy(st: &SharedState, img: &crate::db::Image) -> Result<(), String> {
+    let iqn = iqn_of(st, &img.name);
+    if targets_of(st, &img.name).iter().any(|t| t.iqn == iqn) {
+        return Ok(());
+    }
+    let path = images_dir().join(&img.name).join("image.img");
+    let path = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (path, g) = (path.to_string_lossy(), gen_of(st, &img.name));
+    if img.cache_mode == "zram" {
+        match export_target(st, &img.name, g, true, &path) {
+            Ok(_) => return Ok(()),
+            Err(e) => ram_refused(st, img.id, &img.name, &e),
+        }
+    }
+    export_target(st, &img.name, g, false, &path).map(|_| ())
+}
+
+/// The RAM copy of image `id` could not be made: it is served from the disk. With one server its setting follows; with
+/// several, one that is short of RAM does not change the others.
+pub(crate) fn ram_refused(st: &SharedState, id: i64, name: &str, why: &str) {
+    tracing::warn!("image {name}: no RAM copy ({why}) → served from the disk");
+    if st.db.mode() == crate::db::Mode::Alone {
+        let _ = st.db.set_cache_mode(id, "disk");
+    }
+}
+
+/// A Linux image whose clients read image.img itself: its setting, or its RAM copy was refused here.
+pub(crate) fn from_disk(st: &SharedState, img: &crate::db::Image) -> bool {
+    let iqn = iqn_of(st, &img.name);
+    img.os == "linux"
+        && (img.cache_mode != "zram"
+            || targets_of(st, &img.name)
+                .iter()
+                .any(|t| t.iqn == iqn && !t.ram))
+}
+
 /// Golden Linux: build kernel/initrd (overlay.rs) + serve iSCSI RO shared (disk|zram) +
 /// iPXE boot_script (loads kernel/initrd, the initrd attaches iSCSI + SSD overlay itself). Blocking.
 fn publish_iscsi(st: &SharedState, id: i64, name: &str) -> Result<String, String> {
@@ -271,14 +318,13 @@ fn publish_iscsi(st: &SharedState, id: i64, name: &str) -> Result<String, String
     let img_abs = std::fs::canonicalize(&img)
         .map_err(|e| format!("no golden raw yet ({}): {e}", img.display()))?;
     // Every refusal BEFORE anything is written: a refused publish leaves the served image exactly as it was.
-    let want = st
-        .db
-        .image(id)?
-        .map_or_else(|| "disk".into(), |i| i.cache_mode);
+    let row = st.db.image(id)?;
+    let live_file = row.as_ref().is_none_or(|i| from_disk(st, i));
+    let want = row.map_or_else(|| "disk".into(), |i| i.cache_mode);
     // Disk cache serves ONE shared golden file → it can't be swapped under a live client. Refuse to (re)publish it
     // while a client of this image is connected (they would read changed bytes mid-session → FS corruption). zram is
     // fine: each publish makes a fresh device + target, and the old one is kept for already-connected clients.
-    if want != "zram" && image_in_use(st, name) {
+    if live_file && image_in_use(st, name) {
         return Err(IN_USE.into());
     }
     // Boot scripts get it at boot (${broom-srv}, /boot/start); without one no client could reach the server.
@@ -356,9 +402,7 @@ fn publish_iscsi_staged(
         let target = match export_target(st, name, g, ram, &path) {
             Ok(iqn) => Ok((iqn, ram)),
             Err(e) if ram => {
-                tracing::warn!(
-                    "image {name}: RAM cache not used ({e}) → falling back to cache_mode=disk"
-                );
+                ram_refused(st, id, name, &e);
                 export_target(st, name, g, false, &path).map(|iqn| (iqn, false))
             }
             Err(e) => Err(e),
@@ -366,9 +410,7 @@ fn publish_iscsi_staged(
         (target, hash.join().ok().flatten())
     });
     let (iqn, ram) = target?;
-    if want == "zram" && !ram {
-        let _ = st.db.set_cache_mode(id, "disk");
-    }
+
     let cache_mode = if ram { "zram" } else { "disk" }.to_string();
 
     // 4. iPXE boot_script. The initrd hook reads broom.name/hash/size/srv/reg/lxgb/ssd from the cmdline.
