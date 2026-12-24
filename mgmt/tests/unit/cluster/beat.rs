@@ -9,6 +9,7 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
         id: id.into(),
         start,
         seq,
+        heard: 0,
         link,
         term: 1,
         primary: true,
@@ -21,8 +22,25 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
     }
 }
 
-fn heard(p: &mut Peers, b: Beat, now: Instant) -> bool {
-    p.hear(Packet::Beat(b), now)
+fn heard(p: &mut Peers, b: Beat) -> bool {
+    p.hear(Packet::Beat(b))
+}
+
+/// A server that has listened, and time that passes while it listens.
+struct Now(Instant);
+
+impl Now {
+    fn new() -> (Now, Peers) {
+        let (n, mut p) = (Now(Instant::now()), Peers::default());
+        p.listened(n.0);
+        (n, p)
+    }
+    fn pass(&mut self, p: &mut Peers, ms: u64) {
+        for _ in 0..ms.div_ceil(100) {
+            self.0 += Duration::from_millis(100);
+            p.listened(self.0);
+        }
+    }
 }
 
 #[test]
@@ -50,73 +68,95 @@ fn another_key_cluster_or_a_changed_byte_is_dropped() {
 
 #[test]
 fn old_and_repeated_packets_are_dropped() {
-    let (t, mut p) = (Instant::now(), Peers::default());
-    assert!(heard(&mut p, beat("a", 5, 9, Link::Lan), t));
-    assert!(!heard(&mut p, beat("a", 5, 9, Link::Lan), t), "repeated");
-    assert!(!heard(&mut p, beat("a", 5, 8, Link::Lan), t), "older");
+    let (_, mut p) = Now::new();
+    assert!(heard(&mut p, beat("a", 5, 9, Link::Lan)));
+    assert!(!heard(&mut p, beat("a", 5, 9, Link::Lan)), "repeated");
+    assert!(!heard(&mut p, beat("a", 5, 8, Link::Lan)), "older");
     assert!(
-        heard(&mut p, beat("a", 5, 9, Link::Direct), t),
+        heard(&mut p, beat("a", 5, 9, Link::Direct)),
         "the other link's copy"
     );
+    assert!(heard(&mut p, beat("a", 6, 1, Link::Lan)), "started again");
     assert!(
-        heard(&mut p, beat("a", 6, 1, Link::Lan), t),
-        "started again"
-    );
-    assert!(
-        !heard(&mut p, beat("a", 5, 10, Link::Lan), t),
+        !heard(&mut p, beat("a", 5, 10, Link::Lan)),
         "from before the restart"
     );
-    assert!(
-        !heard(&mut p, beat("a", 5, 10, Link::Direct), t),
-        "that too"
+    assert!(!heard(&mut p, beat("a", 5, 10, Link::Direct)), "that too");
+    assert_eq!(
+        (p.last("a").unwrap().start, p.started("a"), p.started("b")),
+        (6, 6, 0)
     );
-    assert_eq!(p.last("a").unwrap().start, 6);
 }
 
 /// An old packet played again does not keep a dead server alive.
 #[test]
 fn a_replayed_packet_does_not_count_as_heard() {
-    let (t, mut p) = (Instant::now(), Peers::default());
-    heard(&mut p, beat("a", 5, 9, Link::Lan), t);
-    let later = t + Duration::from_secs(7);
-    heard(&mut p, beat("a", 5, 9, Link::Lan), later);
-    assert_eq!(p.state("a", later), State::Silent);
+    let (mut t, mut p) = Now::new();
+    heard(&mut p, beat("a", 5, 9, Link::Lan));
+    t.pass(&mut p, 7000);
+    heard(&mut p, beat("a", 5, 9, Link::Lan));
+    assert_eq!(p.state("a"), State::Silent);
 }
 
 #[test]
 fn silent_after_six_seconds_on_every_link() {
-    let (t, mut p) = (Instant::now(), Peers::default());
-    let at = |ms| t + Duration::from_millis(ms);
-    assert_eq!(p.state("a", t), State::Never);
-    heard(&mut p, beat("a", 5, 1, Link::Lan), t);
-    heard(&mut p, beat("a", 5, 1, Link::Direct), at(3000));
+    let (mut t, mut p) = Now::new();
+    assert_eq!(p.state("a"), State::Never);
+    heard(&mut p, beat("a", 5, 1, Link::Lan));
+    t.pass(&mut p, 3000);
+    heard(&mut p, beat("a", 5, 1, Link::Direct));
+    t.pass(&mut p, 3500);
+    assert_eq!(p.state("a"), State::Live, "still heard on the direct cable");
+    assert_eq!(p.ago("a", Link::Lan), Some(Duration::from_millis(6500)));
+    t.pass(&mut p, 2400);
+    assert_eq!(p.state("a"), State::Live);
+    t.pass(&mut p, 100);
+    assert_eq!(p.state("a"), State::Silent);
+    assert!(heard(&mut p, beat("a", 6, 1, Link::Lan)));
+    assert_eq!(p.state("a"), State::Live, "back at once");
+}
+
+/// This server hung for a minute: it heard nobody because of itself.
+#[test]
+fn its_own_hang_makes_nobody_silent() {
+    let (mut t, mut p) = Now::new();
+    heard(&mut p, beat("a", 5, 1, Link::Lan));
+    t.0 += Duration::from_secs(60);
+    p.listened(t.0);
+    assert_eq!(p.state("a"), State::Live);
+    t.pass(&mut p, 5000);
     assert_eq!(
-        p.state("a", at(6500)),
-        State::Live,
-        "still heard on the direct cable"
+        p.state("a"),
+        State::Silent,
+        "and now it had the time to be heard"
     );
-    assert_eq!(
-        p.ago("a", Link::Lan, at(6500)),
-        Some(Duration::from_millis(6500))
-    );
-    assert_eq!(p.state("a", at(8999)), State::Live);
-    assert_eq!(p.state("a", at(9000)), State::Silent);
-    assert!(heard(&mut p, beat("a", 6, 1, Link::Lan), at(20000)));
-    assert_eq!(p.state("a", at(20000)), State::Live, "back at once");
+}
+
+/// After a power cut the other server does not start again: that has to be told too.
+#[test]
+fn never_heard_is_silent_after_a_minute() {
+    let (mut t, mut p) = Now::new();
+    let ids = ["a".to_string()];
+    t.pass(&mut p, 30_000); // it joined later
+    assert!(p.changes(&ids).is_empty(), "never heard is no news");
+    t.pass(&mut p, 59_900);
+    assert!(p.changes(&ids).is_empty());
+    assert_eq!(p.state("a"), State::Never);
+    t.pass(&mut p, 100);
+    assert_eq!(p.changes(&ids), [("a".into(), State::Never, State::Silent)]);
+    assert_eq!(p.ago("a", Link::Lan), None);
 }
 
 #[test]
 fn lan_down_is_told_at_once() {
-    let (t, mut p) = (Instant::now(), Peers::default());
-    heard(&mut p, beat("a", 5, 1, Link::Lan), t);
+    let (_, mut p) = Now::new();
+    heard(&mut p, beat("a", 5, 1, Link::Lan));
     let down = Beat {
         lan: false,
         ..beat("a", 5, 2, Link::Direct)
     };
-    heard(&mut p, down, t);
-    assert_eq!(p.state("a", t), State::LanDown);
-    // The LAN copy of an older packet arrives late: what it says is out of date.
-    assert!(!p.last("a").unwrap().lan);
+    heard(&mut p, down);
+    assert_eq!(p.state("a"), State::LanDown);
 }
 
 /// A packet of a later version: read as far as who it is from.
@@ -132,10 +172,11 @@ fn a_newer_protocol_needs_the_update() {
             version: "2027".into()
         }
     );
-    let (t, mut p) = (Instant::now(), Peers::default());
-    p.hear(got, t);
-    assert_eq!(p.state("a", t), State::Newer);
-    assert_eq!(p.state("a", t + SILENT), State::Silent);
+    let (mut t, mut p) = Now::new();
+    p.hear(got);
+    assert_eq!(p.state("a"), State::Newer);
+    t.pass(&mut p, 6000);
+    assert_eq!(p.state("a"), State::Silent);
     // Fields this version does not know are no reason to drop a packet of its own protocol.
     let mut v = serde_json::to_value(beat("b", 1, 1, Link::Lan)).unwrap();
     v["later"] = 1.into();
@@ -145,22 +186,18 @@ fn a_newer_protocol_needs_the_update() {
 
 #[test]
 fn each_change_is_told_once() {
-    let (t, mut p) = (Instant::now(), Peers::default());
+    let (mut t, mut p) = Now::new();
     let ids = ["a".to_string()];
-    let at = |s| t + Duration::from_secs(s);
-    assert!(p.changes(&ids, t).is_empty(), "never heard is no news");
-    heard(&mut p, beat("a", 5, 1, Link::Lan), t);
-    assert_eq!(
-        p.changes(&ids, t),
-        [("a".into(), State::Never, State::Live)]
-    );
-    assert!(p.changes(&ids, at(3)).is_empty());
-    assert_eq!(
-        p.changes(&ids, at(6)),
-        [("a".into(), State::Live, State::Silent)]
-    );
-    assert!(p.changes(&ids, at(60)).is_empty());
+    assert!(p.changes(&ids).is_empty());
+    heard(&mut p, beat("a", 5, 1, Link::Lan));
+    assert_eq!(p.changes(&ids), [("a".into(), State::Never, State::Live)]);
+    t.pass(&mut p, 3000);
+    assert!(p.changes(&ids).is_empty());
+    t.pass(&mut p, 3000);
+    assert_eq!(p.changes(&ids), [("a".into(), State::Live, State::Silent)]);
+    t.pass(&mut p, 60_000);
+    assert!(p.changes(&ids).is_empty());
     // A server no longer in the cluster is forgotten.
-    assert!(p.changes(&[], at(61)).is_empty());
-    assert_eq!(p.state("a", at(61)), State::Never);
+    assert!(p.changes(&[]).is_empty());
+    assert_eq!(p.state("a"), State::Never);
 }

@@ -253,6 +253,32 @@ fn two_servers_join_and_watch_each_other() {
 fn a_removed_server_leaves_by_itself() {
     sandbox("a_removed_server_leaves_by_itself", || {
         let mut t = two("cluster-remove");
+        // An address the primary gave out itself would be taken back later: a server needs one of its own.
+        let dhcp = Dhcp::open();
+        let ip = dhcp.exchange(DISCOVER, MAC, 1, &[]).yiaddr;
+        let srv: std::net::Ipv4Addr = SRV.parse().unwrap();
+        let r = dhcp.exchange(REQUEST, MAC, 1, &[(50, &ip.octets()), (54, &srv.octets())]);
+        assert_eq!(r.msg_type(), ACK);
+        sh(&format!("ip -n srv2 addr add {ip}/24 dev {SRV_IF}"));
+        let r = t.b.post("/api/dhcp", &json!({"server_ip": ip}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        let body = json!({"addr": SRV, "code": t.code()});
+        let r = t.b.post("/api/cluster/join", &body);
+        assert!(
+            r.status == 400 && r.text().contains("fixed address"),
+            "{}",
+            r.text()
+        );
+        let r = t.b.post("/api/dhcp", &json!({"server_ip": SRV2}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        sh(&format!("ip -n srv2 addr del {ip}/24 dev {SRV_IF}"));
+
+        // The primary's DHCP server was switched off after the code was made: joining would leave the room without one.
+        assert_eq!(t.a.post("/api/dhcp", &json!({"mode": "off"})).status, 200);
+        let r = t.b.post("/api/cluster/join", &body);
+        assert!(r.status == 400 && r.text().contains("DHCP"), "{}", r.text());
+        configure_network(&t.a);
+
         // The address is a PC's: said with its name, and the code stays good.
         let pc = json!({"mac": "02:00:00:00:00:66", "hostname": "pc66", "ip": SRV2});
         assert_eq!(t.a.post("/api/machines", &pc).status, 200);
@@ -284,7 +310,9 @@ fn a_removed_server_leaves_by_itself() {
 
         t.srv_b = Some(Server::start_second(&t.home_b));
         until("it leaves", 20, || cluster(&t.b)["in"] == false);
-        assert!(t.b.get("/api/notices").text().contains("removed"));
+        until("it says why", 3, || {
+            t.b.get("/api/notices").text().contains("removed")
+        });
         assert_eq!(t.b.get("/api/dhcp").json()["mode"], "off");
         until("its port is closed", 3, || !port_open(SRV2));
 
@@ -306,10 +334,7 @@ fn a_removed_server_leaves_by_itself() {
         // The last one ends the cluster and stays the DHCP server.
         assert_eq!(t.a.post("/api/cluster/leave", &json!({})).status, 200);
         assert_eq!(cluster(&t.a)["in"], false);
-        assert_eq!(
-            Dhcp::open().exchange(DISCOVER, MAC, 1, &[]).msg_type(),
-            OFFER
-        );
+        assert_eq!(dhcp.exchange(DISCOVER, MAC, 2, &[]).msg_type(), OFFER);
         until("its port is closed", 3, || !port_open(SRV));
     });
 }
@@ -373,6 +398,23 @@ fn a_secondary_outlives_its_primary() {
         sh(&format!("ip -n srv2 link set {SRV_IF} up"));
         until("live again", 8, || state_of(&t.a, MOVED) == "live");
 
+        // The primary gets another address while the secondary is off: they find each other again.
+        const MOVED_A: &str = "10.99.0.5";
+        t.srv_b.take().unwrap().stop();
+        sh(&format!("ip -n srv addr add {MOVED_A}/24 dev {SRV_IF}"));
+        let r = t.a.post("/api/dhcp", &json!({"server_ip": MOVED_A}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        until("its own entry", 8, || state_of(&t.a, MOVED_A) == "live");
+        // The first address of a card takes the others with it.
+        sh(&format!(
+            "ip -n srv addr del {SRV}/24 dev {SRV_IF}
+            ip -n srv addr replace {MOVED_A}/24 dev {SRV_IF}"
+        ));
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        until("the primary's new address", 15, || {
+            state_of(&t.b, MOVED_A) == "live"
+        });
+
         // The primary is gone for good: the secondary leaves alone, and can be the room's DHCP server.
         t.srv_a.take().unwrap().crash();
         let r = t.b.post("/api/cluster/leave", &json!({}));
@@ -393,5 +435,97 @@ fn a_secondary_outlives_its_primary() {
             dhcp.exchange(DISCOVER, MAC, 2, &[]).siaddr.to_string(),
             MOVED
         );
+    });
+}
+
+/// A disk that stalls holds up everything that needs the database, and the pages with it — not the heartbeat: the
+/// server is alive, and must not look dead to the others.
+#[test]
+fn a_busy_database_does_not_stop_the_heartbeat() {
+    sandbox("a_busy_database_does_not_stop_the_heartbeat", || {
+        let mut t = two("cluster-busy");
+        t.join();
+        t.srv_a.take().unwrap().stop();
+        let bin = std::path::Path::new(env!("CARGO_BIN_EXE_bootrom-mgmt"));
+        t.srv_a = Some(Server::start_bin(
+            &t.home_a,
+            bin,
+            &[],
+            &[("TOKIO_WORKER_THREADS", "2")],
+        ));
+        until("live", 8, || state_of(&t.b, SRV) == "live");
+        let db = rusqlite::Connection::open(t.home_a.0.join("bootrom.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        for i in 0..12 {
+            let a = t.a.clone();
+            std::thread::spawn(move || {
+                let m = json!({"mac": format!("02:00:00:00:02:{i:02x}"), "hostname": format!("busy{i}")});
+                a.post("/api/machines", &m);
+            });
+        }
+        let end = Instant::now() + Duration::from_secs(11);
+        while Instant::now() < end {
+            assert_eq!(state_of(&t.b, SRV), "live");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        db.execute_batch("ROLLBACK").unwrap();
+    });
+}
+
+/// The files of the cluster are gone (only the database was put back from a backup): the page says so, and leaving and
+/// starting again works at once.
+#[test]
+fn a_cluster_without_its_files_can_be_left_and_made_again() {
+    sandbox(
+        "a_cluster_without_its_files_can_be_left_and_made_again",
+        || {
+            let home = Home::new("cluster-files");
+            let srv = Server::start(&home);
+            let h = admin(&home);
+            configure_network(&h);
+            assert_eq!(h.post("/api/cluster/invite", &json!({})).status, 200);
+            srv.stop();
+            std::fs::remove_dir_all(home.0.join("cluster")).unwrap();
+            let _srv = Server::start(&home);
+            until("the reason on the page", 5, || {
+                cluster(&h)["trouble"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("cert.pem"))
+            });
+            assert_eq!(h.post("/api/cluster/leave", &json!({})).status, 200);
+            assert_eq!(h.post("/api/cluster/invite", &json!({})).status, 200);
+            std::thread::sleep(Duration::from_secs(6)); // longer than the start's next try
+            assert_eq!(cluster(&h)["trouble"], Value::Null);
+            assert_eq!(h.post("/api/cluster/invite", &json!({})).status, 200);
+        },
+    );
+}
+
+/// Put back from a backup made before its clock was set right: the start number it goes on with is below the one the
+/// other server heard last. It must not be taken for old packets of itself until the end of time.
+#[test]
+fn a_server_put_back_from_a_backup_is_heard() {
+    sandbox("a_server_put_back_from_a_backup_is_heard", || {
+        let mut t = two("cluster-backup");
+        t.join();
+        let start = |t: &Two, n: i64| {
+            let db = rusqlite::Connection::open(t.home_b.0.join("bootrom.db")).unwrap();
+            let set =
+                "UPDATE config SET value = json_set(value, '$.start', ?1) WHERE key = 'cluster'";
+            assert_eq!(db.execute(set, [n]).unwrap(), 1);
+        };
+        for n in [9_000_000_000, 5] {
+            t.srv_b.take().unwrap().stop();
+            start(&t, n);
+            t.srv_b = Some(Server::start_second(&t.home_b));
+            // Longer than what was heard before the restart counts for.
+            std::thread::sleep(Duration::from_secs(7));
+            for h in [&t.a, &t.b] {
+                until("heard", 3, || {
+                    state_of(h, SRV) == "live" && state_of(h, SRV2) == "live"
+                });
+            }
+        }
     });
 }

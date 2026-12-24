@@ -18,12 +18,12 @@ use axum::{
 use parking_lot::Mutex;
 use serde::Deserialize;
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::TcpListener;
 
 mod beat;
 mod join;
@@ -47,6 +47,8 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 /// The cluster this server is in, while it runs.
 struct Live {
     cluster: Cluster,
+    /// The start number in its heartbeats: `cluster.start`, or higher (Beat::heard).
+    start: u64,
     /// None = its files could not be read: no traffic with the others.
     identity: Option<Arc<Identity>>,
     peers: Peers,
@@ -60,6 +62,8 @@ static EDIT: Mutex<()> = Mutex::new(());
 /// Joining, leaving and starting: one at a time.
 static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static TASKS: Mutex<Vec<tokio::task::JoinHandle<()>>> = Mutex::new(Vec::new());
+/// The heartbeat's thread, and what ends it.
+static HEART: Mutex<Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>> = Mutex::new(None);
 /// Why the port could not be opened, for the page.
 static TROUBLE: Mutex<Option<String>> = Mutex::new(None);
 /// PCs this server serves, counted by `watch`.
@@ -167,6 +171,7 @@ pub fn load(st: &SharedState) {
         .ok()
         .map(Arc::new);
     *LIVE.lock() = Some(Live {
+        start: c.start,
         cluster: c,
         identity,
         peers: Peers::default(),
@@ -185,6 +190,9 @@ pub fn run(st: &SharedState) {
         loop {
             let e = {
                 let _one = BUSY.lock().await;
+                if !TASKS.lock().is_empty() {
+                    return; // left meanwhile, and in another one that runs
+                }
                 let Some(me) = LIVE.lock().as_ref().map(|l| l.identity.clone()) else {
                     return; // left meanwhile
                 };
@@ -211,10 +219,10 @@ pub fn run(st: &SharedState) {
 async fn sockets() -> Result<(UdpSocket, TcpListener), String> {
     let e = |e: std::io::Error| format!("port {PORT}: {e}");
     let at = (Ipv4Addr::UNSPECIFIED, PORT);
-    Ok((
-        UdpSocket::bind(at).await.map_err(e)?,
-        TcpListener::bind(at).await.map_err(e)?,
-    ))
+    let udp = UdpSocket::bind(at).map_err(e)?;
+    udp.set_read_timeout(Some(BREATH)).map_err(e)?;
+    udp.set_write_timeout(Some(BREATH)).map_err(e)?;
+    Ok((udp, TcpListener::bind(at).await.map_err(e)?))
 }
 
 /// The running parts, for the cluster in LIVE.
@@ -231,11 +239,15 @@ fn begin(
     let key = crate::tls::parse_fingerprint(&c.key).ok_or("the cluster key is damaged")?;
     let st2 = st.clone();
     let served = link::serve(tcp, me, move |who, ask| answer(&st2, who, ask))?;
-    let udp = Arc::new(udp);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let thread = std::thread::Builder::new()
+        .name("heartbeat".into())
+        .spawn(move || heartbeat(&udp, &key, &c.id, &stop2))
+        .map_err(|e| e.to_string())?;
+    *HEART.lock() = Some((stop, thread));
     let mut t = TASKS.lock();
     t.push(tokio::spawn(served));
-    t.push(tokio::spawn(speak(udp.clone(), key, c.start)));
-    t.push(tokio::spawn(listen(udp, key, c.id)));
     t.push(tokio::spawn(watch(st.clone())));
     t.push(tokio::spawn(follow(st.clone(), me.clone())));
     *TROUBLE.lock() = None;
@@ -256,6 +268,7 @@ fn enter(
         let _one = EDIT.lock();
         save(st, &c)?;
         *LIVE.lock() = Some(Live {
+            start: c.start,
             cluster: c,
             identity: Some(me.clone()),
             peers: Peers::default(),
@@ -268,11 +281,7 @@ fn enter(
 /// Out of the cluster, on its own again. A secondary's DHCP server stays off: the cluster it left still has one. BUSY
 /// is held, and this does not run in one of TASKS.
 async fn exit(st: &SharedState) -> Result<(), String> {
-    let tasks = std::mem::take(&mut *TASKS.lock());
-    for t in tasks {
-        t.abort();
-        let _ = t.await;
-    }
+    // Saved first: when that fails, it is still a whole member.
     {
         let _one = EDIT.lock();
         let set = |k: &str, v: &str| st.db.set_config(k, v).map_err(|e| e.to_string());
@@ -281,6 +290,16 @@ async fn exit(st: &SharedState) -> Result<(), String> {
         }
         set(KEY, "")?;
         *LIVE.lock() = None;
+    }
+    let tasks = std::mem::take(&mut *TASKS.lock());
+    for t in tasks {
+        t.abort();
+        let _ = t.await;
+    }
+    let heart = HEART.lock().take();
+    if let Some((stop, thread)) = heart {
+        stop.store(true, Ordering::Relaxed);
+        let _ = tokio::task::spawn_blocking(move || thread.join()).await;
     }
     *TROUBLE.lock() = None;
     for f in ["key.pem", "cert.pem"] {
@@ -300,92 +319,119 @@ async fn restart_net(st: &SharedState) {
 
 // ---------- the running parts ----------
 
-/// The network card to the PCs has a link. Unknown (no card named) = yes.
+/// The network card to the PCs is on and has a link. Unknown (no card named) = yes; a card that is gone = no.
+/// Asked with an ioctl: the file under /sys can wait for whoever is changing the network's settings.
 fn lan_up(iface: &str) -> bool {
-    iface.is_empty()
-        // Reading it fails while the card is switched off, or gone.
-        || std::fs::read_to_string(format!("/sys/class/net/{iface}/carrier"))
-            .is_ok_and(|s| s.trim() == "1")
+    use std::os::fd::AsRawFd;
+    if iface.is_empty() {
+        return true;
+    }
+    let Ok(s) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) else {
+        return true;
+    };
+    // SAFETY: an all-zero ifreq is a valid one; the name is cut to leave its last byte 0; the kernel fills ifru_flags,
+    // which is read only after it said so.
+    unsafe {
+        let mut r: libc::ifreq = std::mem::zeroed();
+        for (to, from) in r.ifr_name[..libc::IFNAMSIZ - 1]
+            .iter_mut()
+            .zip(iface.bytes())
+        {
+            *to = from as libc::c_char;
+        }
+        libc::ioctl(s.as_raw_fd(), libc::SIOCGIFFLAGS as _, &mut r) == 0
+            && libc::c_int::from(r.ifr_ifru.ifru_flags) & libc::IFF_RUNNING != 0
+    }
 }
 
-/// A heartbeat to every other server, each second, over the LAN and the direct cable.
-async fn speak(udp: Arc<UdpSocket>, key: [u8; 32], start: u64) {
-    let mut every = tokio::time::interval(Duration::from_secs(1));
-    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut seq = 0;
-    loop {
-        every.tick().await;
-        seq += 1;
-        let (iface, addr) = HERE.lock().clone();
-        let Some((b, to)) = ({
-            let g = LIVE.lock();
-            g.as_ref().and_then(|l| {
-                let c = &l.cluster;
-                let me = c.member(&c.me)?;
+/// The longest the heartbeat's thread waits for a packet before it looks at the time.
+const BREATH: Duration = Duration::from_millis(200);
+
+/// The heartbeat, on a thread of its own: the web's and DHCP's work waits for the database, and with it every worker
+/// of the runtime can — a server whose disk is busy is slow, not dead. Nothing here touches the database, and LIVE is
+/// only held for moments.
+fn heartbeat(udp: &UdpSocket, key: &[u8; 32], cluster: &str, stop: &AtomicBool) {
+    let (mut seq, mut next, mut empty) = (0, Instant::now(), Instant::now());
+    let mut buf = [0u8; 2048];
+    while !stop.load(Ordering::Relaxed) {
+        let got = udp.recv_from(&mut buf).ok();
+        if let Some((n, _)) = got {
+            hear(key, cluster, &buf[..n]);
+        }
+        let now = Instant::now();
+        // Time counts only once the packets that waited were read — or a flood of them would stop it.
+        if got.is_none() || now.duration_since(empty) >= Duration::from_millis(500) {
+            empty = now;
+            if let Some(l) = LIVE.lock().as_mut() {
+                l.peers.listened(now);
+            }
+        }
+        if now >= next {
+            next = (next + Duration::from_secs(1)).max(now);
+            seq += 1;
+            speak(udp, key, seq);
+        }
+    }
+}
+
+/// A heartbeat to every other server, over the LAN and the direct cable.
+fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
+    let (iface, addr) = HERE.lock().clone();
+    let lan = lan_up(&iface);
+    let mut out = Vec::new();
+    if let Some(l) = LIVE.lock().as_ref()
+        && let Some(me) = l.cluster.member(&l.cluster.me)
+    {
+        let c = &l.cluster;
+        for m in c.others() {
+            let direct = m.link.filter(|_| me.link.is_some());
+            for (link, to) in [(Link::Lan, Some(m.addr)), (Link::Direct, direct)] {
+                let Some(to) = to else {
+                    continue;
+                };
                 let b = Beat {
                     proto: beat::PROTO,
                     cluster: c.id.clone(),
                     id: c.me.clone(),
-                    start,
+                    start: l.start,
                     seq,
-                    link: Link::Lan,
+                    heard: l.peers.started(&m.id),
+                    link,
                     term: c.term,
                     primary: c.role() == Role::Primary,
                     weight: me.weight,
                     rev: c.rev,
                     addr: addr.unwrap_or(me.addr),
-                    lan: lan_up(&iface),
+                    lan,
                     pcs: PCS.load(Ordering::Relaxed),
                     version: crate::VERSION.into(),
                 };
-                let mut to = Vec::new();
-                for m in c.others() {
-                    to.push((Link::Lan, m.addr));
-                    if me.link.is_some() {
-                        to.extend(m.link.map(|a| (Link::Direct, a)));
-                    }
-                }
-                Some((b, to))
-            })
-        }) else {
-            continue;
-        };
-        let lan = beat::seal(&key, &b);
-        let direct = beat::seal(
-            &key,
-            &Beat {
-                link: Link::Direct,
-                ..b
-            },
-        );
-        for (link, a) in to {
-            let raw = if link == Link::Lan { &lan } else { &direct };
-            // An error (no route, cable out) is the other side's silence: it is seen there.
-            let _ = udp.send_to(raw, (a, PORT)).await;
+                out.push((to, b));
+            }
         }
+    }
+    for (to, b) in out {
+        // An error (no route, cable out) is the other side's silence: it is seen there.
+        let _ = udp.send_to(&beat::seal(key, &b), (to, PORT));
     }
 }
 
-async fn listen(udp: Arc<UdpSocket>, key: [u8; 32], cluster: String) {
-    let mut buf = [0u8; 2048];
-    loop {
-        let Ok((n, _)) = udp.recv_from(&mut buf).await else {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        };
-        let Some(p) = beat::open(&key, &cluster, &buf[..n]) else {
-            continue;
-        };
-        let id = match &p {
-            Packet::Beat(b) => &b.id,
-            Packet::Newer { id, .. } => id,
-        };
-        if let Some(l) = LIVE.lock().as_mut()
-            && *id != l.cluster.me
-            && l.cluster.member(id).is_some()
-        {
-            l.peers.hear(p, Instant::now());
+fn hear(key: &[u8; 32], cluster: &str, raw: &[u8]) {
+    let Some(p) = beat::open(key, cluster, raw) else {
+        return;
+    };
+    let (id, heard) = match &p {
+        Packet::Beat(b) => (&b.id, b.heard),
+        Packet::Newer { id, .. } => (id, 0),
+    };
+    if let Some(l) = LIVE.lock().as_mut()
+        && *id != l.cluster.me
+        && l.cluster.member(id).is_some()
+    {
+        if heard > l.start {
+            l.start = heard + 1;
         }
+        l.peers.hear(p);
     }
 }
 
@@ -407,13 +453,20 @@ async fn watch(st: SharedState) {
 }
 
 fn look(st: &SharedState, said: &mut String) {
+    // A start number raised by the heartbeat is kept.
+    let start = LIVE.lock().as_ref().map_or(0, |l| l.start);
+    if let Err(e) = edit(st, |c| {
+        c.start = c.start.max(start);
+        Ok(())
+    }) {
+        tracing::debug!("cluster: {e}");
+    }
     let iface = st.db.get_config("dhcp_iface", "");
     let iface = crate::sysmon::boot_link(&iface).map_or(iface, |(i, _)| i);
     let own = own_addr(st);
     *HERE.lock() = (iface, own);
     PCS.store(pcs(st, own), Ordering::Relaxed);
 
-    let now = Instant::now();
     let (news, moved) = {
         let mut g = LIVE.lock();
         let Some(l) = g.as_mut() else {
@@ -422,7 +475,7 @@ fn look(st: &SharedState, said: &mut String) {
         let ids: Vec<String> = l.cluster.others().map(|m| m.id.clone()).collect();
         let news: Vec<_> = l
             .peers
-            .changes(&ids, now)
+            .changes(&ids)
             .into_iter()
             .filter_map(|(id, was, is)| Some((l.cluster.member(&id)?.clone(), was, is)))
             .collect();
@@ -430,7 +483,7 @@ fn look(st: &SharedState, said: &mut String) {
         if l.cluster.role() == Role::Primary {
             moved.extend(own.map(|a| (l.cluster.me.clone(), a)));
             for id in ids {
-                if matches!(l.peers.state(&id, now), State::Live | State::LanDown)
+                if matches!(l.peers.state(&id), State::Live | State::LanDown)
                     && let Some(b) = l.peers.last(&id)
                 {
                     moved.push((id, b.addr));
@@ -448,7 +501,7 @@ fn look(st: &SharedState, said: &mut String) {
             }
             State::LanDown => format!("{who}: its network cable to the PCs is out"),
             State::Newer => format!("{who} runs a later version of Broom: update this server"),
-            State::Live if was != State::Never => {
+            State::Live if matches!(was, State::Silent | State::LanDown) => {
                 tracing::info!("{who} is back");
                 continue;
             }
@@ -560,7 +613,7 @@ fn to_ask(asked: Option<Instant>) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
     }
     let p = c.member(&c.primary)?;
     let now = Instant::now();
-    let heard = matches!(l.peers.state(&p.id, now), State::Live | State::LanDown);
+    let heard = matches!(l.peers.state(&p.id), State::Live | State::LanDown);
     let last = l.peers.last(&p.id);
     let due = if heard {
         last.is_some_and(|b| (b.term, b.rev) != (c.term, c.rev))
@@ -653,6 +706,9 @@ fn admit(
             "that server is not the primary — use the primary's address, {p}"
         ));
     }
+    if let Some(why) = not_ready(st) {
+        return Err(format!("the primary cannot take a server now: {why}"));
+    }
     if proto != beat::PROTO {
         return Err("the two servers run different versions of Broom — update both first".into());
     }
@@ -701,6 +757,19 @@ fn admit(
             return Err(format!(
                 "{addr} is the fixed address of {} — change it on the primary's Devices page first",
                 pc.hostname.as_deref().unwrap_or(&pc.mac)
+            ));
+        }
+        // Its own DHCP server gave that address away and would take it back: a server's is never handed out.
+        let now = crate::now_secs() as i64;
+        let leases = st.db.leases().map_err(|e| e.to_string())?;
+        if leases.iter().any(|l| {
+            l.ip.as_deref() == Some(&*addr.to_string())
+                && l.expires > now
+                && !l.mac.starts_with("declined-")
+        }) {
+            return Err(format!(
+                "{addr} was given out by DHCP — give the new server a fixed address outside the DHCP range first (its \
+                 Network page), then join with the same code"
             ));
         }
         edit(st, |c| {
@@ -757,7 +826,7 @@ fn not_ready(st: &SharedState) -> Option<&'static str> {
 /// GET /api/cluster (owner) — this server, its cluster and what it hears of each member.
 #[utoipa::path(get, path = "/api/cluster", tag = "Servers", responses((status = 200, body = serde_json::Value)))]
 async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
-    let now = Instant::now();
+    let up = lan_up(&HERE.lock().0.clone());
     let mut out = serde_json::json!({
         "in": false,
         "name": own_name(),
@@ -773,7 +842,7 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
         return Json(out);
     };
     let c = &l.cluster;
-    let s = |link, id: &str| l.peers.ago(id, link, now).map(|d| d.as_secs());
+    let s = |link, id: &str| l.peers.ago(id, link).map(|d| d.as_secs());
     let servers: Vec<_> = c
         .members
         .iter()
@@ -789,9 +858,9 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
                 "primary": m.id == c.primary,
                 "me": me,
                 "state": match me {
-                    true if !lan_up(&HERE.lock().0) => State::LanDown,
+                    true if !up => State::LanDown,
                     true => State::Live,
-                    false => l.peers.state(&m.id, now),
+                    false => l.peers.state(&m.id),
                 },
                 // Seconds since it was heard, per link; null = never.
                 "lan_ago": s(Link::Lan, &m.id),
@@ -805,7 +874,11 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
     out["me"] = c.me.clone().into();
     out["role"] = serde_json::json!(c.role());
     out["term"] = c.term.into();
-    out["code_left"] = l.invite.as_ref().map_or(0, |i| i.left(now)).into();
+    out["code_left"] = l
+        .invite
+        .as_ref()
+        .map_or(0, |i| i.left(Instant::now()))
+        .into();
     out["servers"] = servers.into();
     Json(out)
 }
@@ -814,6 +887,17 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
 /// of a new cluster. A new code ends the one before.
 #[utoipa::path(post, path = "/api/cluster/invite", tag = "Servers", responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
 async fn invite(Extract(st): Extract<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
+    whole(new_code(st)).await
+}
+
+/// Run `f` to its end: a request's own future is dropped halfway when the browser goes away.
+async fn whole<T: Send + 'static>(
+    f: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(f).await.map_err(ise)?
+}
+
+async fn new_code(st: SharedState) -> Result<Json<serde_json::Value>, ApiError> {
     let _one = BUSY.lock().await;
     if secondary() {
         return Err(bad("only the primary can add a server"));
@@ -872,6 +956,10 @@ async fn join_web(
     Extract(st): Extract<SharedState>,
     Json(b): Json<JoinBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    whole(join_with(st, b)).await
+}
+
+async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Value>, ApiError> {
     let _one = BUSY.lock().await;
     if LIVE.lock().is_some() {
         return Err(bad("this server is already in a cluster — leave it first"));
@@ -999,8 +1087,10 @@ async fn edit_web(
         .transpose()?;
     as_primary(&st, |c| {
         let own = c.member(&c.me).ok_or(NOT_IN)?.addr.to_string();
+        // The address it had already may be missing for a while: the cable is out.
         if let Some(a) = link
             && b.id == c.me
+            && c.member(&c.me).is_some_and(|m| m.link != link)
             && std::net::UdpSocket::bind((a, 0)).is_err()
         {
             return Err(format!("{a} is not an address of this server"));
@@ -1033,6 +1123,10 @@ async fn remove_web(
 /// false = it could not: remove it there). A primary can only end a cluster that has no other server.
 #[utoipa::path(post, path = "/api/cluster/leave", tag = "Servers", responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
 async fn leave_web(Extract(st): Extract<SharedState>) -> Result<Json<serde_json::Value>, ApiError> {
+    whole(leave(st)).await
+}
+
+async fn leave(st: SharedState) -> Result<Json<serde_json::Value>, ApiError> {
     let _one = BUSY.lock().await;
     if leads_others() {
         return Err(bad("remove the other servers first"));

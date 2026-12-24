@@ -29,7 +29,11 @@ functions in small files; `cluster.rs` connects them to sockets, the database an
 |---|---|
 | Port | 7790, UDP and TCP. Open only while this server is in a cluster |
 | Heartbeat packet | 32-byte MAC (BLAKE3, key derived from the cluster key), then JSON. At most 1200 bytes |
-| Order of packets | (start, seq) per link; `start` = max(last start + 1, unix time), stored at each start, so a restored backup or a clock set back cannot make a server look old for ever |
+| Order of packets | (start, seq) per link; `start` = max(last start + 1, unix time), stored at each start, so a restored backup or a clock set back cannot make a server look old for ever. Each heartbeat also tells the receiver the last `start` heard from it (`heard`): a server that finds its own number behind goes above it |
+| Where the heartbeat runs | On a thread of its own, without the database: a server whose disk is busy is slow, not dead |
+| Measuring silence | Only time spent listening counts: a server that itself hung for a while does not call the others silent |
+| Never heard since the start | Silent after 60 s, so a server that does not come back after a power cut is reported |
+| Address of a new server | Fixed and not given out by the primary's DHCP: joining from an address with a live lease is refused |
 | Free capacity, last change number | Added to the packet by the phases that use them; unknown fields are ignored |
 | Newer protocol | The packet is read as far as its id: that server is shown as "needs the update" |
 | Server identity | A certificate made at each joining; id = first 16 hex digits of its SHA-256 |

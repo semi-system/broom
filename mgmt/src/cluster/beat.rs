@@ -1,6 +1,8 @@
 // cluster/beat.rs — the heartbeat: a small packet every second to each other server over every link, and what follows
-// from the ones that arrive (or do not). Time is this server's own monotonic clock; the clocks of two servers are never
-// compared. No sockets here: cluster.rs sends and receives.
+// from the ones that arrive (or do not). The clocks of two servers are never compared, and time is not even this
+// server's clock but the time it LISTENED (`Peers::listened`): one that hung for a while (a paused VM, a machine out of
+// memory) heard nobody because of itself, and must not conclude that all the others are dead. No sockets here:
+// cluster.rs sends and receives.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -10,6 +12,10 @@ use std::time::{Duration, Instant};
 pub const PROTO: u32 = 1;
 /// Not heard for this long on any link: PCs cannot count on that server.
 pub const SILENT: Duration = Duration::from_secs(6);
+/// A server not heard since this one started is given this long: after a power cut machines take minutes to start.
+pub const FIRST: Duration = Duration::from_secs(60);
+/// The most one gap between two calls of `listened` counts for.
+const GAP: Duration = Duration::from_secs(1);
 const MAC: usize = 32;
 
 /// The way a packet went.
@@ -28,6 +34,10 @@ pub struct Beat {
     /// The sender's start number and its packet's number since: later packets have higher ones.
     pub start: u64,
     pub seq: u64,
+    /// The start number this packet's receiver was last heard with. One that sees a higher number than its own (it was
+    /// put back from a backup) goes on above it: its packets would be dropped as old ones.
+    #[serde(default)]
+    pub heard: u64,
     pub link: Link,
     pub term: u64,
     pub primary: bool,
@@ -103,7 +113,7 @@ pub fn open(cluster_key: &[u8; 32], cluster: &str, raw: &[u8]) -> Option<Packet>
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// Not heard since this server started (or since that one joined).
+    /// Not heard yet, and not for long: this server just started, or that one just joined.
     Never,
     Live,
     /// Heard, but it says its network card to the PCs has no link: it serves nobody.
@@ -113,33 +123,59 @@ pub enum State {
     Newer,
 }
 
+/// Times are `Peers::clock`.
 #[derive(Default)]
 struct Peer {
+    /// Known since.
+    since: Duration,
     last: Option<Beat>,
     /// Per link: (start, seq) of the newest packet and when it came.
-    heard: HashMap<Link, ((u64, u64), Instant)>,
-    newer: Option<(String, Instant)>,
+    heard: HashMap<Link, ((u64, u64), Duration)>,
+    newer: Option<(String, Duration)>,
     /// The state `changes` told last.
     told: Option<State>,
 }
 
 /// What this server heard from the others.
 #[derive(Default)]
-pub struct Peers(HashMap<String, Peer>);
+pub struct Peers {
+    all: HashMap<String, Peer>,
+    /// How long this server has listened.
+    clock: Duration,
+    at: Option<Instant>,
+}
 
 impl Peers {
+    /// Everything that arrived until `now` was given to `hear`. Called several times a second.
+    pub fn listened(&mut self, now: Instant) {
+        let gap = self
+            .at
+            .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        self.clock += gap.min(GAP);
+        self.at = Some(now);
+    }
+
+    fn peer(&mut self, id: &str) -> &mut Peer {
+        let since = self.clock;
+        self.all.entry(id.to_string()).or_insert_with(|| Peer {
+            since,
+            ..Peer::default()
+        })
+    }
+
     /// A packet arrived. false = an old one (repeated, late, or from before that server's last start): dropped.
-    /// Memory only: right after this server's own start an old packet of a DEAD server can still pass once; of a live
-    /// one the real packets have higher numbers.
-    pub fn hear(&mut self, p: Packet, now: Instant) -> bool {
+    /// Memory only: right after this server's own start, recorded packets of a DEAD server can still pass; of a live one
+    /// the real packets have higher numbers.
+    pub fn hear(&mut self, p: Packet) -> bool {
+        let now = self.clock;
         let b = match p {
             Packet::Beat(b) => b,
             Packet::Newer { id, version } => {
-                self.0.entry(id).or_default().newer = Some((version, now));
+                self.peer(&id).newer = Some((version, now));
                 return true;
             }
         };
-        let e = self.0.entry(b.id.clone()).or_default();
+        let e = self.peer(&b.id);
         let n = (b.start, b.seq);
         if e.heard.get(&b.link).is_some_and(|(last, _)| n <= *last)
             || e.last.as_ref().is_some_and(|l| b.start < l.start)
@@ -155,11 +191,12 @@ impl Peers {
         true
     }
 
-    pub fn state(&self, id: &str, now: Instant) -> State {
-        let Some(e) = self.0.get(id) else {
+    pub fn state(&self, id: &str) -> State {
+        let Some(e) = self.all.get(id) else {
             return State::Never;
         };
-        let fresh = |t: Instant| now.saturating_duration_since(t) < SILENT;
+        let ago = |t: Duration| self.clock.saturating_sub(t);
+        let fresh = |t: Duration| ago(t) < SILENT;
         if let Some((_, t)) = &e.newer {
             return if fresh(*t) {
                 State::Newer
@@ -168,7 +205,11 @@ impl Peers {
             };
         }
         if e.heard.is_empty() {
-            State::Never
+            if ago(e.since) < FIRST {
+                State::Never
+            } else {
+                State::Silent
+            }
         } else if !e.heard.values().any(|(_, t)| fresh(*t)) {
             State::Silent
         } else if e.last.as_ref().is_some_and(|l| !l.lan) {
@@ -179,25 +220,28 @@ impl Peers {
     }
 
     pub fn last(&self, id: &str) -> Option<&Beat> {
-        self.0.get(id)?.last.as_ref()
+        self.all.get(id)?.last.as_ref()
+    }
+
+    /// The start number it was last heard with, for `Beat::heard`.
+    pub fn started(&self, id: &str) -> u64 {
+        self.last(id).map_or(0, |b| b.start)
     }
 
     /// Time since the last packet over `link`. None = never one.
-    pub fn ago(&self, id: &str, link: Link, now: Instant) -> Option<Duration> {
-        let (_, t) = self.0.get(id)?.heard.get(&link)?;
-        Some(now.saturating_duration_since(*t))
+    pub fn ago(&self, id: &str, link: Link) -> Option<Duration> {
+        let (_, t) = self.all.get(id)?.heard.get(&link)?;
+        Some(self.clock.saturating_sub(*t))
     }
 
     /// The servers `ids` whose state is another than the last time: (id, before, now). Every other server is forgotten.
-    pub fn changes(&mut self, ids: &[String], now: Instant) -> Vec<(String, State, State)> {
-        self.0.retain(|id, _| ids.contains(id));
+    pub fn changes(&mut self, ids: &[String]) -> Vec<(String, State, State)> {
+        self.all.retain(|id, _| ids.contains(id));
         let mut out = Vec::new();
         for id in ids {
-            let is = self.state(id, now);
-            let Some(e) = self.0.get_mut(id) else {
-                continue;
-            };
-            let was = e.told.replace(is).unwrap_or(State::Never);
+            self.peer(id); // known from now on, heard or not
+            let is = self.state(id);
+            let was = self.peer(id).told.replace(is).unwrap_or(State::Never);
             if was != is {
                 out.push((id.clone(), was, is));
             }
