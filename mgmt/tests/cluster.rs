@@ -1256,6 +1256,47 @@ fn tries(from: &'static str, mac: &str) -> Vec<String> {
         .collect()
 }
 
+/// The golden's own script (`text`, installed from one of the servers) at the start of `pc`, whose disk comes from
+/// `disk`: what it writes to the journal. Nothing it calls is the real thing: it sets a machine up.
+fn guest(home: &Home, pc: &Pc, text: &str, disk: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let d = home.0.join("guest");
+    let _ = std::fs::remove_dir_all(&d);
+    let (bin, sys) = (
+        d.join("bin"),
+        d.join("sys/class/iscsi_connection/connection1:0"),
+    );
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&sys).unwrap();
+    std::fs::write(sys.join("address"), format!("{disk}\n")).unwrap();
+    let out = d.join("journal");
+    let tool = |name: &str, does: &str| {
+        let p = bin.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{does}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    tool("logger", &format!("echo \"$*\" >> {}", out.display()));
+    tool(
+        "curl",
+        &format!("exec /usr/bin/curl --interface {} \"$@\"", pc.ip),
+    );
+    tool("sleep", "exit 0");
+    tool("sed", "exec /usr/bin/sed \"$@\"");
+    tool("head", "exec /usr/bin/head \"$@\"");
+    let script = d.join("broom-diskless.sh");
+    std::fs::write(&script, text).unwrap();
+    let r = std::process::Command::new("/usr/bin/timeout")
+        .args(["20", "/bin/sh"])
+        .arg(&script)
+        .arg("run")
+        .env("PATH", &bin)
+        .env("BROOM_SYS", d.join("sys"))
+        .output()
+        .unwrap();
+    let said = std::fs::read_to_string(&out).unwrap_or_default();
+    format!("{said}{}", String::from_utf8_lossy(&r.stderr))
+}
+
 /// Two PCs, a golden for both, two servers that have it. → the PCs and what the golden begins with.
 fn room(t: &mut Two) -> (Vec<Pc>, Vec<u8>) {
     let pcs = add_pcs(2);
@@ -1332,6 +1373,14 @@ fn a_pc_goes_to_the_other_server() {
             cluster(&t.a)["homes"]["bases_twice"] == 1
         });
 
+        // Both are up, and the second one's PC runs from there: what it asks the first one about itself is no answer.
+        let script = t.a.get("/broom-diskless.sh").text();
+        assert!(script.contains(&format!("SRV='{SRV}'")), "{script}");
+        let two = boots(&pcs[1], SRV2);
+        let said = guest(&t.home_b, &pcs[1], &script, "10.99.0.77");
+        assert!(said.contains(&format!("server {SRV}: role none")), "{said}");
+        drop(two);
+
         // The power cord of the first server.
         let dhcp = Dhcp::open();
         t.srv_a.take().unwrap().crash();
@@ -1353,8 +1402,16 @@ fn a_pc_goes_to_the_other_server() {
         let mut d = boots(pc, SRV2);
         assert!(d.read(0, 128) == setup, "set up on the other server");
         assert!(d.read(128, 128) == w11[64 << 10..128 << 10]);
+        // The script in the golden names the server that is dead; this one gives the PC its disk.
+        let said = guest(&t.home_b, pc, &script, SRV2);
+        assert!(
+            said.contains(&format!("server {SRV2}: role diskless, golden w11"))
+                && said.contains("first boot: 0"),
+            "{said}"
+        );
         let log = t.home_b.log();
-        assert!(!log.contains("first boot on this version"), "{log}");
+        let anew = |l: &str| l.contains("first boot on this version") && l.contains(&pc.name);
+        assert!(!log.lines().any(anew), "{log}");
         until("a notice", 5, || {
             t.b.get("/api/notices").text().contains("in its place")
         });

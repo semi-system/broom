@@ -53,6 +53,9 @@ pub struct Beat {
     pub addr: Ipv4Addr,
     /// Its network card to the PCs has a link.
     pub lan: bool,
+    /// It hears this packet's receiver.
+    #[serde(default)]
+    pub hears: bool,
     /// PCs it serves.
     pub pcs: u32,
     /// PCs it could serve: only to be compared with the others'.
@@ -273,6 +276,16 @@ impl Peers {
             self.clock
                 .saturating_sub(e.left.or(last).unwrap_or(e.since)),
         )
+    }
+
+    /// Heard now, and it hears this server too.
+    pub fn both_ways(&self, id: &str) -> bool {
+        !self.absent(id) && self.last(id).is_some_and(|b| b.hears)
+    }
+
+    /// Heard over any link lately, whatever it says of itself.
+    pub fn heard(&self, id: &str) -> bool {
+        self.up(id, Link::Lan) || self.up(id, Link::Direct)
     }
 
     /// Heard over `link` lately.

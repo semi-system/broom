@@ -891,7 +891,8 @@ pub(super) async fn copy_file(
             Err(e) => {
                 tracing::debug!("cluster: files: {e}");
                 tries += 1;
-                if tries >= TRIES {
+                // Others may have it too.
+                if tries >= TRIES || server.is_some_and(super::away) {
                     return Err(Stop::Changed);
                 }
                 drop(line);

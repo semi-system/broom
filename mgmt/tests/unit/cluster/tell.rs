@@ -97,6 +97,18 @@ fn a_pc_moves_to_a_new_server_when_its_set_up_is_there() {
         assert_eq!(addrs(order_for(&st, PC)), [2, 1], "it is there");
         put("me", own.clone());
         assert_eq!(addrs(order_for(&st, PC)), [1, 2]);
+        // Set up on the other one while this one was away, and not started since: it is kept there.
+        put("me", Own::default());
+        let done = vec![("w11".into(), "0200000000a1".into(), 1)];
+        put(
+            "x",
+            Own {
+                done,
+                ..Own::default()
+            },
+        );
+        assert_eq!(addrs(order_for(&st, PC)), [2, 1]);
+        put("me", own.clone());
         // A new version that has not reached the PC's own server.
         files::tests::have("w11", &[("me", 1), ("x", 2)]);
         assert_eq!(addrs(order_for(&st, PC)), [2, 1]);
@@ -116,8 +128,40 @@ fn an_agent_of_another_server_counts() {
     in_a_cluster(|| {
         put("me", own("a"));
         put("x", own("b"));
-        assert!(agent_elsewhere("b"));
-        assert!(!agent_elsewhere("a"), "this server knows its own by itself");
+        let keep = Duration::from_secs(60);
+        assert!(agent_elsewhere("b", keep));
+        assert!(
+            !agent_elsewhere("a", keep),
+            "this server knows its own by itself"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            !agent_elsewhere("b", Duration::from_millis(10)),
+            "a server that says nothing any more"
+        );
     });
-    assert!(!agent_elsewhere("b"), "in no cluster");
+    assert!(
+        !agent_elsewhere("b", Duration::from_secs(60)),
+        "in no cluster"
+    );
+}
+
+/// The rest of the range is not to be used while another server may give it out without this one knowing.
+#[test]
+fn the_whole_range_only_when_both_hear_each_other() {
+    if !alone("cluster::tell::tests::the_whole_range_only_when_both_hear_each_other") {
+        return;
+    }
+    in_a_cluster(|| {
+        let part = || {
+            pool_part(Ipv4Addr::new(10, 0, 0, 100), Ipv4Addr::new(10, 0, 0, 199))
+                .unwrap()
+                .1
+        };
+        assert!(!part(), "not heard yet");
+        super::super::tests::beat_from_x(1, |b| b.hears = false);
+        assert!(!part(), "it does not hear this one: it may answer too");
+        super::super::tests::beat_from_x(2, |b| b.hears = true);
+        assert!(part());
+    });
 }

@@ -731,7 +731,7 @@ fn the_vm_endpoints_are_public_the_rest_is_not() {
 #[test]
 fn the_vm_network_is_closed_but_for_the_server() {
     use super::restricted_netdev;
-    let n = restricted_netdev("192.168.50.2", 8080).unwrap();
+    let n = restricted_netdev("192.168.50.2", &[], 8080).unwrap();
     assert_eq!(
         n,
         "user,id=n0,net=192.168.50.0/24,host=192.168.50.254,dns=192.168.50.253,dhcpstart=192.168.50.100,\
@@ -739,7 +739,7 @@ fn the_vm_network_is_closed_but_for_the_server() {
     );
     // The forwarded address is never one of QEMU's own (gateway, DNS) nor in its DHCP pool of 16.
     for last in 1..=254u8 {
-        let n = restricted_netdev(&format!("10.1.2.{last}"), 80).unwrap();
+        let n = restricted_netdev(&format!("10.1.2.{last}"), &[], 80).unwrap();
         let get = |k: &str| -> u8 {
             n.split(',')
                 .find_map(|p| p.strip_prefix(k))
@@ -760,10 +760,22 @@ fn the_vm_network_is_closed_but_for_the_server() {
         assert!(n.contains(&format!("guestfwd=tcp:10.1.2.{last}:80-tcp:127.0.0.1:80")));
     }
     // Addresses it cannot be built on.
-    assert!(restricted_netdev("", 80).is_err());
-    assert!(restricted_netdev("fe80::1", 80).is_err());
-    assert!(restricted_netdev("192.168.50.0", 80).is_err());
-    assert!(restricted_netdev("192.168.50.255", 80).is_err());
+    assert!(restricted_netdev("", &[], 80).is_err());
+    assert!(restricted_netdev("fe80::1", &[], 80).is_err());
+    assert!(restricted_netdev("192.168.50.0", &[], 80).is_err());
+    assert!(restricted_netdev("192.168.50.255", &[], 80).is_err());
+    // The cluster's other servers: a golden installed from one of them asks there.
+    let o = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+    let l = [
+        o("192.168.50.2"),
+        o("192.168.50.254"),
+        o("192.168.50.105"),
+        o("10.0.0.3"),
+    ];
+    let m = restricted_netdev("192.168.50.2", &l, 80).unwrap();
+    assert_eq!(m.matches("guestfwd=").count(), 3, "{m}");
+    assert!(m.contains("guestfwd=tcp:192.168.50.254:80-tcp:127.0.0.1:80"));
+    assert!(m.contains("host=192.168.50.253,dns=192.168.50.252,dhcpstart=192.168.50.130,"));
     // Nothing else is ever forwarded or left open.
     assert_eq!(n.matches("guestfwd=").count(), 1);
     assert!(!n.contains("hostfwd") && !n.contains("restrict=off"));

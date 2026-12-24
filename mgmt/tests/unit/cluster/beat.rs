@@ -18,6 +18,7 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
         data: crate::db::Head { seq: 8, uid: -5 },
         addr: "10.0.0.11".parse().unwrap(),
         lan: true,
+        hears: true,
         pcs: 31,
         room: 60,
         leaving: false,

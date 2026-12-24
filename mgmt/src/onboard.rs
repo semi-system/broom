@@ -799,7 +799,13 @@ pub(crate) fn ovmf() -> Option<(PathBuf, PathBuf)> {
 /// script looks for it: `http://<server>/…`) goes to the server's own HTTP port on its loopback. The guest gets an
 /// address from QEMU's DHCP; its gateway, DNS and DHCP pool sit at addresses chosen to leave the server's free (the
 /// forwarded address must not be one of QEMU's own). The value of `-netdev`. Err = the address cannot carry it.
-pub(crate) fn restricted_netdev(server_ip: &str, port: u16) -> Result<String, String> {
+/// `others`: the addresses of the cluster's other servers. The golden may ask for the one it was installed from; this one
+/// answers for it.
+pub(crate) fn restricted_netdev(
+    server_ip: &str,
+    others: &[std::net::Ipv4Addr],
+    port: u16,
+) -> Result<String, String> {
     let ip: std::net::Ipv4Addr = server_ip.parse().map_err(|_| {
         format!("the server's address {server_ip:?} is not an IPv4 address: the VM's restricted network cannot be built on it")
     })?;
@@ -809,19 +815,26 @@ pub(crate) fn restricted_netdev(server_ip: &str, port: u16) -> Result<String, St
             "{ip} is a network or broadcast address: the VM's restricted network cannot be built on it"
         ));
     }
-    let spare: Vec<u8> = [254u8, 253, 252, 251]
-        .into_iter()
-        .filter(|x| *x != last)
+    let near = others.iter().filter(|o| **o != ip);
+    let near: Vec<_> = near
+        .filter(|o| o.octets()[..3] == [a, b, c] && ![0, 255].contains(&o.octets()[3]))
+        .take(8)
         .collect();
+    let used = |x: u8| x == last || near.iter().any(|o| o.octets()[3] == x);
+    let spare: Vec<u8> = (1..=254u8).rev().filter(|x| !used(*x)).take(2).collect();
     let (host, dns) = (spare[0], spare[1]);
     // QEMU's DHCP pool is 16 addresses from `dhcpstart`.
-    let start = [100u8, 130, 160]
+    let start = [100u8, 130, 160, 190, 10, 30, 50, 70, 210, 116]
         .into_iter()
-        .find(|s| !(*s..*s + 16).contains(&last))
+        .find(|s| !(*s..*s + 16).any(|x| used(x) || x == host || x == dns))
         .unwrap_or(100);
-    Ok(format!(
+    let mut out = format!(
         "user,id=n0,net={a}.{b}.{c}.0/24,host={a}.{b}.{c}.{host},dns={a}.{b}.{c}.{dns},dhcpstart={a}.{b}.{c}.{start},restrict=on,guestfwd=tcp:{ip}:80-tcp:127.0.0.1:{port}"
-    ))
+    );
+    for o in near {
+        out += &format!(",guestfwd=tcp:{o}:80-tcp:127.0.0.1:{port}");
+    }
+    Ok(out)
 }
 /// The CPU a golden's VM gets (Add hardware, the maintenance VM): the server's own, without hardware virtualization.
 /// A Windows golden with memory integrity (virtualization-based security; anti-cheats ask for it) starts Windows' own
@@ -892,6 +905,7 @@ fn run_vm(st: &SharedState, token: &str, export: &str, work: &FsPath) -> Result<
     let _ = std::fs::remove_file(&qmp);
     let net = restricted_netdev(
         &st.db.get_config("dhcp_server_ip", ""),
+        &crate::cluster::addresses(&*st.db),
         crate::HTTP_PORT.load(std::sync::atomic::Ordering::Relaxed),
     )?;
     let mut args = qemu_args(

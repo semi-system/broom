@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::data::{self, blocking};
 use super::files::{self, Info, Kind};
@@ -38,6 +38,9 @@ pub struct Base {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Own {
     pub bases: Vec<Base>,
+    /// PCs that set themselves up there and will keep it when they start there again: golden, MAC (12 digits), version.
+    #[serde(default)]
+    pub done: Vec<(String, String, u64)>,
     /// MACs, lower case.
     pub agents: Vec<String>,
     /// Why base layers could not be copied here.
@@ -45,8 +48,8 @@ pub struct Own {
     pub why: Option<String>,
 }
 
-/// What each server said last, this one included. A server that died stays as it was.
-static TOLD: Mutex<Option<HashMap<String, Own>>> = Mutex::new(None);
+/// What each server said last and when, this one included. A server that died stays as it was.
+static TOLD: Mutex<Option<HashMap<String, (Own, Instant)>>> = Mutex::new(None);
 /// This server answers DHCP in the primary's place, as `watch` saw it last.
 static LEADS: AtomicBool = AtomicBool::new(false);
 
@@ -58,17 +61,21 @@ pub(super) fn reset() {
 
 /// What server `id` said last.
 pub(super) fn of(id: &str) -> Option<Own> {
-    TOLD.lock().as_ref()?.get(id).cloned()
+    TOLD.lock().as_ref()?.get(id).map(|(o, _)| o.clone())
 }
 
 fn put(id: &str, o: Own) {
-    TOLD.lock().get_or_insert_default().insert(id.into(), o);
+    let mut g = TOLD.lock();
+    g.get_or_insert_default()
+        .insert(id.into(), (o, Instant::now()));
 }
 
 /// This server's part, from the daemon and the database. Blocking.
 fn own(st: &SharedState) -> Own {
+    let (bases, done) = super::bases::good(st);
     Own {
-        bases: super::bases::good(st),
+        bases,
+        done,
         agents: crate::vnc::macs(),
         why: super::bases::why(),
     }
@@ -78,7 +85,7 @@ fn own(st: &SharedState) -> Own {
 pub(super) fn others(ids: &HashSet<String>) -> Vec<(String, Own)> {
     let g = TOLD.lock();
     let l = g.iter().flatten().filter(|(id, _)| ids.contains(*id));
-    l.map(|(id, o)| (id.clone(), o.clone())).collect()
+    l.map(|(id, (o, _))| (id.clone(), o.clone())).collect()
 }
 
 /// The answer to another server.
@@ -89,13 +96,17 @@ pub(super) fn answer(me: &str) -> Answer {
 /// Ask every other server that is there, for ever.
 pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     loop {
-        let ids = {
+        let (ids, all) = {
             let g = LIVE.lock();
             let Some(l) = g.as_ref() else { return };
             let there = l.cluster.others().filter(|m| !l.peers.absent(&m.id));
             let there: Vec<String> = there.map(|m| m.id.clone()).collect();
-            (l.cluster.me.clone(), there)
+            let all: HashSet<String> = l.cluster.members.iter().map(|m| m.id.clone()).collect();
+            ((l.cluster.me.clone(), there), all)
         };
+        if let Some(t) = TOLD.lock().as_mut() {
+            t.retain(|id, _| all.contains(id));
+        }
         let id = ids.0.clone();
         let mine = move |st: &SharedState| {
             files::note_own(st, &id);
@@ -121,13 +132,13 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     }
 }
 
-/// The Remote agent of `mac` (lower case) was connected to another server when that was last heard.
-pub(crate) fn agent_elsewhere(mac: &str) -> bool {
+/// The Remote agent of `mac` (lower case) was connected to another server when that was last heard, `keep` ago at most.
+pub(crate) fn agent_elsewhere(mac: &str, keep: Duration) -> bool {
     let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone());
     let Some(me) = me else { return false };
     let g = TOLD.lock();
     let mut all = g.iter().flatten().filter(|(id, _)| **id != me);
-    all.any(|(_, o)| o.agents.iter().any(|a| a == mac))
+    all.any(|(_, (o, at))| at.elapsed() <= keep && o.agents.iter().any(|a| a == mac))
 }
 
 // ---------- DHCP ----------
@@ -160,7 +171,7 @@ pub(super) fn note_dhcp(st: &SharedState) {
 }
 
 /// The part of the pool this server gives to new PCs, and whether the rest of it can be used too: only while every other
-/// server is heard. None = all of it is its own.
+/// server is heard and hears this one — or it may be giving out the same addresses. None = all of it is its own.
 pub(crate) fn pool_part(
     start: Ipv4Addr,
     end: Ipv4Addr,
@@ -172,7 +183,7 @@ pub(crate) fn pool_part(
         .members
         .iter()
         .position(|m| m.id == l.cluster.me)?;
-    let all = l.cluster.others().all(|m| !l.peers.absent(&m.id));
+    let all = l.cluster.others().all(|m| l.peers.both_ways(&m.id));
     Some((route::slice(start, end, i, l.cluster.members.len()), all))
 }
 
@@ -306,9 +317,12 @@ pub(crate) fn order_for(st: &SharedState, mac: &str) -> Option<Vec<Ipv4Addr>> {
                             None => h.ver < newest(n),
                         }
                 });
-                let bases = told.get(&s.id).map(|o| o.bases.iter());
-                let its = |b: &Base| b.golden == *n && b.mac == hex;
-                (lacks, bases.is_some_and(|mut b| b.any(its)))
+                let its = |g: &str, mac: &str| g == n && mac == hex;
+                let base = told.get(&s.id).is_some_and(|(o, _)| {
+                    o.bases.iter().any(|b| its(&b.golden, &b.mac))
+                        || o.done.iter().any(|(g, mac, _)| its(g, mac))
+                });
+                (lacks, base)
             }
         };
         Facts {
@@ -461,7 +475,7 @@ pub(super) fn status(st: &SharedState) -> serde_json::Value {
     }
     let told = TOLD.lock();
     let mut on: HashMap<(&str, &str), HashSet<&str>> = HashMap::new();
-    for (id, o) in told.iter().flatten() {
+    for (id, (o, _)) in told.iter().flatten() {
         for b in &o.bases {
             on.entry((&b.golden, &b.mac)).or_default().insert(id);
         }
@@ -469,7 +483,7 @@ pub(super) fn status(st: &SharedState) -> serde_json::Value {
     let why: HashMap<&String, &String> = told
         .iter()
         .flatten()
-        .filter_map(|(id, o)| Some((id, o.why.as_ref()?)))
+        .filter_map(|(id, (o, _))| Some((id, o.why.as_ref()?)))
         .collect();
     serde_json::json!({
         "homes": n,

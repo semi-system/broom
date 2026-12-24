@@ -14,6 +14,7 @@
 # ASCII only. Logs to the journal (journalctl -t broom-diskless).
 set -u
 SRV='__SERVER__'
+SYS=${BROOM_SYS:-/sys}
 DST=/usr/local/sbin/broom-diskless
 UNIT=/etc/systemd/system/broom-diskless.service
 # To the journal; on screen too when run by hand (under systemd the screen is the journal already).
@@ -56,19 +57,54 @@ EOF
   log "installed (server $SRV): shut down, then Save the golden on the Diskless page"
 }
 
+# The servers to ask, one a line: the one this disk comes from, then the one the golden was installed from. With several
+# servers a machine runs from any of them, also while the others are off.
+servers() {
+  for f in "$SYS"/class/iscsi_connection/connection*/address "$SYS"/firmware/ibft/target*/ip-addr; do
+    a=""
+    [ -r "$f" ] && { read -r a < "$f" || true; }
+    case "$a" in *[!0-9.]* | "") ;; *) echo "$a" ;; esac
+  done
+  echo "$SRV"
+}
+
+# What this machine is (R), from the first server that knows it: SRV from here on.
+ask() {
+  none=""
+  last=""
+  for s in $(servers); do
+    [ "$s" != "$last" ] || continue
+    last=$s
+    r=$(curl -fsS -m 5 "http://$s/api/diskless/client?fmt=env" 2>/dev/null) || continue
+    case "$r" in
+      *ROLE=none*) [ -n "$none" ] || { none=$s; other=$r; } ;;
+      *ROLE=*) SRV=$s; R=$r; return 0 ;;
+    esac
+  done
+  [ -n "$none" ] || return 1
+  SRV=$none; R=$other
+}
+
 run_boot() {
   R=""
   i=0
   while [ $i -lt 30 ]; do
-    R=$(curl -fsS -m 5 "http://$SRV/api/diskless/client?fmt=env" 2>/dev/null) && break
-    R=""
+    ask && break
     i=$((i + 1))
     sleep 2
   done
   [ -n "$R" ] || { log "server $SRV not reachable - nothing to do"; exit 0; }
   get() { printf '%s\n' "$R" | sed -n "s/^$1=//p" | head -n 1; }
   ROLE=$(get ROLE); FIRST=$(get FIRST); HOST=$(get HOST)
-  log "role $ROLE, golden $(get GOLDEN) g$(get VER), first boot: $FIRST, name: $HOST"
+  log "server $SRV: role $ROLE, golden $(get GOLDEN) g$(get VER), first boot: $FIRST, name: $HOST"
+  # The server's version of this script, where it is kept: in the golden, or in this machine's base.
+  if [ "$ROLE" = maintenance ] || [ "$FIRST" = 1 ]; then
+    if curl -fsS -m 10 "http://$SRV/broom-diskless.sh" -o "$DST.new" && sh -n "$DST.new" && [ -s "$DST.new" ]; then
+      chmod 755 "$DST.new" && mv "$DST.new" "$DST"
+    else
+      rm -f "$DST.new"
+    fi
+  fi
   [ "$ROLE" = diskless ] && [ "$FIRST" = 1 ] || exit 0
   # First boot of this machine on this golden version: its own setup, then the restart that keeps it as its base.
   if [ -n "$HOST" ] && [ "$HOST" != "$(hostname)" ]; then

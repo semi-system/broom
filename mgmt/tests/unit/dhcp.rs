@@ -582,6 +582,14 @@ fn each_server_gives_new_pcs_its_own_part_of_the_range() {
     assert_eq!(super::pick("new", &together, &st), Some(ip(100)));
     st.leases.insert("b".into(), (ip(101), 5000));
     assert_eq!(super::pick("b", &alone, &st), Some(ip(101)), "it has it");
+    // An old lease in the other one's part: somebody else may have the address by now.
+    st.leases.insert("b".into(), (ip(101), st.now - 1));
+    assert_eq!(super::pick("b", &alone, &st), None);
+    assert!(!super::allowed("b", ip(101), &alone, &st), "nor when asked");
+    assert_eq!(super::pick("b", &together, &st), Some(ip(101)));
+    st.leases.insert("a".into(), (ip(102), st.now - 1));
+    assert_eq!(super::pick("a", &alone, &st), Some(ip(102)), "its own part");
+    st.leases.insert("a".into(), (ip(102), 5000));
     // A range smaller than the number of servers.
     assert_eq!(super::pick("new", &c(Some((None, false))), &st), None);
     assert_eq!(

@@ -96,6 +96,11 @@ pub(crate) fn secondary() -> bool {
         .is_some_and(|l| l.cluster.role() == Role::Secondary)
 }
 
+/// Server `id` is not there now.
+fn away(id: &str) -> bool {
+    LIVE.lock().as_ref().is_none_or(|l| l.peers.absent(id))
+}
+
 /// The primary of a cluster with other servers in it: they count on its DHCP.
 pub(crate) fn leads_others() -> bool {
     LIVE.lock()
@@ -542,6 +547,7 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     start: l.start,
                     seq,
                     heard: l.peers.started(&m.id),
+                    hears: l.peers.heard(&m.id),
                     link,
                     term: c.term,
                     primary: c.role() == Role::Primary,
@@ -910,6 +916,11 @@ fn answer_short(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
     }
 }
 
+/// Said once, when a cluster is made.
+const OLD_GOLDENS: &str = "Servers: a golden made before this version of Broom only finds the server it was installed \
+    from. Windows: start its maintenance once, shut down and Save. Linux: run the install line of the Diskless page in \
+    it again, then Save. Until then its PCs start without their name and Remote agent while that server is off.";
+
 fn admit(
     st: &SharedState,
     c: &Cluster,
@@ -993,10 +1004,15 @@ fn admit(
                  Network page), then join with the same code"
             ));
         }
-        edit(st, |c| {
+        let first = c.members.len() == 1;
+        let l = edit(st, |c| {
             c.admit(m.clone())?;
             Ok(c.list())
-        })
+        })?;
+        if first && !crate::diskless::goldens(st).is_empty() {
+            crate::notices::warn(st, "cluster:goldens", OLD_GOLDENS);
+        }
+        Ok(l)
     })();
     match done {
         Ok(list) => {

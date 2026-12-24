@@ -312,6 +312,9 @@ pub fn attach(iqn: &str, peer: &str) -> Result<View, String> {
     let r = (|| -> Result<View, String> {
         let mut layers = below.layers;
         let mut all = MACHS.lock();
+        if read_gen(&s_gen) != Some(ver) {
+            return Err("its layers are being exchanged — PXE boot it again".into());
+        }
         let st = all
             .entry((key_name(&c.disk.name, c.games), mac.clone()))
             .or_default();
@@ -481,25 +484,35 @@ pub fn put_base(name: &str, mac: &str, ver: u64) -> Result<(), String> {
     }
     let (_, _, s_gen) = files(&dir, "session");
     let (b_ovl, b_list, b_gen) = files(&dir, "base");
-    // Held to the end: nobody logs in between.
-    let mut all = MACHS.lock();
-    let key = (key_name(name, false), mac.clone());
-    if all.get(&key).is_some_and(|m| m.users > 0) {
-        return Err(format!("machine {mac} is connected"));
+    {
+        let mut all = MACHS.lock();
+        let key = (key_name(name, false), mac.clone());
+        if all.get(&key).is_some_and(|m| m.users > 0) {
+            return Err(format!("machine {mac} is connected"));
+        }
+        let prepared = std::fs::metadata(&s_gen).and_then(|m| m.modified()).ok();
+        if prepared.is_some_and(|t| t.elapsed().is_ok_and(|d| d < STARTS)) {
+            return Err(format!("machine {mac} is starting"));
+        }
+        all.remove(&key);
+        // Without a session nobody logs in (`attach`) until its next boot is prepared: the rest needs no lock, which
+        // every login on this server would wait for.
+        remove(&dir, "session");
+        remove(&dir, "base");
     }
-    let prepared = std::fs::metadata(&s_gen).and_then(|m| m.modified()).ok();
-    if prepared.is_some_and(|t| t.elapsed().is_ok_and(|d| d < STARTS)) {
-        return Err(format!("machine {mac} is starting"));
-    }
-    all.remove(&key);
-    remove(&dir, "session");
-    remove(&dir, "base");
     let e = |e: std::io::Error| format!("{}: {e}", dir.display());
-    crate::versions::sync_fs(&dir)?;
+    // What the files hold is on the disk (files.rs copy_file); here the names are. Not the whole file system: other
+    // machines write to it now.
+    let names = || {
+        std::fs::File::open(&dir)
+            .and_then(|d| d.sync_all())
+            .map_err(e)
+    };
+    names()?;
     std::fs::rename(&from_list, &b_list).map_err(e)?;
     std::fs::rename(&from, &b_ovl).map_err(e)?;
     // Its version last: without it there is no base.
-    crate::versions::sync_fs(&dir)?;
+    names()?;
     crate::versions::write_durable(&b_gen, ver.to_string().as_bytes()).map_err(e)
 }
 

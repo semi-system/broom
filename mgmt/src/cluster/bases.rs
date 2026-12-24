@@ -47,8 +47,15 @@ struct Served {
     newest: u64,
     /// By version.
     ids: std::collections::BTreeMap<u64, String>,
-    /// MAC (12 digits) → the version of the base the daemon has, connected.
-    has: HashMap<String, (Option<u64>, bool)>,
+    /// MAC (12 digits) → what the daemon has of it.
+    has: HashMap<String, Has>,
+}
+
+#[derive(Clone, Copy)]
+struct Has {
+    base: Option<u64>,
+    session: Option<u64>,
+    connected: bool,
 }
 
 fn served(st: &SharedState) -> Vec<Served> {
@@ -62,7 +69,14 @@ fn served(st: &SharedState) -> Vec<Served> {
                 newest: i.disk.ver,
                 ids: files::version_ids(st, Kind::Golden, &g.name),
                 has: has
-                    .map(|m| (m.mac.clone(), (m.base_ver, m.connected)))
+                    .map(|m| {
+                        let h = Has {
+                            base: m.base_ver,
+                            session: m.session_ver,
+                            connected: m.connected,
+                        };
+                        (m.mac.clone(), h)
+                    })
                     .collect(),
                 g,
             })
@@ -74,17 +88,31 @@ fn dir(st: &SharedState, golden: &str, mac: &str) -> Result<PathBuf, String> {
     Ok(diskless::dir_of(st, "writeback")?.join(golden).join(mac))
 }
 
-/// This server's good bases.
-pub(super) fn good(st: &SharedState) -> Vec<Base> {
-    let mut out = Vec::new();
+/// A PC that set itself up: golden, MAC (12 digits), version.
+type Done = (String, String, u64);
+
+/// This server's good bases, and the first boots here that are finished: each becomes a base when its PC starts here
+/// again.
+pub(super) fn good(st: &SharedState) -> (Vec<Base>, Vec<Done>) {
+    let (mut out, mut done) = (Vec::new(), Vec::new());
     let all = st.db.machines().unwrap_or_default();
     for s in served(st) {
         for m in diskless::machines_of(&s.g, &all) {
             let Some(mac) = mac12(&m.mac) else { continue };
-            let Some((Some(ver), _)) = s.has.get(&mac) else {
+            let Some(has) = s.has.get(&mac) else {
                 continue;
             };
             let state = diskless::base_state(st, &s.g.name, &m.mac);
+            let Some(ver) = &has.base else {
+                let v = state.pending.filter(|v| Some(*v) == has.session);
+                let kept = BaseState {
+                    pending: None,
+                    ..state
+                };
+                let fits = |v: &u64| diskless::base_good(st, &s.g, m, &kept, (*v, s.newest));
+                done.extend(v.filter(fits).map(|v| (s.g.name.clone(), mac, v)));
+                continue;
+            };
             if !diskless::base_good(st, &s.g, m, &state, (*ver, s.newest)) {
                 continue;
             }
@@ -106,7 +134,7 @@ pub(super) fn good(st: &SharedState) -> Vec<Base> {
             });
         }
     }
-    out
+    (out, done)
 }
 
 /// A base to fetch, and the server to fetch it from.
@@ -145,15 +173,14 @@ fn wants(st: &SharedState) -> Vec<Want> {
                 continue;
             }
             let Some(mac) = mac12(&m.mac) else { continue };
-            let Some((base, connected)) = s.has.get(&mac) else {
+            let Some(has) = s.has.get(&mac) else {
                 continue; // not served here yet
             };
             let fits = |ver: u64, state: &BaseState| {
                 diskless::base_good(st, &s.g, m, state, (ver, s.newest))
             };
-            if *connected
-                || base.is_some_and(|v| fits(v, &diskless::base_state(st, &s.g.name, &m.mac)))
-            {
+            let good = |v| fits(v, &diskless::base_state(st, &s.g.name, &m.mac));
+            if has.connected || has.base.is_some_and(good) {
                 continue;
             }
             out.extend(
@@ -192,15 +219,19 @@ pub(super) async fn fetch(st: SharedState, me: Arc<Identity>) {
     let mut wrong: HashMap<(String, String), Instant> = HashMap::new();
     let mut swept = Instant::now();
     loop {
-        let list = blocking(&st, |st| Ok(wants(st))).await.unwrap_or_default();
-        wrong.retain(|_, t| t.elapsed() < AGAIN);
         let mut why = None;
-        for w in list {
-            let k = (w.base.golden.clone(), w.base.mac.clone());
-            if wrong.contains_key(&k) {
+        // The list is made again for each: copying a room's takes long, and PCs start and set themselves up meanwhile.
+        loop {
+            let list = blocking(&st, |st| Ok(wants(st))).await.unwrap_or_default();
+            wrong.retain(|_, t| t.elapsed() < AGAIN);
+            let of = |w: &Want| (w.base.golden.clone(), w.base.mac.clone());
+            if list.iter().any(|w| wrong.contains_key(&of(w))) {
                 why = why.or_else(self::why);
-                continue;
             }
+            let Some(w) = list.into_iter().find(|w| !wrong.contains_key(&of(w))) else {
+                break;
+            };
+            let k = of(&w);
             match get(&st, &me, &w).await {
                 Ok(()) => tracing::info!(
                     "cluster: golden {}: {}'s own set-up is here too",
@@ -264,8 +295,12 @@ async fn get(st: &SharedState, me: &Identity, w: &Want) -> Result<(), Stop> {
     let w = w.clone();
     blocking(st, move |st| {
         let b = &w.base;
-        // Its set-up here is another one until all of it is in place.
-        diskless::set_base_state(st, &b.golden, &w.mac, &BaseState::default());
+        // It may have set itself up here meanwhile, or be another PC by now (its name, its key).
+        if !wants(st).iter().any(|x| x.base == *b) {
+            return Err("not wanted any more".into());
+        }
+        // Its state here stays until the daemon took the new one: cut off in between, the old state does not fit it,
+        // or it does and the base is a good one.
         crate::iscsi::diskless_base(&b.golden, &w.mac, b.ver)?;
         diskless::set_base_state(st, &b.golden, &w.mac, &b.state);
         drop(turn);

@@ -466,7 +466,14 @@ fn allowed(mac: &str, ip: Ipv4Addr, cfg: &Cfg, st: &Store) -> bool {
             return false;
         }
     }
+    // In another server's part, and that one is not heard: it may have given the address to somebody else, and cannot
+    // say so. Only a lease that still runs is safe there.
+    let (own, rest) = cfg.part.unwrap_or((None, true));
+    let runs = |(l, until): &(Ipv4Addr, u64)| *l == ip && *until > st.now;
     in_range(ip, cfg)
+        && (rest
+            || own.is_some_and(|(a, b)| (a..=b).contains(&ip))
+            || st.leases.get(mac).is_some_and(runs))
         && !cfg.servers.contains(&ip)
         && !cfg.reserved.contains(&ip)
         && Some(ip) != cfg.gateway

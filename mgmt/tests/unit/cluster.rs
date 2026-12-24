@@ -61,3 +61,33 @@ pub(crate) async fn page(st: SharedState) {
     let r = status(Extract(st)).await.unwrap().0;
     assert_eq!(r["servers"].as_array().unwrap().len(), 2);
 }
+
+/// A heartbeat of server "x" arrives, in `in_a_cluster`.
+pub(crate) fn beat_from_x(seq: u64, f: impl FnOnce(&mut Beat)) {
+    let mut g = LIVE.lock();
+    let l = g.as_mut().unwrap();
+    let mut b = Beat {
+        proto: beat::PROTO,
+        cluster: "c".into(),
+        id: "x".into(),
+        start: 1,
+        seq,
+        heard: l.start,
+        link: Link::Lan,
+        term: 1,
+        primary: false,
+        weight: 98,
+        rev: 1,
+        data: Default::default(),
+        addr: Ipv4Addr::new(10, 0, 0, 2),
+        lan: true,
+        hears: true,
+        pcs: 0,
+        room: 1,
+        leaving: false,
+        version: String::new(),
+    };
+    f(&mut b);
+    l.peers.listened(Instant::now());
+    assert!(l.peers.hear(Packet::Beat(b), l.start));
+}
