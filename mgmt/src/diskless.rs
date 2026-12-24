@@ -809,7 +809,8 @@ fn boot_script(body: &str, what: &str, debug: bool) -> String {
     };
     format!(
         "#!ipxe\n{UNHOOK}{attach}{body}\n:failed\n{UNHOOK}{failed}echo Could not boot {what} from the server\nsleep {stay}\n\
-         chain /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n"
+         {}",
+        crate::boot::ask_menu()
     )
 }
 

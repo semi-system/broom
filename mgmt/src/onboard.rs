@@ -419,7 +419,7 @@ pub(crate) fn wimboot_script(golden: &str, token: &str, drivers: bool) -> String
          initrd --name broom-report.exe {} broom-report.exe || goto failed\n\
          {drv}initrd --name startnet.cmd {}&ip=${{net0/ip}}&mask=${{net0/netmask}}&gw=${{net0/gateway}} startnet.cmd || goto failed\n\
          boot || goto failed\n\
-         :failed\necho Could not start Windows PE\nsleep 10\nchain /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n",
+         :failed\necho Could not start Windows PE\nsleep 10\n{}",
         f("wimboot"),
         f("bootmgr.efi"),
         f("BCD"),
@@ -427,6 +427,7 @@ pub(crate) fn wimboot_script(golden: &str, token: &str, drivers: bool) -> String
         f("boot.wim"),
         f("broom-report.exe"),
         f("startnet.cmd"),
+        crate::boot::ask_menu(),
     )
 }
 
@@ -1591,9 +1592,7 @@ async fn boot(
                 .chars()
                 .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
                 .collect();
-            format!(
-                "#!ipxe\necho {e}\nsleep 5\nchain /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n"
-            )
+            format!("#!ipxe\necho {e}\nsleep 5\n{}", crate::boot::ask_menu())
         }
     };
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()

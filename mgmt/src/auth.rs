@@ -498,6 +498,7 @@ pub(crate) fn is_public(method: &axum::http::Method, path: &str) -> bool {
     use axum::http::Method;
     const OPEN: &[&str] = &[
         "/boot.ipxe",
+        "/route.ipxe",
         "/boot/start",
         "/boot/capture",
         "/boot/diskless",

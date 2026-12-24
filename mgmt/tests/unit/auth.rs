@@ -44,6 +44,7 @@ fn public_paths() {
         "its stylesheets too; the app's scripts are not"
     );
     assert!(pub_get("/boot.ipxe") && pub_get("/tftp/broom/x/vmlinuz") && pub_get("/api/bootlog"));
+    assert!(pub_get("/route.ipxe"));
     assert!(pub_post("/api/license") && pub_post("/api/auth/login") && pub_post("/api/booted"));
     assert!(
         pub_post("/api/diskless/client/boot-cards"),

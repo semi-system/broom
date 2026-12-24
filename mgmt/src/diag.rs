@@ -956,7 +956,8 @@ async fn boot(
                 .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
                 .collect();
             text(format!(
-                "#!ipxe\necho {e}\nsleep 10 ||\nchain --autofree --replace /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n"
+                "#!ipxe\necho {e}\nsleep 10 ||\n{}",
+                crate::boot::ask_again()
             ))
         }
     }

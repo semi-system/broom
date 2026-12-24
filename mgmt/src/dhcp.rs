@@ -829,6 +829,7 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
             // PXE options — better than no network boot at all. On an Apply the old listeners simply stay.
             let mut net = st.net.lock();
             if net.is_empty() {
+                crate::boot::set_servers(cfg.server, cfg.servers.clone());
                 net.push(tokio::spawn(crate::tftp::serve(
                     tftp,
                     cfg.server,
@@ -839,6 +840,8 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
             return Err(e);
         }
     };
+    // The boot scripts name these servers from now on (a rejected config never gets here).
+    crate::boot::set_servers(cfg.server, cfg.servers.clone());
     let mut handles = vec![tokio::spawn(crate::tftp::serve(
         tftp,
         cfg.server,

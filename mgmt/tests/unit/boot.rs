@@ -1,7 +1,8 @@
 use super::{
-    ASK_AGAIN, LOCAL, LOCAL_S, MenuImage, NIC_STATUS, PAUSE, bios_drive, boot_script, grant,
+    LOCAL, LOCAL_S, MenuImage, NIC_STATUS, PAUSE, ask_again, bios_drive, boot_script, grant,
     granted, linux_share_gb, menu_script, pick, take_local, told, with_download_status,
 };
+use std::net::Ipv4Addr;
 
 #[test]
 fn boot_screen_says_whether_the_card_and_the_files_were_found() {
@@ -320,7 +321,7 @@ fn script_boots_the_selected_entry_only() {
     assert!(s.contains(
         "echo win-11\nchain /boot/start?image=win-11&mac=${net0/mac}&ip=${net0/ip}&gw=${net0/gateway} ||\n"
     ));
-    assert!(s.ends_with(&format!("{PAUSE}{ASK_AGAIN}")));
+    assert!(s.ends_with(&format!("{PAUSE}{}", ask_again())));
     assert!(s.contains("echo Broom - FPS-43x - ${net0/ip} - ${net0/mac}\n"));
     assert!(s.contains("set broom-host FPS-43x\n"));
     assert!(
@@ -553,5 +554,98 @@ fn the_menu_is_the_default() {
             .ends_with("sleep 5\nchain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n")
     );
     st.db.set_config(super::PC_MENU_KEY, "0").unwrap();
-    assert!(super::back_to_menu(&st, "no").ends_with(&format!("{PAUSE}{ASK_AGAIN}")));
+    assert!(super::back_to_menu(&st, "no").ends_with(&format!("{PAUSE}{}", ask_again())));
+}
+
+const S1: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 11);
+const S2: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 12);
+const S3: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 13);
+const Q: &str = "?mac=${net0/mac}&ip=${net0/ip}";
+
+/// A PC starts with its own server, then goes on by weight (S1 the highest), whichever server makes the list.
+#[test]
+fn each_pc_has_its_own_order() {
+    let all = [S1, S2, S3];
+    assert_eq!(super::order(Some(S1), &all, &[]), [S1, S2, S3]);
+    assert_eq!(super::order(Some(S2), &all, &[]), [S2, S1, S3]);
+    assert_eq!(super::order(Some(S3), &all, &[]), [S3, S1, S2]);
+    assert_eq!(
+        super::order(None, &all, &[]),
+        [S1, S2, S3],
+        "no server of its own yet"
+    );
+    assert_eq!(
+        super::order(Some(S2), &all, &[S2]),
+        [S1, S3, S2],
+        "known to be down: last, not 3 s lost on it"
+    );
+    let gone = Ipv4Addr::new(10, 0, 0, 99);
+    assert_eq!(
+        super::order(Some(gone), &all, &[]),
+        [S1, S2, S3],
+        "its server was removed"
+    );
+}
+
+/// One server (or none known yet): the line Broom always wrote, on the server the script came from.
+#[test]
+fn one_server_is_asked_as_before() {
+    for one in [&[][..], &[S1][..]] {
+        for page in [super::MENU, super::ROUTE] {
+            assert_eq!(super::ask(one, page, ""), format!("chain /boot.ipxe{Q}\n"));
+            assert_eq!(
+                super::ask(one, page, "--autofree --replace "),
+                format!("chain --autofree --replace /boot.ipxe{Q}\n")
+            );
+        }
+        assert_eq!(
+            super::menu_failover("x || goto start\n".into(), one),
+            "x || goto start\n"
+        );
+    }
+}
+
+/// Several: each in turn, 3 s without an answer. A script that ended well leaves iPXE (`exit`) instead of going on to
+/// the next server; when none answers it starts over.
+#[test]
+fn every_server_is_asked_in_turn() {
+    assert_eq!(
+        super::ask(&[S2, S1], super::MENU, ""),
+        format!(
+            ":ask\nchain --timeout 3000 http://10.0.0.12/boot.ipxe{Q} || chain --timeout 3000 http://10.0.0.11/boot.ipxe{Q} || goto asked\n\
+             exit\n:asked\necho Broom: no server answers - trying again\nsleep 5 ||\ngoto ask\n"
+        )
+    );
+    assert!(
+        super::ask(&[S1, S2], super::ROUTE, "--autofree --replace ").contains(&format!(
+            "chain --timeout 3000 --autofree --replace http://10.0.0.12/route.ipxe{Q}"
+        ))
+    );
+}
+
+/// The PC sits in the menu when its server dies: the entry fails, and the other servers are asked.
+#[test]
+fn a_menu_entry_that_fails_asks_every_server() {
+    let menu = "#!ipxe\n:start\nchoose sel || goto shell\n:img1\nchain /boot/start?image=a || goto start\n:shell\nshell\ngoto start\n";
+    let s = super::menu_failover(menu.into(), &[S1, S2]);
+    assert!(s.contains("chain /boot/start?image=a || goto ask\n"));
+    assert!(
+        s.contains("shell\ngoto start\n:ask\n"),
+        "leaving the shell still returns to the menu"
+    );
+    assert!(s.ends_with(&super::ask(&[S1, S2], super::ROUTE, "")));
+}
+
+/// What /route.ipxe answers: the servers' menus, in the order given. A PC with no menu asks for hours, so there each
+/// answer takes the place of the script before it.
+#[test]
+fn route_sends_the_pc_to_each_servers_own_page() {
+    for (menu, opts) in [(true, ""), (false, "--autofree --replace ")] {
+        let s = super::route_script(&[S2, S1], menu);
+        assert_eq!(
+            s,
+            format!("#!ipxe\n{}", super::ask(&[S2, S1], super::MENU, opts))
+        );
+        assert!(s.is_ascii() && !s.contains("route.ipxe"), "no loop: {s}");
+    }
 }

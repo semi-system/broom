@@ -98,6 +98,16 @@ fn linux_client_boots() {
             format!("http://{SRV}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}")
         );
 
+        // One server: /route.ipxe (asked for only with several) leads to the same menu, on the server it came from.
+        let route = Http::new().get(&format!("/route.ipxe?mac={MAC_S}&ip={ip}"));
+        assert_eq!(
+            (route.status, route.text().as_str()),
+            (
+                200,
+                "#!ipxe\nchain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n"
+            )
+        );
+
         // 4. Boot menu (no login needed) → default image ubu → its boot script.
         let anon = Http::new();
         let menu = anon.get(&format!("/boot.ipxe?mac={MAC_S}&ip={ip}")).text();

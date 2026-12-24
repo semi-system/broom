@@ -230,51 +230,12 @@ use separate configuration files.
 
 ## Proposed multi-server architecture
 
-**Under discussion.** [Issue #19](https://github.com/semi-system/broom/issues/19)
-identifies stateless management as preparation for high availability (HA) and multi-server
-operation.
-
-### Stateless management
-
-The goal is for another management instance to take over using durable state it can
-access or reconstruct. The [database discussion](https://github.com/semi-system/broom/issues/19#issuecomment-7671880963)
-proposes retaining SQLite for standalone installations and using the existing driver
-interface for a network database. Backend selection remains open.
-
-A replacement instance would also need to locate the correct disk versions, reconcile
-interrupted jobs and coordinate concurrent operations. For example, two publishers on
-different hosts could each acquire their own local version lock. A multi-server design
-must establish which publisher can commit a change and how another instance detects
-an incomplete publish.
-
-### Failover and load distribution
-
-The HA draft (`docs/ha-lb.md`) aims to get affected PCs back into the OS through
-**a fresh PXE boot**. A storage host failure can end an active game or iSCSI session.
-
-During normal operation, Broom would assign each PC to a storage node at PXE time,
-initially by machine group. Clients would send disk I/O directly to their assigned node.
-
-Recovery would proceed in three steps.
-
-1. Prevent the previous owner from writing, even if a network partition leaves both hosts running.
-2. Verify that the replacement has the correct image version and matching machine layers.
-3. Transfer the service address, such as a virtual IP, and allow affected PCs to reboot.
-
-Surviving nodes need enough network, storage and cache capacity for the PCs expected
-to remain in service. Two VMs on one host share the risk of losing that host.
-
-### Open decisions and validation
-
-- Which management records require shared storage, and which runtime values can be rebuilt?
-- How will nodes replicate or share disk data, enforce a single writer and safely rejoin
-  after a partition?
-- What triggers a new PXE boot after failover? Does an operator need to restart the PC?
-- Which session writes must survive a failure, and how much recovery time and data loss are acceptable?
-
-Validate host power loss, network partition and return of the previous owner. For each
-case, measure time until clients reach the OS, verify the recovered disk version and
-check that only one node accepted writes to each private disk.
+The design is settled: [several servers, primary by weight](docs/superpowers/specs/2026-12-24-ha-design.md)
+([issue #19](https://github.com/semi-system/broom/issues/19)). The live server with the highest weight is the primary,
+and every server keeps its own SQLite copy of the shared data, so two servers are enough. DHCP and iPXE send each PC to
+a live server: its own first, then the others. A single server is what runs today; the first pieces are in place (which
+settings are shared, in [db/keys.rs](mgmt/src/db/keys.rs), and boot scripts that can name several servers), but nothing
+adds a second server yet.
 
 ## Module map
 

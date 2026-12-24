@@ -666,6 +666,7 @@ async fn main() {
         .route("/ui/{page}", get(ui_page)) // fragment tab on-demand
         .route("/api/events", get(events)) // SSE: server liveness (sidebar dot) + image job status
         .route("/boot.ipxe", get(boot::render)) // iPXE menu
+        .route("/route.ipxe", get(boot::route)) // which servers a PC asks for it, in which order
         .route("/boot/start", get(boot::start)) // menu choice → "client started" log + image boot script
         .route("/boot/capture", get(boot::capture)) // menu [C]: the stage in capture mode
         .route("/boot/diskless", get(boot::diskless)) // a diskless golden: the machine's own iSCSI disk
