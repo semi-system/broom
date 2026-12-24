@@ -104,7 +104,7 @@ fn linux_client_boots() {
             (route.status, route.text().as_str()),
             (
                 200,
-                "#!ipxe\nchain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n"
+                "#!ipxe\nchain --autofree --replace /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n"
             )
         );
 

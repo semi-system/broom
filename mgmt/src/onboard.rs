@@ -427,7 +427,7 @@ pub(crate) fn wimboot_script(golden: &str, token: &str, drivers: bool) -> String
         f("boot.wim"),
         f("broom-report.exe"),
         f("startnet.cmd"),
-        crate::boot::ask_menu(),
+        crate::boot::not_booted(""),
     )
 }
 
@@ -1592,7 +1592,7 @@ async fn boot(
                 .chars()
                 .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
                 .collect();
-            format!("#!ipxe\necho {e}\nsleep 5\n{}", crate::boot::ask_menu())
+            format!("#!ipxe\necho {e}\nsleep 5\n{}", crate::boot::not_booted(""))
         }
     };
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()

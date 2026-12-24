@@ -219,7 +219,7 @@ fn shim_extras_are_known() {
 #[test]
 fn autoexec_asks_any_server_for_the_order() {
     let two = [Ipv4Addr::new(10, 0, 0, 11), Ipv4Addr::new(10, 0, 0, 12)];
-    for (menu, opts) in [(true, ""), (false, "--autofree ")] {
+    for (menu, opts) in [(true, "--autofree --replace "), (false, "--autofree ")] {
         let s = super::autoexec(&two, menu, false);
         let at = |ip: &str| {
             s.find(&format!(

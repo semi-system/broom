@@ -231,11 +231,11 @@ use separate configuration files.
 ## Proposed multi-server architecture
 
 The design is settled: [several servers, primary by weight](docs/superpowers/specs/2026-12-24-ha-design.md)
-([issue #19](https://github.com/semi-system/broom/issues/19)). The live server with the highest weight is the primary,
-and every server keeps its own SQLite copy of the shared data, so two servers are enough. DHCP and iPXE send each PC to
-a live server: its own first, then the others. A single server is what runs today; the first pieces are in place (which
-settings are shared, in [db/keys.rs](mgmt/src/db/keys.rs), and boot scripts that can name several servers), but nothing
-adds a second server yet.
+([issue #19](https://github.com/semi-system/broom/issues/19)). When the primary dies, the live server with the highest
+weight takes over, and every server keeps its own SQLite copy of the shared data, so two servers are enough. DHCP and
+iPXE send each PC to a live server: its own first, then the others. A single server is what runs today; the first
+pieces are in place (which settings are shared, in [db/keys.rs](mgmt/src/db/keys.rs), and boot scripts that can name
+several servers), but nothing adds a second server yet.
 
 ## Module map
 

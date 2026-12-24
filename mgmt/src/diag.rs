@@ -957,7 +957,7 @@ async fn boot(
                 .collect();
             text(format!(
                 "#!ipxe\necho {e}\nsleep 10 ||\n{}",
-                crate::boot::ask_again()
+                crate::boot::not_booted(crate::boot::REPLACE)
             ))
         }
     }

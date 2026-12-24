@@ -367,8 +367,10 @@ pub(crate) fn chains(servers: &[Ipv4Addr], page: &str, opts: &str) -> String {
         .join(" || ")
 }
 
-/// The end of a script: the PC asks the servers what to boot. One server: the one the script came from. Several: when
-/// none answers it starts over, and a script that ended well ends this one too (the `exit`: the local disk's turn).
+/// The end of a page (a menu, a PC's one entry, /route.ipxe): the PC asks the servers what to boot. One server: the
+/// one the script came from, with the `opts` given. Several: when none answers it starts over, and a script that ended
+/// well ends this one too (the `exit`: the local disk's turn). Always in place of the script running now: iPXE on a
+/// legacy BIOS hangs after a few scripts kept behind one another (seen in QEMU after 3 to 6 menus), and a PC may fail for hours.
 pub(crate) fn ask(servers: &[Ipv4Addr], page: &str, opts: &str) -> String {
     if servers.len() < 2 {
         return format!("chain {opts}{MENU}{WHO}\n");
@@ -376,7 +378,7 @@ pub(crate) fn ask(servers: &[Ipv4Addr], page: &str, opts: &str) -> String {
     format!(
         ":ask\n{} || goto asked\nexit\n\
          :asked\necho Broom: no server answers - trying again\nsleep 5 ||\ngoto ask\n",
-        chains(servers, page, opts)
+        chains(servers, page, REPLACE)
     )
 }
 
@@ -389,30 +391,33 @@ fn menu_failover(script: String, servers: &[Ipv4Addr]) -> String {
     script.replace("|| goto start\n", "|| goto ask\n") + &ask(servers, ROUTE, "")
 }
 
-/// `menu`: the PCs show the boot menu. Without it a PC may ask for hours: no script is kept behind another.
-fn route_script(servers: &[Ipv4Addr], menu: bool) -> String {
-    let opts = if menu { "" } else { REPLACE };
-    format!("#!ipxe\n{}", ask(servers, MENU, opts))
+fn route_script(servers: &[Ipv4Addr]) -> String {
+    format!("#!ipxe\n{}", ask(servers, MENU, REPLACE))
 }
 
 /// `chain` in place of the script running now.
-const REPLACE: &str = "--autofree --replace ";
+pub(crate) const REPLACE: &str = "--autofree --replace ";
 
-/// The PC asks the servers again, in place of the script running now (a PC that waits asks for hours: no script is
-/// kept behind another).
-pub(crate) fn ask_again() -> String {
+/// The end of a PC's page with no menu: it asks the servers again, in place of the script running now (a PC that waits
+/// asks for hours: no script is kept behind another).
+fn ask_again() -> String {
     ask(&me_first(), ROUTE, REPLACE)
 }
 
-/// The same from a PC with the boot menu: a failed or refused start goes back to it.
-pub(crate) fn ask_menu() -> String {
-    ask(&me_first(), ROUTE, "")
+/// The end of a script that a menu entry, or a PC's page with no menu, started and that could not boot. One server: it
+/// is asked again, with the `opts` given. Several: the failure goes back to the page that started it, which asks them
+/// all (see `ask` for why this script does not do it itself).
+pub(crate) fn not_booted(opts: &str) -> String {
+    match servers().len() {
+        0 | 1 => ask(&[], ROUTE, opts),
+        _ => "exit 1\n".into(),
+    }
 }
 
 /// GET /route.ipxe — which servers this PC asks for its boot menu, and in which order.
 #[utoipa::path(get, path = "/route.ipxe", tag = "Boot", params(("mac" = Option<String>, Query), ("ip" = Option<String>, Query)), responses((status = 200, body = String, content_type = "text/plain")))]
-pub async fn route(State(st): State<SharedState>) -> impl IntoResponse {
-    script(route_script(&order(None, &servers(), &[]), pc_menu(&st)))
+pub async fn route() -> impl IntoResponse {
+    script(route_script(&order(None, &servers(), &[])))
 }
 
 // ---------- "Boot debug screen" (Settings page) ----------
@@ -557,7 +562,7 @@ pub(crate) fn with_download_status(bs: &str) -> String {
     }
     if added {
         out.push_str(":dlfail\necho Boot file download failed\nsleep 5\n");
-        out.push_str(&ask_menu());
+        out.push_str(&not_booted(""));
     }
     out
 }
@@ -902,7 +907,7 @@ pub async fn start(
         );
         return script(format!(
             "#!ipxe\necho Image '{name}' is not for this machine's group\nsleep 3\n{}",
-            ask_menu()
+            not_booted("")
         ));
     }
     let boot = img
@@ -965,7 +970,7 @@ pub async fn start(
             format!(
                 "#!ipxe\necho Image '{name}' is not published yet (no boot_script)\nsleep 3\n\
                  {}",
-                ask_menu()
+                not_booted("")
             )
         }
     })
@@ -986,7 +991,13 @@ pub async fn capture(State(st): State<SharedState>, Query(q): Q) -> impl IntoRes
 
 /// The script of Capture / deploy: the menu's [C], or a machine's next start set on the Devices page.
 fn capture_script(st: &SharedState, mac: &str, ip: &str) -> String {
-    let back = format!("sleep 5\n{}", ask_menu());
+    // From the menu it is an entry; with no menu it is the PC's page for this start.
+    let end = if pc_menu(st) {
+        not_booted("")
+    } else {
+        ask(&me_first(), ROUTE, "")
+    };
+    let back = format!("sleep 5\n{end}");
     let stage = crate::tftp_dir().join("broom-stage");
     if !stage.join("vmlinuz").is_file() || !stage.join("stage.img").is_file() {
         warn!("client {mac} - ip {ip}: Capture, but the Windows stage is not installed yet");
@@ -1045,7 +1056,7 @@ fn back_to_menu(st: &SharedState, msg: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
         .collect();
-    format!("#!ipxe\necho {msg}\nsleep 5\n{}", ask_menu())
+    format!("#!ipxe\necho {msg}\nsleep 5\n{}", not_booted(""))
 }
 
 /// `msg` on the PC's screen, then it asks the server again (no menu on the PCs: a refused or failed boot).
@@ -1054,7 +1065,7 @@ fn again(msg: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
         .collect();
-    format!("#!ipxe\necho {msg}\n{PAUSE}{}", ask_again())
+    format!("#!ipxe\necho {msg}\n{PAUSE}{}", not_booted(REPLACE))
 }
 
 /// GET /boot/diskless?golden=&mac=&ip= — a registered machine of the golden's groups boots it from the server, no disk.

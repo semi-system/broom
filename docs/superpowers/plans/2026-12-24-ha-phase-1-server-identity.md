@@ -337,6 +337,12 @@ fn autoexec_asks_any_server_for_the_order() {
 
 ---
 
+## Changed after review
+
+Task 3 as written kept scripts behind one another with several servers, and iPXE on a legacy BIOS hung after 3 to 6 failed
+starts. Now `ask` always uses `--autofree --replace` with several servers, `route_script` has no `menu` argument, and a
+script started by a menu entry ends in `exit 1` (`boot::not_booted`): the page that started it asks the servers.
+
 ## Not in this phase
 
 Where the list of servers comes from (joining, heartbeat), which server a PC belongs to and which are down (the `None` and `&[]` in `/route.ipxe`), copying of any data, and the BIOS build's `bios.ipxe` retry (it needs a new iPXE build and matters only once a second server exists).
