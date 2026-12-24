@@ -349,6 +349,11 @@ pub(crate) fn pool_need(
 #[utoipa::path(get, path = "/api/dhcp", tag = "System", responses((status = 200, body = serde_json::Value)))]
 async fn get_dhcp(State(st): State<SharedState>) -> Json<serde_json::Value> {
     let g = |k: &str, d: &str| st.db.get_config(k, d);
+    // The primary's setting is on; here it is not.
+    let mode = match crate::cluster::secondary() {
+        true => "off".into(),
+        false => g("dhcp_mode", "off"),
+    };
     let (pool_size, pool_need) = match dhcp::Cfg::load(&*st.db) {
         Ok(c) => {
             let now = crate::now_secs() as i64;
@@ -365,7 +370,7 @@ async fn get_dhcp(State(st): State<SharedState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "pool_size": pool_size,
         "pool_need": pool_need,
-        "mode": g("dhcp_mode", "off"),
+        "mode": mode,
         "iface": g("dhcp_iface", ""),
         "server_ip": g("dhcp_server_ip", ""),
         "subnet": g("dhcp_subnet", ""),
@@ -551,11 +556,11 @@ async fn set_dhcp(
     }
     // When the DHCP server is on, it needs a bound interface (empty = all interfaces → a rogue DHCP server on a
     // WAN/VPN link). "off" needs nothing.
-    let mode = b
-        .mode
-        .as_deref()
-        .unwrap_or(&st.db.get_config("dhcp_mode", "off"))
-        .to_string();
+    let secondary = crate::cluster::secondary();
+    let mode = match secondary {
+        true => "off".into(),
+        false => (b.mode.clone()).unwrap_or_else(|| st.db.get_config("dhcp_mode", "off")),
+    };
     let iface = b
         .iface
         .clone()
@@ -606,7 +611,21 @@ async fn set_dhcp(
             "server IP {server} is not an address of this server"
         )));
     }
-    for (k, v) in &fields {
+    // On a secondary only its card and address are its own; the rest may only be sent back as it is.
+    let own =
+        |k: &str| !secondary || crate::db::keys::kind(k) == Some(crate::db::keys::Kind::Server);
+    for (k, v) in fields.iter().filter(|(k, _)| !own(k)) {
+        if let Some(val) = v
+            && *k != "dhcp_mode"
+            && val.trim() != st.db.get_config(k, shown(k))
+        {
+            return Err(bad(format!(
+                "{k}: this server is a secondary — change it on the primary; only the network card and this server's \
+                 address are set here"
+            )));
+        }
+    }
+    for (k, v) in fields.iter().filter(|(k, _)| own(k)) {
         if let Some(val) = v {
             st.db.set_config(k, val.trim()).map_err(ise)?;
         }
@@ -616,6 +635,19 @@ async fn set_dhcp(
         tokio::task::spawn_blocking(crate::publish::prepare_stage);
     }
     restart(&st).await
+}
+
+/// What GET /api/dhcp says when setting `k` was never made.
+fn shown(k: &str) -> &'static str {
+    match k {
+        "dhcp_netmask" => "255.255.255.0",
+        "dhcp_lease" => "12h",
+        "ipxe_signed" | "strict_reset" => "0",
+        _ => DhcpOpts::KEYS
+            .iter()
+            .find(|(o, _)| *o == k)
+            .map_or("", |(_, d)| d),
+    }
 }
 
 async fn restart(st: &SharedState) -> Result<Json<serde_json::Value>, (StatusCode, String)> {

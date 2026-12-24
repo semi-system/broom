@@ -4,10 +4,11 @@
 //   cluster/join.rs   the one-time code
 //   cluster/beat.rs   the heartbeat packet, and who is live
 //   cluster/link.rs   TLS requests between the servers
+//   cluster/data.rs   the shared data: every server has it
 // This file connects them to the sockets, the database and the web API.
 // - One server is the primary: it answers DHCP and its list is the one that counts. The others are secondaries; their
 //   DHCP server stays off (dhcp::start asks `secondary`), whatever the setting says.
-// - What is NOT here yet: copying data, booting a PC from another server, a new primary. A secondary only watches.
+// - What is NOT here yet: images on a secondary, booting a PC from another server, a new primary.
 // - A server in no cluster opens no port and sends nothing.
 use axum::{
     Json, Router,
@@ -26,13 +27,16 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 mod beat;
+mod data;
 mod join;
 mod link;
 mod state;
 
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise, ok};
+use crate::db::Mode;
 use beat::{Beat, Link, Packet, Peers, State};
+pub(crate) use data::{before_change, settle};
 use join::{Invite, Side};
 use link::{Answer, Ask, Identity};
 use state::{Cluster, Followed, Member, Role};
@@ -83,6 +87,53 @@ pub(crate) fn leads_others() -> bool {
     LIVE.lock()
         .as_ref()
         .is_some_and(|l| l.cluster.role() == Role::Primary && l.cluster.members.len() > 1)
+}
+
+/// On a secondary: the primary's address. None = this server's data is its own to change.
+pub(crate) fn primary_of() -> Option<Ipv4Addr> {
+    let g = LIVE.lock();
+    let l = g.as_ref()?;
+    if l.cluster.role() == Role::Primary {
+        return None;
+    }
+    let p = l.cluster.member(&l.cluster.primary)?;
+    Some(l.peers.last(&p.id).map_or(p.addr, |b| b.addr))
+}
+
+/// What a signed-in user can change on a secondary too: things of this server itself. An entry ending in '/' stands for
+/// everything below it. /api/dhcp takes only this server's own settings there (settings.rs).
+const OWN: &[&str] = &[
+    "/api/cluster/",
+    "/api/dhcp",
+    "/api/hostnet/",
+    "/api/volumes/folder",
+    "/api/volumes/format",
+    "/api/volumes/priority",
+    "/api/volumes/remove",
+    "/api/diskless/volume",
+    "/api/update/",
+    "/api/config/tls",
+    "/api/config/zram-reserve",
+    "/api/config/golden-streams",
+    "/api/vm/size",
+    "/api/packages/install",
+    "/api/notices/dismiss",
+    "/api/bench/server",
+    "/api/bench/request",
+    "/api/power",
+    "/api/wake",
+];
+
+/// Why the change at `path` cannot be made on this server. None = it can.
+pub(crate) fn refuses(path: &str) -> Option<String> {
+    let own = |o: &&str| match o.ends_with('/') {
+        true => path.starts_with(*o),
+        false => path == *o,
+    };
+    let p = primary_of().filter(|_| !OWN.iter().any(own))?;
+    Some(format!(
+        "this server is a secondary: make the change on the primary, {p}"
+    ))
 }
 
 /// The addresses of Broom's servers — this one, and the others of its cluster: never a PC's.
@@ -144,18 +195,38 @@ fn edit<R>(
     Ok(r)
 }
 
+/// What the database of a server with this role does with shared data.
+fn mode_of(c: &Cluster) -> Mode {
+    match c.role() {
+        Role::Primary => Mode::Leads,
+        Role::Secondary => Mode::Follows,
+    }
+}
+
+fn set_mode(st: &SharedState, m: Mode) -> Result<(), String> {
+    st.db.set_mode(m)?;
+    data::reset();
+    data::note_head(st);
+    Ok(())
+}
+
 // ---------- start and end ----------
 
 /// At start, before DHCP: which cluster this server is in, and as whom.
 pub fn load(st: &SharedState) {
+    let mode = |m| {
+        if let Err(e) = set_mode(st, m) {
+            tracing::error!("cluster: {e}");
+        }
+    };
     let saved = st.db.get_config(KEY, "");
     if saved.is_empty() {
-        return;
+        return mode(Mode::Alone);
     }
     let mut c: Cluster = match serde_json::from_str(&saved) {
         Ok(c) => c,
         Err(e) => {
-            // A secondary's dhcp_mode is off (joining set it), so this server does not become a second DHCP server.
+            mode(Mode::Alone); // turns a secondary's DHCP server off: no second one in the room
             let e = format!(
                 "Servers: the cluster settings cannot be read ({e}): this server is on its own"
             );
@@ -166,6 +237,7 @@ pub fn load(st: &SharedState) {
     if let Err(e) = save(st, &c) {
         tracing::error!("cluster: {e}");
     }
+    mode(mode_of(&c));
     let identity = Identity::load(&dir())
         .inspect_err(|e| *TROUBLE.lock() = Some(e.clone()))
         .ok()
@@ -238,18 +310,25 @@ fn begin(
         .ok_or(NOT_IN)?;
     let key = crate::tls::parse_fingerprint(&c.key).ok_or("the cluster key is damaged")?;
     let st2 = st.clone();
-    let served = link::serve(tcp, me, move |who, ask| answer(&st2, who, ask))?;
+    let member = |who| caller(&who).is_some();
+    let served = link::serve(tcp, me, member, move |who, ask| {
+        answer(st2.clone(), who, ask)
+    })?;
     let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
+    let (stop2, id) = (stop.clone(), c.id.clone());
     let thread = std::thread::Builder::new()
         .name("heartbeat".into())
-        .spawn(move || heartbeat(&udp, &key, &c.id, &stop2))
+        .spawn(move || heartbeat(&udp, &key, &id, &stop2))
         .map_err(|e| e.to_string())?;
     *HEART.lock() = Some((stop, thread));
     let mut t = TASKS.lock();
     t.push(tokio::spawn(served));
     t.push(tokio::spawn(watch(st.clone())));
     t.push(tokio::spawn(follow(st.clone(), me.clone())));
+    if c.role() == Role::Secondary {
+        t.push(tokio::spawn(data::pull(st.clone(), me.clone())));
+        t.push(tokio::spawn(data::report(st.clone(), me.clone())));
+    }
     *TROUBLE.lock() = None;
     Ok(())
 }
@@ -267,6 +346,10 @@ fn enter(
     {
         let _one = EDIT.lock();
         save(st, &c)?;
+        if let Err(e) = set_mode(st, mode_of(&c)) {
+            let _ = st.db.set_config(KEY, "");
+            return Err(e);
+        }
         *LIVE.lock() = Some(Live {
             start: c.start,
             cluster: c,
@@ -284,11 +367,12 @@ async fn exit(st: &SharedState) -> Result<(), String> {
     // Saved first: when that fails, it is still a whole member.
     {
         let _one = EDIT.lock();
-        let set = |k: &str, v: &str| st.db.set_config(k, v).map_err(|e| e.to_string());
-        if secondary() {
-            set("dhcp_mode", "off")?;
+        let saved = st.db.get_config(KEY, "");
+        st.db.set_config(KEY, "")?;
+        if let Err(e) = set_mode(st, Mode::Alone) {
+            let _ = st.db.set_config(KEY, &saved);
+            return Err(e);
         }
-        set(KEY, "")?;
         *LIVE.lock() = None;
     }
     let tasks = std::mem::take(&mut *TASKS.lock());
@@ -344,6 +428,8 @@ fn lan_up(iface: &str) -> bool {
     }
 }
 
+/// How often changes that nobody needs any more are dropped.
+const TRIM: Duration = Duration::from_secs(600);
 /// The longest the heartbeat's thread waits for a packet before it looks at the time.
 const BREATH: Duration = Duration::from_millis(200);
 
@@ -401,6 +487,7 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     primary: c.role() == Role::Primary,
                     weight: me.weight,
                     rev: c.rev,
+                    data: data::head(),
                     addr: addr.unwrap_or(me.addr),
                     lan,
                     pcs: PCS.load(Ordering::Relaxed),
@@ -439,11 +526,19 @@ fn hear(key: &[u8; 32], cluster: &str, raw: &[u8]) {
 /// others, and on the primary the list following a server's new address.
 async fn watch(st: SharedState) {
     let mut said = String::new();
+    let mut trim = Instant::now();
     loop {
+        let due = trim.elapsed() >= TRIM;
+        if due {
+            trim = Instant::now();
+        }
         let st = st.clone();
         let mut e = std::mem::take(&mut said);
         said = tokio::task::spawn_blocking(move || {
             look(&st, &mut e);
+            if due && let Err(e) = st.db.trim_journal() {
+                tracing::error!("cluster: {e}");
+            }
             e
         })
         .await
@@ -453,6 +548,7 @@ async fn watch(st: SharedState) {
 }
 
 fn look(st: &SharedState, said: &mut String) {
+    data::note_head(st);
     // A start number raised by the heartbeat is kept.
     let start = LIVE.lock().as_ref().map_or(0, |l| l.start);
     if let Err(e) = edit(st, |c| {
@@ -623,20 +719,16 @@ fn to_ask(asked: Option<Instant>) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
     if !due {
         return None;
     }
-    // Where its packets say it is, where the list says it is, and over the direct cable.
-    let mut to = Vec::new();
-    let direct = p
-        .link
-        .filter(|_| c.member(&c.me).is_some_and(|m| m.link.is_some()));
-    for a in [last.map(|b| b.addr), Some(p.addr), direct]
-        .into_iter()
-        .flatten()
-    {
-        if !to.contains(&a) {
-            to.push(a);
-        }
-    }
-    Some((crate::tls::parse_fingerprint(&p.cert)?, to))
+    primary_at(l)
+}
+
+/// The primary's certificate and addresses.
+fn primary_at(l: &Live) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
+    let p = l.cluster.member(&l.cluster.primary)?;
+    Some((
+        crate::tls::parse_fingerprint(&p.cert)?,
+        data::addresses(l, p),
+    ))
 }
 
 /// The primary removed this server.
@@ -655,8 +747,32 @@ async fn removed(st: SharedState) {
     }
 }
 
+/// The id of the member whose certificate has SHA-256 `who`.
+fn caller(who: &[u8; 32]) -> Option<String> {
+    let cert = crate::pwproof::hex(who);
+    let g = LIVE.lock();
+    let m = g
+        .as_ref()?
+        .cluster
+        .members
+        .iter()
+        .find(|m| m.cert == cert)?;
+    Some(m.id.clone())
+}
+
 /// A request of another server, whose certificate has SHA-256 `who`.
-fn answer(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
+async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
+    match (ask, caller(&who)) {
+        (Ask::Changes(after), Some(id)) if !secondary() => data::changes(st, id, after).await,
+        (Ask::Reports(l), Some(_)) if !secondary() => data::reports(st, l).await,
+        (ask, _) => tokio::task::spawn_blocking(move || answer_short(&st, who, ask))
+            .await
+            .unwrap_or_else(|e| Answer::No { why: e.to_string() }),
+    }
+}
+
+/// The requests about the cluster itself.
+fn answer_short(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
     let no = |why: String| Answer::No { why };
     let Some(c) = LIVE.lock().as_ref().map(|l| l.cluster.clone()) else {
         return no(NOT_IN.into());
@@ -837,6 +953,7 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
         "machines": st.db.machines().map_or(0, |m| m.len()),
         "images": st.db.images().map_or(0, |i| i.len()) + crate::diskless::goldens(&st).len(),
     });
+    let own = st.db.head().unwrap_or_default();
     let g = LIVE.lock();
     let Some(l) = g.as_ref() else {
         return Json(out);
@@ -866,6 +983,8 @@ async fn status(Extract(st): Extract<SharedState>) -> Json<serde_json::Value> {
                 "lan_ago": s(Link::Lan, &m.id),
                 "link_ago": s(Link::Direct, &m.id),
                 "pcs": if me { Some(PCS.load(Ordering::Relaxed)) } else { last.map(|b| b.pcs) },
+                // Changes of the shared data it does not have yet; -1 = it is getting a full copy; null = not known.
+                "behind": data::behind(l, own, &m.id),
                 "version": if me { Some(crate::VERSION) } else { last.map(|b| b.version.as_str()) },
             })
         })
@@ -950,7 +1069,7 @@ struct JoinBody {
 }
 
 /// POST /api/cluster/join (owner) — join the cluster of the primary at `addr`. 409: this server has machines or images
-/// of its own; ask, then send `replace`.
+/// of its own; ask, then send `replace`. `kept`: the file with this server's data from before, in Broom's folder.
 #[utoipa::path(post, path = "/api/cluster/join", tag = "Servers", request_body = JoinBody, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain"), (status = 409, description = "This server has data of its own", body = String, content_type = "text/plain")))]
 async fn join_web(
     Extract(st): Extract<SharedState>,
@@ -990,12 +1109,56 @@ async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Valu
     }
     // Before the code is used up: a port that is taken is found here.
     let s = sockets().await.map_err(bad)?;
+    // The data this server has now is replaced: kept in a file. Written before the code is used up, too.
+    let kept = crate::home().join("before-joining.new");
+    let (st2, to2) = (st.clone(), kept.clone());
+    tokio::task::spawn_blocking(move || st2.db.backup(&to2))
+        .await
+        .map_err(ise)?
+        .map_err(|e| ise(format!("the old database could not be kept: {e}")))?;
+    let r = join_now(&st, own, to, &code, s).await;
+    let r = match r {
+        Ok(()) => Ok(keep(&kept).unwrap_or_else(|e| {
+            tracing::error!("cluster: {e}");
+            kept.display().to_string()
+        })),
+        Err(e) => {
+            let _ = std::fs::remove_file(&kept);
+            Err(e)
+        }
+    };
+    let name = r?;
+    restart_net(&st).await; // its DHCP server, if it had one, ends here
+    tracing::info!("cluster: joined the one of {to}; the database before it: {name}");
+    Ok(Json(serde_json::json!({"ok": true, "kept": name})))
+}
+
+/// The database from before joining gets a name of its own: joining a second time must not take the place of the first
+/// one, which has what this server had by itself.
+fn keep(new: &std::path::Path) -> Result<String, String> {
+    let names = std::iter::once("before-joining.db".to_string())
+        .chain((2..).map(|n| format!("before-joining-{n}.db")));
+    let name = names
+        .take(1000)
+        .find(|n| !new.with_file_name(n).exists())
+        .ok_or("too many files before-joining-….db")?;
+    std::fs::rename(new, new.with_file_name(&name)).map_err(|e| format!("{name}: {e}"))?;
+    Ok(name)
+}
+
+async fn join_now(
+    st: &SharedState,
+    own: Ipv4Addr,
+    to: Ipv4Addr,
+    code: &str,
+    s: (UdpSocket, TcpListener),
+) -> Result<(), ApiError> {
     let name = own_name();
     let me = Identity::make(&name).map_err(ise)?;
     let mine = me.sha;
     let ask = |theirs| Ask::Join {
         proto: beat::PROTO,
-        proof: crate::pwproof::hex(&join::proof(&code, Side::Joiner, &mine, &theirs)),
+        proof: crate::pwproof::hex(&join::proof(code, Side::Joiner, &mine, &theirs)),
         name,
         addr: own,
     };
@@ -1020,7 +1183,7 @@ async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Valu
                     .any(|m| m.id == id && m.cert == crate::pwproof::hex(sha))
             };
             let proof = crate::tls::parse_fingerprint(&proof).unwrap_or_default();
-            if !join::proves(&code, Side::Primary, &proof, &mine, &theirs)
+            if !join::proves(code, Side::Primary, &proof, &mine, &theirs)
                 || !known(&id, &mine)
                 || !known(&list.primary, &theirs)
             {
@@ -1042,11 +1205,7 @@ async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Valu
         Answer::No { why } => return Err(bad(why)),
         _ => return Err(bad("the server that answered is not a primary")),
     };
-    enter(&st, c, me, s).map_err(ise)?;
-    st.db.set_config("dhcp_mode", "off").map_err(ise)?;
-    restart_net(&st).await; // its DHCP server, if it had one, ends here
-    tracing::info!("cluster: joined the one of {to}");
-    Ok(ok())
+    enter(st, c, me, s).map_err(ise)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -1162,3 +1321,7 @@ struct Api;
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
     <Api as utoipa::OpenApi>::openapi()
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/cluster.rs"]
+mod tests;

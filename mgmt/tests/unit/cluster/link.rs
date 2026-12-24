@@ -13,12 +13,61 @@ async fn server(me: &Identity) -> (SocketAddr, Seen) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (at, seen) = (l.local_addr().unwrap(), Seen::default());
     let s = seen.clone();
-    let f = serve(l, me, move |who, ask| {
-        s.lock().push((who, ask));
-        Answer::Ok
-    });
+    let f = serve(
+        l,
+        me,
+        |_| false,
+        move |who, ask| {
+            s.lock().push((who, ask));
+            std::future::ready(Answer::Ok)
+        },
+    );
     tokio::spawn(f.unwrap());
     (at, seen)
+}
+
+async fn receive<T: DeserializeOwned>(s: &mut (impl AsyncRead + Unpin)) -> Result<T, String> {
+    let n = length(s, MAX).await?;
+    body(s, n).await
+}
+
+/// What PCs reported may be long: only from a member.
+#[tokio::test]
+async fn long_requests_are_for_members() {
+    let (a, b, c) = (identity("a"), identity("b"), identity("c"));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (at, member) = (l.local_addr().unwrap(), a.sha);
+    let f = serve(
+        l,
+        &b,
+        move |who| who == member,
+        |_, ask| {
+            std::future::ready(match ask {
+                Ask::Reports(l) => Answer::No {
+                    why: format!("{}{}", l.len(), "x".repeat(MAX_MEMBER * 2)),
+                },
+                _ => Answer::Ok,
+            })
+        },
+    );
+    tokio::spawn(f.unwrap());
+    let long = |n: usize| {
+        Ask::Reports(vec![Report::Config {
+            key: "inventory:x".into(),
+            value: "y".repeat(n),
+        }])
+    };
+    // Its answer is longer than any request, and arrives whole.
+    let (r, _) = call(&a, at, Some(b.sha), |_| long(MAX * 2)).await.unwrap();
+    let Answer::No { why } = r else { panic!() };
+    assert_eq!(why.len(), MAX_MEMBER * 2 + 1);
+    assert!(call(&c, at, Some(b.sha), |_| long(MAX * 2)).await.is_err());
+    assert!(call(&c, at, Some(b.sha), |_| long(9)).await.is_ok());
+    assert!(
+        call(&a, at, Some(b.sha), |_| long(MAX_MEMBER))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

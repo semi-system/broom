@@ -172,6 +172,7 @@ const HTML_HELPERS: &[&str] = &[
     "act",
     "prioState",
     "svState",
+    "svData",
     "svLink",
     "prioAddBox",
     "verPicks",

@@ -1,7 +1,7 @@
 <section id="page-servers">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-4"><h1 class="h4 mb-0 me-auto" data-i18n="servers">Servers</h1>
     <button class="btn btn-sm btn-outline-secondary" data-click="loadServers" title="Refresh" data-i18n-title="refresh" aria-label="Refresh" data-i18n-aria-label="refresh"><svg class="ic" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
-  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. For now they join and watch each other. They do not copy data yet, and no server takes over from another yet.</p>
+  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. For now images are not copied, and no server takes over from another yet.</p>
   <div class="alert alert-danger" id="sv_trouble" role="alert" hidden></div>
   <div class="row g-3 mb-3" id="sv_alone" hidden>
   <div class="col-lg-6"><div class="card card-body h-100">
@@ -12,7 +12,7 @@
   </div></div>
   <div class="col-lg-6"><div class="card card-body h-100">
     <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="join_a_cluster">Join a cluster</h2>
-    <p class="small" data-i18n="sv_join_help">This server becomes a secondary. Its DHCP server is switched off: the primary has it.</p>
+    <p class="small" data-i18n="sv_join_help">This server becomes a secondary: it gets the machines, settings and accounts of the primary, and its DHCP server is off. The database it has now is kept in a file.</p>
     <div class="d-flex flex-wrap gap-2 align-items-end">
       <div><label class="form-label small mb-1" for="sv_addr" data-i18n="address_of_the_primary">Address of the primary</label><input class="form-control form-control-sm mono" id="sv_addr" size="15" placeholder="10.0.0.11" autocomplete="off"></div>
       <div><label class="form-label small mb-1" for="sv_code" data-i18n="code">Code</label><input class="form-control form-control-sm mono" id="sv_code" size="21" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off"></div>
@@ -23,7 +23,7 @@
   </div>
   <div class="card card-body mb-3" id="sv_in" hidden>
     <div class="table-responsive"><table class="table table-sm table-hover align-middle" id="sv_list">
-      <thead><tr><th data-i18n="server">Server</th><th data-i18n="address">Address</th><th data-i18n="weight">Weight</th><th data-i18n="role">Role</th><th data-i18n="state">State</th><th data-i18n="sv_direct_cable">Direct cable</th><th data-i18n="sv_pcs">PCs</th><th data-i18n="version">Version</th><th></th></tr></thead>
+      <thead><tr><th data-i18n="server">Server</th><th data-i18n="address">Address</th><th data-i18n="weight">Weight</th><th data-i18n="role">Role</th><th data-i18n="state">State</th><th data-i18n="sv_data">Data</th><th data-i18n="sv_direct_cable">Direct cable</th><th data-i18n="sv_pcs">PCs</th><th data-i18n="version">Version</th><th></th></tr></thead>
       <tbody></tbody></table></div>
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <button class="btn btn-sm btn-primary" id="sv_more" data-click="svInvite" data-i18n="add_a_server">Add a server</button>

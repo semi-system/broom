@@ -10,6 +10,11 @@ const SV_STATE={live:['success',()=>_t('sv_live','running')],lan_down:['danger',
   newer:['warning',()=>_t('sv_newer','runs a later version: update this server')]};
 function svState(s){const [c,text]=SV_STATE[s.state]||SV_STATE.never;
   return `<span class="badge text-bg-${esc(c)}">${esc(text())}</span>`+(s.state==='silent'&&s.lan_ago!=null?` <span class="small text-body-secondary">${esc(ago(s.lan_ago))}</span>`:'');}
+// Of the shared data: what the primary has and this server not yet.
+function svData(s){if(s.primary)return '';
+  const [c,text]=s.behind==null?['secondary',_t('sv_data_unknown','not known')]:s.behind<0?['warning',_t('sv_copying','copying')]:
+    s.behind?['warning',_t('sv_behind','changes missing:')+' '+s.behind]:['success',_t('sv_up_to_date','up to date')];
+  return `<span class="badge text-bg-${esc(c)}">${esc(text)}</span>`;}
 const ago=s=>s<120?s+' s':s<7200?Math.floor(s/60)+' min':Math.floor(s/3600)+' h';
 function svLink(s){if(!s.link)return '';
   const up=s.me?null:s.link_ago!=null&&s.link_ago<6;
@@ -19,6 +24,7 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   $('sv_trouble').hidden=!d.trouble;$('sv_trouble').textContent=d.trouble||'';
   $('sv_alone').hidden=d.in;$('sv_in').hidden=!d.in;
   $('sv_not_ready').textContent=d.not_ready||'';$('sv_first').disabled=!!d.not_ready;
+  if(!!me.primary!==(d.role==='secondary'))loadMe();
   if(!d.in||!d.code_left)svCode=null;
   $('sv_codebox').hidden=!svCode;
   if(svCode){$('sv_codetext').textContent=svCode;
@@ -32,14 +38,13 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
     <td><b>${esc(s.name)}</b>${s.me?' <span class="badge text-bg-secondary">'+esc(_t('this_server','this server'))+'</span>':''}</td>
     <td class="mono">${esc(s.addr)}</td><td>${esc(s.weight)}</td>
     <td>${s.primary?'<span class="badge text-bg-primary">'+esc(_t('primary','primary'))+'</span>':esc(_t('secondary','secondary'))}</td>
-    <td>${svState(s)}</td><td>${svLink(s)}</td><td>${s.state==='live'?esc(s.pcs):''}</td><td class="mono small">${esc(s.version)}</td>
+    <td>${svState(s)}</td><td>${svData(s)}</td><td>${svLink(s)}</td><td>${s.state==='live'?esc(s.pcs):''}</td><td class="mono small">${esc(s.version)}</td>
     <td>${lead?`<div class="d-flex gap-1"><button class="btn btn-sm btn-outline-secondary" ${act('svEdit',s.id)}>${esc(_t('edit','Edit'))}</button>${s.me?'':` <button class="btn btn-sm btn-outline-danger" ${act('svRemove',s.id)}>${esc(_t('remove','Remove'))}</button>`}</div>`:''}</td></tr>`).join('');
   if(svEditId&&!svById(svEditId))svClose();}
 async function svInvite(){try{const r=await j('/api/cluster/invite',mk({}));svCode=r.code;}catch(e){toast(e.message,true);}loadServers();}
 async function svJoin(){const m=document.getElementById('sv_jmsg'),b=document.getElementById('sv_join'),body={addr:v('sv_addr'),code:v('sv_code')};
-  if(svNow&&svNow.machines+svNow.images){
-    if(!await sure(_t('sv_join_replaces','This server has machines or images of its own. In a cluster every server has the data of the primary: once copying is available, they are replaced. Join?')))return;
-    body.replace=true;}
+  if(!await sure(_t('sv_join_replaces','In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. The database it has now is kept as before-joining.db in the Broom folder. Afterwards sign in with an account of the primary. Join?')))return;
+  body.replace=true;
   b.disabled=true;say(m,' ⏳');
   try{await j('/api/cluster/join',mk(body));say(m,'');toast(_t('sv_joined','Joined'));}catch(e){say(m,' ✗ '+e.message);}
   b.disabled=false;loadServers();}

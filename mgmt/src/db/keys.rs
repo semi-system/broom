@@ -125,6 +125,31 @@ pub fn kind(key: &str) -> Option<Kind> {
     KEYS.iter().find(|(_, l)| l.iter().any(is)).map(|(k, _)| *k)
 }
 
+/// Written on behalf of a PC by whichever server it is connected to (repl.rs says which of two values counts).
+pub fn by_pc(key: &str) -> bool {
+    ["agentkey:", "inventory:", "disks:"]
+        .iter()
+        .any(|p| key.starts_with(p))
+}
+
+/// The SQL condition "`col` is a key every server has": Shared or Report.
+pub fn sql(col: &str) -> String {
+    let all = || {
+        KEYS.iter()
+            .filter(|(k, _)| *k != Kind::Server)
+            .flat_map(|(_, l)| l.iter())
+    };
+    let whole: Vec<String> = all()
+        .filter(|e| !e.ends_with(':'))
+        .map(|e| format!("'{e}'"))
+        .collect();
+    let mut out = format!("({col} IN ({})", whole.join(","));
+    for p in all().filter(|e| e.ends_with(':')) {
+        out += &format!(" OR SUBSTR({col},1,{})='{p}'", p.len());
+    }
+    out + ")"
+}
+
 /// Every read and write of a key passes here. Unit tests may make up keys that start with "test:".
 pub(super) fn check(key: &str) {
     debug_assert!(

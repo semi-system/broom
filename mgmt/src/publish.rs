@@ -198,6 +198,10 @@ pub fn start_iscsi(st: &SharedState) {
 /// already holds (the move job) — restored too, its job status left to the caller, its failure returned.
 pub(crate) fn restore_targets(st: &SharedState, held: Option<&str>) -> Result<(), String> {
     let mut out = Ok(());
+    // A secondary has the list of images, not (yet) the images themselves.
+    if crate::cluster::secondary() {
+        return out;
+    }
     let have: Vec<String> = crate::iscsi::list()
         .unwrap_or_default()
         .into_iter()

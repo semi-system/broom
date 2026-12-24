@@ -4,6 +4,7 @@ mod common;
 
 use common::clients::{ACK, DISCOVER, Dhcp, Http, OFFER, REQUEST};
 use common::*;
+
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -51,13 +52,88 @@ impl Two {
         r.json()["code"].as_str().unwrap().to_string()
     }
 
-    fn join(&self) {
+    fn join(&mut self) {
         let code = self.code();
         let r = self
             .b
             .post("/api/cluster/join", &json!({"addr": SRV, "code": code}));
         assert_eq!(r.status, 200, "{}\n{}", r.text(), self.home_a.log());
+        self.sign_in_again();
     }
+
+    /// The second server has the first one's accounts now: signed in with those.
+    fn sign_in_again(&mut self) {
+        self.copied(10);
+        self.b = pw::sign_in_via(Http::at(SRV2), "admin", PASSWORD).unwrap();
+    }
+
+    /// Both databases as the servers left them on the disk: nothing is missing on the second.
+    fn copied(&self, secs: u64) {
+        let (a, b) = (&self.home_a, &self.home_b);
+        let t = Instant::now();
+        while shared(a) != shared(b) {
+            assert!(
+                t.elapsed() < Duration::from_secs(secs),
+                "{}\n{}",
+                differences(&shared(a), &shared(b)),
+                b.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Everything two servers have in common, a line per row, with the number of the last change.
+fn shared(home: &Home) -> Vec<String> {
+    let mut db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let db = db.transaction().unwrap(); // one moment, not several
+    let mut out = Vec::new();
+    for (what, from) in [
+        ("repl", "SELECT seq, uid FROM repl"),
+        ("images", "SELECT * FROM images ORDER BY id"),
+        ("machines", "SELECT * FROM machines ORDER BY id"),
+        ("drivers", "SELECT * FROM drivers ORDER BY id"),
+        ("leases", "SELECT * FROM leases ORDER BY mac"),
+        ("machine_hw", "SELECT * FROM machine_hw ORDER BY mac"),
+        (
+            "config",
+            "SELECT * FROM config WHERE key NOT IN ('cluster','dhcp_server_ip','dhcp_iface','notices','https','tls_meta',
+             'update_note','update_auto','volumes','disk_priority','zram_reserve_mb') ORDER BY key",
+        ),
+    ] {
+        let mut s = db.prepare(from).unwrap();
+        let n = s.column_count();
+        let mut rows = s.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            let cells: Vec<_> = (0..n)
+                .map(|i| r.get::<_, rusqlite::types::Value>(i).unwrap())
+                .collect();
+            out.push(format!("{what} {cells:?}"));
+        }
+    }
+    out
+}
+
+fn differences(a: &[String], b: &[String]) -> String {
+    let only = |x: &[String], y: &[String]| {
+        let l: Vec<_> = x.iter().filter(|l| !y.contains(l)).cloned().collect();
+        l.join("\n")
+    };
+    format!("first only:\n{}\nsecond only:\n{}", only(a, b), only(b, a))
+}
+
+fn add_pc(h: &Http, n: u32) {
+    let m = json!({"mac": format!("02:00:00:00:01:{n:02x}"), "hostname": format!("pc{n}")});
+    let r = h.post("/api/machines", &m);
+    assert_eq!(r.status, 200, "{}", r.text());
+}
+
+/// What `h` says how far the server at `addr` is behind.
+fn behind(h: &Http, addr: &str) -> Value {
+    let c = cluster(h);
+    let l = c["servers"].as_array().unwrap();
+    l.iter().find(|s| s["addr"] == addr).unwrap()["behind"].clone()
 }
 
 fn cluster(h: &Http) -> Value {
@@ -134,6 +210,8 @@ fn two_servers_join_and_watch_each_other() {
         body["replace"] = true.into();
         let r = t.b.post("/api/cluster/join", &body);
         assert_eq!(r.status, 200, "{}\n{}", r.text(), t.home_a.log());
+
+        t.sign_in_again();
 
         // Both see both.
         for h in [&t.a, &t.b] {
@@ -293,6 +371,7 @@ fn a_removed_server_leaves_by_itself() {
         );
         let r = t.b.post("/api/cluster/join", &body);
         assert_eq!(r.status, 200, "{}", r.text());
+        t.sign_in_again();
         until("live", 5, || state_of(&t.a, SRV2) == "live");
         t.srv_b.take().unwrap().stop();
         let id = cluster(&t.a)["servers"][1]["id"]
@@ -527,5 +606,271 @@ fn a_server_put_back_from_a_backup_is_heard() {
                 });
             }
         }
+    });
+}
+
+/// The data of the primary, not the watching: there from the first moment, and every change is on the other server when
+/// the administrator has the answer.
+#[test]
+fn a_secondary_has_the_primarys_data() {
+    sandbox("a_secondary_has_the_primarys_data", || {
+        let mut t = two("cluster-data");
+        add_pc(&t.a, 1);
+        let user = |h: &Http, pass: &str| {
+            let cred = pw::seal(&h.sk.unwrap(), "staff1", pass);
+            let r = h.post(
+                "/api/users",
+                &json!({"name": "staff1", "role": "staff", "cred": cred}),
+            );
+            assert_eq!(r.status, 200, "{}", r.text());
+        };
+        user(&t.a, "staff-pass-1");
+        add_pc(&t.b, 99);
+        user(&t.b, "another-pass-1");
+        let old = pw::sign_in_via(Http::at(SRV2), "staff1", "another-pass-1").unwrap();
+        assert_eq!(old.get("/api/groups").status, 200);
+        let body = json!({"addr": SRV, "code": t.code(), "replace": true});
+        let r = t.b.post("/api/cluster/join", &body);
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(r.json()["kept"], "before-joining.db");
+        t.sign_in_again();
+        // The same name, another account: who was signed in is not any more.
+        assert_eq!(old.get("/api/groups").status, 401);
+        let kept = rusqlite::Connection::open(t.home_b.0.join("before-joining.db")).unwrap();
+        let own: i64 = kept
+            .query_row("SELECT COUNT(*) FROM machines", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(own, 1);
+        let staff = pw::sign_in_via(Http::at(SRV2), "staff1", "staff-pass-1").unwrap();
+        until("live", 5, || {
+            state_of(&t.a, SRV2) == "live" && state_of(&t.b, SRV) == "live"
+        });
+
+        // Each kind of change, and nothing to wait for after the answer.
+        let now = |what: &str, r: common::clients::Resp| {
+            assert_eq!(r.status, 200, "{what}: {}", r.text());
+            let (a, b) = (shared(&t.home_a), shared(&t.home_b));
+            assert_eq!(a, b, "{what}\n{}", differences(&a, &b));
+        };
+        let m = json!({"mac": "02:00:00:00:01:02", "hostname": "pc2", "ip": "10.99.0.50"});
+        now("a machine", t.a.post("/api/machines", &m));
+        let id = t.a.get("/api/status").json()[0]["id"].clone();
+        let r = t.a.post("/api/machines/delete", &json!({"ids": [id]}));
+        now("one less", r);
+        now(
+            "a group",
+            t.a.post("/api/groups/create", &json!({"name": "row1"})),
+        );
+        let r = t.a.post("/api/dhcp", &json!({"range_end": "10.99.0.110"}));
+        now("a network setting", r);
+        assert_eq!(staff.get("/api/groups").status, 200);
+        user(&t.a, "staff-pass-2");
+        assert_eq!(staff.get("/api/groups").status, 401, "a new password");
+        assert!(pw::sign_in_via(Http::at(SRV2), "staff1", "staff-pass-1").is_err());
+        assert!(pw::sign_in_via(Http::at(SRV2), "staff1", "staff-pass-2").is_ok());
+
+        // A lease is no administrator's change: it comes a moment later.
+        let dhcp = Dhcp::open();
+        let ip = dhcp.exchange(DISCOVER, MAC, 1, &[]).yiaddr;
+        let srv: std::net::Ipv4Addr = SRV.parse().unwrap();
+        let r = dhcp.exchange(REQUEST, MAC, 1, &[(50, &ip.octets()), (54, &srv.octets())]);
+        assert_eq!(r.msg_type(), ACK);
+        t.copied(2);
+        for h in [&t.a, &t.b] {
+            until("up to date on the page", 5, || {
+                behind(h, SRV) == 0 && behind(h, SRV2) == 0
+            });
+        }
+
+        // Left: it goes on with what it has, without a DHCP server, and nothing more comes.
+        assert_eq!(t.b.post("/api/cluster/leave", &json!({})).status, 200);
+        add_pc(&t.b, 7);
+        let pcs = |h: &Http| h.get("/api/status").text();
+        assert!(pcs(&t.b).contains("pc2") && pcs(&t.b).contains("pc7"));
+        assert_eq!(t.b.get("/api/dhcp").json()["mode"], "off");
+        assert!(pcs(&t.a).contains("pc2") && !pcs(&t.a).contains("pc7"));
+    });
+}
+
+#[test]
+fn a_secondary_that_was_away_catches_up() {
+    sandbox("a_secondary_that_was_away_catches_up", || {
+        let mut t = two("cluster-away");
+        t.join();
+        // Cut off in the middle of changes, a few times.
+        for round in 0..3 {
+            t.srv_b.take().unwrap().crash();
+            for n in 0..10 {
+                add_pc(&t.a, round * 10 + n);
+            }
+            t.srv_b = Some(Server::start_second(&t.home_b));
+            t.copied(8);
+        }
+        let copies = |t: &Two| t.home_b.log().matches("full copy of the primary's").count();
+        assert_eq!(copies(&t), 1, "the first one was enough");
+
+        // Away for so long that the primary has forgotten the changes since: all of it again.
+        t.srv_b.take().unwrap().stop();
+        add_pc(&t.a, 50);
+        add_pc(&t.a, 51);
+        let db = rusqlite::Connection::open(t.home_a.0.join("bootrom.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute(
+            "DELETE FROM journal WHERE seq < (SELECT MAX(seq) FROM journal)",
+            [],
+        )
+        .unwrap();
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        t.copied(8);
+        assert_eq!(copies(&t), 2);
+
+        // The primary put back from a backup, then changed in another way: the secondary follows it back.
+        let (db_a, old) = (t.home_a.0.join("bootrom.db"), t.home_a.0.join("old.db"));
+        db.execute("VACUUM INTO ?1", [old.to_str().unwrap()])
+            .unwrap();
+        drop(db);
+        add_pc(&t.a, 60);
+        t.copied(3);
+        t.srv_a.take().unwrap().stop();
+        for f in ["bootrom.db-wal", "bootrom.db-shm"] {
+            let _ = std::fs::remove_file(t.home_a.0.join(f));
+        }
+        std::fs::rename(old, db_a).unwrap();
+        t.srv_a = Some(Server::start(&t.home_a));
+        add_pc(&t.a, 61);
+        t.copied(15);
+        let names = t.b.get("/api/status").text();
+        assert!(names.contains("pc61") && !names.contains("pc60"), "{names}");
+    });
+}
+
+#[test]
+fn a_dead_secondary_does_not_block_the_admin() {
+    sandbox("a_dead_secondary_does_not_block_the_admin", || {
+        let mut t = two("cluster-block");
+        t.join();
+        until("live", 5, || state_of(&t.a, SRV2) == "live");
+        let each = |t: &Two, from: u32| {
+            for n in from..from + 3 {
+                let at = Instant::now();
+                add_pc(&t.a, n);
+                let took = at.elapsed();
+                // 1 s of waiting, and the disk of a busy test machine.
+                assert!(took < Duration::from_secs(3), "{took:?}");
+            }
+        };
+        // Its cable is out: not known to be dead for some seconds.
+        sh(&format!("ip -n srv2 link set {SRV_IF} down"));
+        each(&t, 0);
+        until("silent", 12, || state_of(&t.a, SRV2) == "silent");
+        let at = Instant::now();
+        each(&t, 10);
+        assert!(
+            at.elapsed() < Duration::from_millis(900),
+            "nobody to wait for"
+        );
+        assert!(behind(&t.a, SRV2).as_i64().is_some_and(|n| n >= 6));
+        sh(&format!("ip -n srv2 link set {SRV_IF} up"));
+        t.copied(25);
+        t.srv_b.take().unwrap().crash();
+        each(&t, 20);
+    });
+}
+
+/// What PCs tell a secondary while the primary is off, and the secondary restarts too: it arrives.
+#[test]
+fn reports_reach_the_primary() {
+    sandbox("reports_reach_the_primary", || {
+        let mut t = two("cluster-reports");
+        add_pc(&t.a, 1);
+        t.join();
+        const PC: &str = "02:00:00:00:01:01";
+        let report = |h: &Http, disk: &str| {
+            let r = h.fresh().request(
+                "POST",
+                &format!("/api/disks/report?mac={PC}"),
+                &[],
+                format!("{disk} 512000000000 0 sda Some disk\n").as_bytes(),
+            );
+            assert_eq!(r.status, 200, "{}", r.text());
+        };
+        let disks = |h: &Http| h.get(&format!("/api/disks?mac={PC}")).text();
+        report(&t.b, "disk-one");
+        assert!(disks(&t.b).contains("disk-one"), "here at once");
+        until("on the primary", 3, || disks(&t.a).contains("disk-one"));
+        t.copied(3);
+
+        t.srv_a.take().unwrap().stop();
+        report(&t.b, "disk-two");
+        t.srv_b.take().unwrap().crash();
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        assert!(disks(&t.b).contains("disk-two"));
+        t.srv_a = Some(Server::start(&t.home_a));
+        until("on the primary", 15, || disks(&t.a).contains("disk-two"));
+        t.copied(5);
+        assert!(disks(&t.b).contains("disk-two"));
+    });
+}
+
+/// On a secondary everything can be looked at, and only what is this server's own can be changed.
+#[test]
+fn a_secondary_is_read_only() {
+    sandbox("a_secondary_is_read_only", || {
+        let mut t = two("cluster-readonly");
+        add_pc(&t.a, 1);
+        assert_eq!(t.a.get("/api/auth/status").json()["primary"], Value::Null);
+        t.join();
+        let id = t.b.get("/api/status").json()[0]["id"].clone();
+        for (path, body) in [
+            (
+                "/api/machines",
+                json!({"mac": "02:00:00:00:01:05", "hostname": "pc5"}),
+            ),
+            ("/api/machines/delete", json!({"ids": [id]})),
+            ("/api/groups/create", json!({"name": "row1"})),
+            ("/api/config/timeout", json!({"timeout": 5})),
+            ("/api/users/delete", json!({"name": "admin"})),
+            ("/api/password", json!({})),
+        ] {
+            let r = t.b.post(path, &body);
+            assert_eq!(r.status, 409, "{path}: {}", r.text());
+            assert!(r.text().contains(SRV), "{path}: {}", r.text());
+        }
+        assert_eq!(t.b.get("/api/auth/status").json()["primary"], SRV);
+        assert_eq!(t.a.get("/api/auth/status").json()["primary"], Value::Null);
+
+        // Its Network page: what it shows can be sent back as it is, with another address of this server.
+        const MOVED: &str = "10.99.0.4";
+        sh(&format!("ip -n srv2 addr add {MOVED}/24 dev {SRV_IF}"));
+        let mut net = t.b.get("/api/dhcp").json();
+        assert_eq!(net["mode"], "off", "whatever the primary's says");
+        let o = net.as_object_mut().unwrap();
+        o.remove("pool_size");
+        o.remove("pool_need");
+        for (_, v) in o.iter_mut().filter(|(_, v)| v.is_boolean()) {
+            *v = json!(if *v == true { "1" } else { "0" });
+        }
+        net["server_ip"] = MOVED.into();
+        let r = t.b.post("/api/dhcp", &net);
+        assert_eq!(r.status, 200, "{}", r.text());
+        assert_eq!(t.b.get("/api/dhcp").json()["server_ip"], MOVED);
+        net["range_end"] = "10.99.0.111".into();
+        let r = t.b.post("/api/dhcp", &net);
+        assert!(
+            r.status == 400 && r.text().contains("primary"),
+            "{}",
+            r.text()
+        );
+        // The rest of its own.
+        let r = t.b.post("/api/update/settings", &json!({"auto": false}));
+        assert_eq!(r.status, 200, "{}", r.text());
+        let r = t.b.post("/api/config/zram-reserve", &json!({"mb": 512}));
+        assert_ne!(r.status, 409, "{}", r.text());
+        t.copied(3);
+
+        // Out of the cluster it is a whole server again.
+        assert_eq!(t.b.post("/api/cluster/leave", &json!({})).status, 200);
+        add_pc(&t.b, 5);
+        assert_eq!(t.b.get("/api/auth/status").json()["primary"], Value::Null);
     });
 }

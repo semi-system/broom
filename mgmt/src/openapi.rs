@@ -131,4 +131,4 @@ pub(crate) struct Done {
 
 #[cfg(test)]
 #[path = "../tests/unit/openapi.rs"]
-mod tests;
+pub(crate) mod tests;

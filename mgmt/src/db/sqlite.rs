@@ -2,9 +2,10 @@
 // One Mutex<Connection> — admin + DHCP load is a few queries/second at most; a pool
 // (r2d2) only if there are ever many concurrent writers.
 use parking_lot::{Mutex, MutexGuard};
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
-use super::{BenchRow, Db, DbResult, Driver, Image, Lease, Machine, NewImage};
+use super::repl::{self, Changes, Dump, Entry, Head, Mode, Report};
+use super::{BenchRow, Db, DbResult, Driver, Image, Lease, Machine, NewImage, keys};
 
 /// Newline-separated list column → items (empty lines dropped).
 fn lines(s: &str) -> Vec<String> {
@@ -19,7 +20,7 @@ pub struct Sqlite {
     c: Mutex<Connection>,
 }
 
-const SCHEMA: &str = r#"
+const PRAGMAS: &str = r#"
     PRAGMA journal_mode = WAL;
     -- Per connection, so it is part of every open. WAL + NORMAL: no fsync per commit (each DHCP lease write),
     -- still consistent; a power loss can only drop the last commits.
@@ -27,7 +28,9 @@ const SCHEMA: &str = r#"
     -- machines.image_id must name an existing image. The bundled SQLite already defaults to this; said here so it
     -- does not depend on how SQLite was built.
     PRAGMA foreign_keys = ON;
+"#;
 
+const SCHEMA: &str = r#"
     CREATE TABLE IF NOT EXISTS images(
         id          INTEGER PRIMARY KEY,
         name        TEXT UNIQUE NOT NULL,
@@ -192,10 +195,39 @@ fn private_files(path: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The connection, locked. Once free again, who waits for changes is told when there was one.
+struct Held<'a> {
+    c: Option<MutexGuard<'a, Connection>>,
+    before: u64,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.c.as_deref().expect("held until dropped")
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.c.as_deref_mut().expect("held until dropped")
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let changed = self.total_changes() != self.before;
+        self.c = None;
+        if changed {
+            repl::CHANGED.notify_waiters();
+        }
+    }
+}
+
 impl Sqlite {
     pub fn open(path: &str) -> DbResult<Sqlite> {
         private_files(path).map_err(|err| format!("{path}: {err}"))?;
-        let c = Connection::open(path).map_err(|err| format!("open {path}: {err}"))?;
+        let mut c = Connection::open(path).map_err(|err| format!("open {path}: {err}"))?;
         // SQLite silently falls back to read-only when it can't open for writing (e.g. a file owned by
         // another user in /tmp: fs.protected_regular blocks even root).
         if c.is_readonly(rusqlite::MAIN_DB).unwrap_or(false) {
@@ -204,18 +236,91 @@ impl Sqlite {
                  — run from a fixed directory like /opt/bootrom, or fix the owner: chown root {path}"
             ));
         }
-        c.execute_batch(SCHEMA).map_err(e)?;
-        // iSCSI IQN base, random per server, generated once (first open without it) and kept.
-        c.execute(
-            "INSERT OR IGNORE INTO config(key,value) VALUES('iqn_base',?1)",
-            [random_iqn_base()],
-        )
-        .map_err(e)?;
+        c.execute_batch(PRAGMAS).map_err(e)?;
+        let t = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(e)?;
+        t.execute_batch(repl::SCHEMA).map_err(e)?;
+        // A default this version adds is no administrator's change (a secondary would refuse it).
+        repl::quietly(&t, |t| {
+            t.execute_batch(SCHEMA).map_err(e)?;
+            // iSCSI IQN base, random per server, generated once (first open without it) and kept.
+            t.execute(
+                "INSERT OR IGNORE INTO config(key,value) VALUES('iqn_base',?1)",
+                [random_iqn_base()],
+            )
+            .map_err(e)
+        })?;
+        repl::install(&t)?;
+        t.commit().map_err(e)?;
+        repl::sync(&c, repl::mode(&c)?)?;
         Ok(Sqlite { c: Mutex::new(c) })
     }
 
-    fn c(&self) -> MutexGuard<'_, Connection> {
-        self.c.lock()
+    fn c(&self) -> Held<'_> {
+        let c = self.c.lock();
+        Held {
+            before: c.total_changes(),
+            c: Some(c),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn trim_for_test(&self, keep: i64, bytes: i64) {
+        repl::trim(&self.c(), keep, bytes).unwrap();
+    }
+
+    /// One transaction that nothing else writes into.
+    fn tx<R>(&self, f: impl FnOnce(&Transaction) -> DbResult<R>) -> DbResult<R> {
+        let mut c = self.c();
+        let t = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(e)?;
+        let r = f(&t)?;
+        t.commit().map_err(e)?;
+        Ok(r)
+    }
+
+    /// Something a PC reported or was given: `f` stores it here and says what it is. On a secondary it also waits for
+    /// the primary. `light`: written at every boot of every PC and no loss when a power cut takes it back — a server in
+    /// a cluster does not wait for its disk each time.
+    fn reported<R>(
+        &self,
+        light: bool,
+        f: impl FnOnce(&Transaction) -> DbResult<(R, Option<Report>)>,
+    ) -> DbResult<R> {
+        let mut c = self.c();
+        let mode = repl::mode(&c)?;
+        if light {
+            repl::sync(&c, Mode::Alone)?;
+        }
+        let r: DbResult<(R, bool)> = (|| {
+            let t = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(e)?;
+            let (r, waits) = if mode == Mode::Follows {
+                repl::quietly(&t, |t| {
+                    let (r, report) = f(t)?;
+                    if let Some(x) = &report {
+                        repl::queue(t, x)?;
+                    }
+                    Ok((r, report.is_some()))
+                })?
+            } else {
+                (f(&t)?.0, false)
+            };
+            t.commit().map_err(e)?;
+            Ok((r, waits))
+        })();
+        if light {
+            repl::sync(&c, mode)?;
+        }
+        drop(c);
+        let (r, waits) = r?;
+        if waits {
+            repl::REPORTED.notify_one();
+        }
+        Ok(r)
     }
 
     /// One statement whose row count is not needed.
@@ -264,25 +369,24 @@ impl Db for Sqlite {
         default: &str,
         f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
     ) -> DbResult<()> {
-        super::keys::check(key);
+        keys::check(key);
         // One connection behind one lock (self.c()) + an immediate transaction: no other write in between, from
         // this process or another one.
-        let mut c = self.c();
-        let t = c
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(e)?;
-        let cur: Option<String> = t
-            .query_row("SELECT value FROM config WHERE key=?1", [key], |r| r.get(0))
-            .optional()
-            .map_err(e)?;
-        if let Some(new) = f(cur.as_deref().unwrap_or(default))? {
-            t.execute(
-                "INSERT INTO config(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [key, &new],
-            )
-            .map_err(e)?;
+        let mut step = |t: &Transaction| {
+            let cur: Option<String> = t
+                .query_row("SELECT value FROM config WHERE key=?1", [key], |r| r.get(0))
+                .optional()
+                .map_err(e)?;
+            let new = f(cur.as_deref().unwrap_or(default))?;
+            if let Some(new) = &new {
+                repl::set(t, key, new)?;
+            }
+            Ok(new)
+        };
+        if keys::by_pc(key) {
+            return self.reported(false, |t| Ok(((), step(t)?.map(|v| of_key(key, v)))));
         }
-        t.commit().map_err(e)
+        self.tx(step).map(|_| ())
     }
 
     fn delete_config(&self, key: &str) -> DbResult<()> {
@@ -291,7 +395,13 @@ impl Db for Sqlite {
     }
 
     fn set_config(&self, key: &str, value: &str) -> DbResult<()> {
-        super::keys::check(key);
+        keys::check(key);
+        if keys::by_pc(key) {
+            return self.reported(false, |t| {
+                repl::set(t, key, value)?;
+                Ok(((), Some(of_key(key, value.into()))))
+            });
+        }
         self.run(
             "INSERT INTO config(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [key, value],
@@ -496,29 +606,50 @@ impl Db for Sqlite {
     }
 
     fn take_license(&self, machine_id: i64) -> DbResult<Option<String>> {
-        let c = self.c(); // one connection lock → check + flip are atomic
-        let n = c
-            .execute(
-                "UPDATE machines SET license_state='sent' WHERE id=?1 AND license_state='armed'",
-                [machine_id],
-            )
-            .map_err(e)?;
-        if n == 0 {
-            return Ok(None);
-        }
-        c.query_row(
-            "SELECT license_key FROM machines WHERE id=?1",
-            [machine_id],
-            |r| r.get(0),
-        )
-        .map_err(e)
+        // One transaction → check + flip are atomic.
+        self.reported(false, |t| {
+            let n = t
+                .execute(
+                    "UPDATE machines SET license_state='sent' WHERE id=?1 AND license_state='armed'",
+                    [machine_id],
+                )
+                .map_err(e)?;
+            if n == 0 {
+                return Ok((None, None));
+            }
+            let (key, mac, generation) = t
+                .query_row(
+                    "SELECT license_key,mac,license_gen FROM machines WHERE id=?1",
+                    [machine_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(e)?;
+            Ok((key, Some(Report::License { mac, generation })))
+        })
     }
 
     fn set_license_result(&self, machine_id: i64, result: &str) -> DbResult<()> {
-        self.run(
-            "UPDATE machines SET license_result=?1 WHERE id=?2",
-            params![result, machine_id],
-        )
+        self.reported(false, |t| {
+            t.execute(
+                "UPDATE machines SET license_result=?1 WHERE id=?2",
+                params![result, machine_id],
+            )
+            .map_err(e)?;
+            let of = t
+                .query_row(
+                    "SELECT mac,license_gen FROM machines WHERE id=?1",
+                    [machine_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(e)?;
+            let report = of.map(|(mac, generation)| Report::LicenseResult {
+                mac,
+                generation,
+                text: result.into(),
+            });
+            Ok(((), report))
+        })
     }
 
     fn set_machine_group(&self, machine_id: i64, grp: Option<&str>) -> DbResult<()> {
@@ -536,11 +667,17 @@ impl Db for Sqlite {
     }
 
     fn put_machine_hw(&self, mac: &str, hwids: &[String], seen: i64) -> DbResult<()> {
-        self.run(
-            "INSERT INTO machine_hw(mac,hwids,seen) VALUES(?1,?2,?3)
-             ON CONFLICT(mac) DO UPDATE SET hwids=excluded.hwids, seen=excluded.seen",
-            params![mac, hwids.join("\n"), seen],
-        )
+        let hwids = hwids.join("\n");
+        self.reported(true, |t| {
+            t.execute(
+                "INSERT INTO machine_hw(mac,hwids,seen) VALUES(?1,?2,?3)
+                 ON CONFLICT(mac) DO UPDATE SET hwids=excluded.hwids, seen=excluded.seen",
+                params![mac, hwids, seen],
+            )
+            .map_err(e)?;
+            let mac = mac.into();
+            Ok(((), Some(Report::Hardware { mac, hwids, seen })))
+        })
     }
 
     fn machine_hw(&self) -> DbResult<Vec<(String, Vec<String>)>> {
@@ -627,19 +764,49 @@ impl Db for Sqlite {
     }
 
     fn put_lease(&self, l: &Lease) -> DbResult<()> {
-        self.run(
-            "INSERT INTO leases(mac,ip,hostname,expires) VALUES(?1,?2,?3,?4)
-             ON CONFLICT(mac) DO UPDATE SET ip=COALESCE(excluded.ip,ip),
-               hostname=COALESCE(excluded.hostname,hostname), expires=excluded.expires",
-            params![l.mac, l.ip, l.hostname, l.expires],
-        )
+        self.reported(true, |t| {
+            t.execute(
+                "INSERT INTO leases(mac,ip,hostname,expires) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(mac) DO UPDATE SET ip=COALESCE(excluded.ip,ip),
+                   hostname=COALESCE(excluded.hostname,hostname), expires=excluded.expires",
+                params![l.mac, l.ip, l.hostname, l.expires],
+            )
+            .map_err(e)?;
+            let l = l.clone();
+            Ok((
+                (),
+                Some(Report::Lease {
+                    mac: l.mac,
+                    ip: l.ip,
+                    hostname: l.hostname,
+                    expires: l.expires,
+                }),
+            ))
+        })
     }
 
     fn delete_lease(&self, mac: &str) -> DbResult<()> {
-        self.run("DELETE FROM leases WHERE mac=?1", [mac])
+        self.reported(true, |t| {
+            let was = t
+                .query_row(
+                    "DELETE FROM leases WHERE mac=?1 RETURNING ip,expires",
+                    [mac],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(e)?;
+            let mac = mac.into();
+            Ok((
+                (),
+                was.map(|(ip, expires)| Report::Released { mac, ip, expires }),
+            ))
+        })
     }
 
     fn prune_leases(&self, cutoff: i64) -> DbResult<usize> {
+        if self.mode() == Mode::Follows {
+            return Ok(0); // the primary does it
+        }
         self.c()
             .execute("DELETE FROM leases WHERE expires < ?1", [cutoff])
             .map_err(e)
@@ -710,6 +877,79 @@ impl Db for Sqlite {
             .execute("DELETE FROM bench WHERE id NOT IN (SELECT id FROM bench ORDER BY at DESC, id DESC LIMIT ?1)", [keep as i64])
             .map_err(e)?;
         Ok(old + over)
+    }
+
+    fn mode(&self) -> Mode {
+        repl::mode(&self.c()).unwrap_or_else(|err| {
+            tracing::error!("database: {err}");
+            Mode::Alone
+        })
+    }
+
+    fn set_mode(&self, m: Mode) -> DbResult<()> {
+        self.tx(|t| repl::set_mode(t, m))?;
+        repl::sync(&self.c(), m)
+    }
+
+    fn head(&self) -> DbResult<Head> {
+        repl::head(&self.c())
+    }
+
+    fn changes(&self, after: Head) -> DbResult<Changes> {
+        repl::changes(&self.c(), after)
+    }
+
+    fn dump(&self) -> DbResult<Dump> {
+        let mut c = self.c();
+        let t = c.transaction().map_err(e)?;
+        repl::dump(&t)
+    }
+
+    fn apply(&self, list: &[Entry]) -> DbResult<()> {
+        self.tx(|t| repl::apply(t, list))
+    }
+
+    fn replace(&self, d: &Dump) -> DbResult<()> {
+        self.tx(|t| repl::replace(t, d))
+    }
+
+    fn trim_journal(&self) -> DbResult<()> {
+        repl::trim_usual(&self.c())
+    }
+
+    fn outbox(&self, bytes: usize) -> DbResult<(i64, Vec<Report>)> {
+        repl::outbox(&self.c(), bytes)
+    }
+
+    fn outbox_done(&self, upto: i64) -> DbResult<()> {
+        self.run("DELETE FROM outbox WHERE id<=?1", [upto])
+    }
+
+    fn take_reports(&self, list: &[Report]) -> DbResult<()> {
+        self.tx(|t| list.iter().try_for_each(|r| repl::take(t, r)))
+    }
+
+    fn once_used(&self, machine: i64, until: u64) -> DbResult<()> {
+        let r = Report::OnceUsed { machine, until };
+        self.reported(false, |t| {
+            repl::take(t, &r)?;
+            Ok(((), Some(r)))
+        })
+    }
+
+    fn backup(&self, to: &std::path::Path) -> DbResult<()> {
+        let path = to.to_string_lossy();
+        // SQLite writes into an empty file: made here, so that nobody else can read it.
+        let _ = std::fs::remove_file(to);
+        private_files(&path).map_err(|err| format!("{path}: {err}"))?;
+        self.run("VACUUM INTO ?1", [&*path])
+    }
+}
+
+fn of_key(key: &str, value: String) -> Report {
+    Report::Config {
+        key: key.into(),
+        value,
     }
 }
 

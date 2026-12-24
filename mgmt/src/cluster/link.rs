@@ -11,11 +11,20 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use super::state::List;
+use crate::db::{Dump, Entry, Head, Report};
 
-/// Longest request or answer: a list of 254 servers is a fifth of it.
+/// Longest request of a caller that is not in the cluster (yet): any host of the LAN can be one.
 const MAX: usize = 256 << 10;
-/// For one request, the connection and its handshake included.
+/// Longest request of a member: what PCs reported to it.
+pub const MAX_MEMBER: usize = 4 << 20;
+/// Longest answer: all shared data. Only the server that was asked for sends one.
+const MAX_ANSWER: usize = 512 << 20;
+/// For the connection, its handshake and the request.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The primary holds the question for the next change this long when there is none.
+pub const HOLD: Duration = Duration::from_secs(5);
+/// For the rest of an answer that has begun.
+const TRANSFER: Duration = Duration::from_secs(120);
 
 /// The certificate this server shows the others, made anew for each cluster it joins.
 #[derive(Clone)]
@@ -59,7 +68,7 @@ impl Identity {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
     /// From a server that is not in the cluster yet.
@@ -74,6 +83,10 @@ pub enum Ask {
     List,
     /// The caller leaves the cluster.
     Leave,
+    /// What follows this change of the shared data: the last one the caller has.
+    Changes(Head),
+    /// What PCs told the caller.
+    Reports(Vec<Report>),
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -89,6 +102,10 @@ pub enum Answer {
     /// The primary does not know the caller (any more).
     NotMember,
     Ok,
+    /// None: nothing new for now.
+    Changes(Vec<Entry>),
+    /// All shared data: the caller's is too old, or another history.
+    Copy(Dump),
     No {
         why: String,
     },
@@ -144,14 +161,33 @@ async fn send<T: Serialize>(s: &mut (impl AsyncWrite + Unpin), v: &T) -> Result<
     s.flush().await.map_err(|e| e.to_string())
 }
 
-async fn receive<T: DeserializeOwned>(s: &mut (impl AsyncRead + Unpin)) -> Result<T, String> {
+/// The length of what comes, at most `max`.
+async fn length(s: &mut (impl AsyncRead + Unpin), max: usize) -> Result<usize, String> {
     let n = s.read_u32().await.map_err(|e| e.to_string())? as usize;
-    if n > MAX {
+    if n > max {
         return Err(format!("{n} bytes: too long"));
     }
-    let mut body = vec![0; n];
-    s.read_exact(&mut body).await.map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
+async fn body<T: DeserializeOwned>(
+    s: &mut (impl AsyncRead + Unpin),
+    n: usize,
+) -> Result<T, String> {
+    // Grows with what really arrives, not with what was announced.
+    let mut body = Vec::new();
+    let got = s.take(n as u64).read_to_end(&mut body).await;
+    if got.map_err(|e| e.to_string())? != n {
+        return Err("the connection was cut".into());
+    }
     serde_json::from_slice(&body).map_err(|e| e.to_string())
+}
+
+/// `f`, but not for longer than `max`.
+async fn within<T>(max: Duration, f: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::time::timeout(max, f)
+        .await
+        .unwrap_or_else(|_| Err("no answer".into()))
 }
 
 type Client = tokio_rustls::client::TlsStream<TcpStream>;
@@ -187,23 +223,28 @@ pub async fn call(
     ask: impl FnOnce([u8; 32]) -> Ask,
 ) -> Result<(Answer, [u8; 32]), String> {
     let all = async {
-        let (mut s, theirs) = connect(me, to, pin).await?;
-        send(&mut s, &ask(theirs)).await?;
-        let a = receive(&mut s).await?;
+        let (mut s, theirs) = within(TIMEOUT, async {
+            let (mut s, theirs) = connect(me, to, pin).await?;
+            send(&mut s, &ask(theirs)).await?;
+            Ok((s, theirs))
+        })
+        .await?;
+        // A server that dies meanwhile is noticed soon; a long answer has its time.
+        let n = within(HOLD + TIMEOUT, length(&mut s, MAX_ANSWER)).await?;
+        let a = within(TRANSFER, body(&mut s, n)).await?;
         let _ = s.shutdown().await;
         Ok::<_, String>((a, theirs))
     };
-    match tokio::time::timeout(TIMEOUT, all).await {
-        Ok(r) => r.map_err(|e| format!("{to}: {e}")),
-        Err(_) => Err(format!("{to}: no answer")),
-    }
+    all.await.map_err(|e| format!("{to}: {e}"))
 }
 
-/// Answer the servers that call on `l`, for ever. `answer` gets the SHA-256 of the caller's certificate; it may block.
-pub fn serve(
+/// Answer the servers that call on `l`, for ever. `member`: is this the SHA-256 of a member's certificate. `answer` gets
+/// the caller's.
+pub fn serve<F: Future<Output = Answer> + Send + 'static>(
     l: TcpListener,
     me: &Identity,
-    answer: impl Fn([u8; 32], Ask) -> Answer + Send + Sync + 'static,
+    member: impl Fn([u8; 32]) -> bool + Send + Sync + 'static,
+    answer: impl Fn([u8; 32], Ask) -> F + Send + Sync + 'static,
 ) -> Result<impl Future<Output = ()> + Send + 'static, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider.clone())
@@ -214,7 +255,7 @@ pub fn serve(
             me.key.clone(),
         )));
     let tls = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
-    let answer = Arc::new(answer);
+    let (answer, member) = (Arc::new(answer), Arc::new(member));
     // Any host of the LAN can connect: a few at a time each, before a certificate is even looked at.
     let caps = crate::conncap::Caps::new("cluster", 16, 256);
     Ok(async move {
@@ -226,26 +267,30 @@ pub fn serve(
             let Some(held) = caps.admit(peer.ip()) else {
                 continue;
             };
-            let (tls, answer) = (tls.clone(), answer.clone());
+            let (tls, answer, member) = (tls.clone(), answer.clone(), member.clone());
             tokio::spawn(async move {
                 let one = async {
-                    let mut s = tls.accept(tcp).await.map_err(|e| e.to_string())?;
-                    let who = s
-                        .get_ref()
-                        .1
-                        .peer_certificates()
-                        .and_then(|c| c.first())
-                        .map(|c| <sha2::Sha256 as sha2::Digest>::digest(c.as_ref()).into())
-                        .ok_or("no certificate")?;
-                    let ask = receive::<Ask>(&mut s).await?;
-                    let a = tokio::task::spawn_blocking(move || answer(who, ask))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    send(&mut s, &a).await?;
-                    let _ = s.shutdown().await;
+                    let (mut s, who, ask) = within(TIMEOUT, async {
+                        let mut s = tls.accept(tcp).await.map_err(|e| e.to_string())?;
+                        let who = s
+                            .get_ref()
+                            .1
+                            .peer_certificates()
+                            .and_then(|c| c.first())
+                            .map(|c| <sha2::Sha256 as sha2::Digest>::digest(c.as_ref()).into())
+                            .ok_or("no certificate")?;
+                        let max = if member(who) { MAX_MEMBER } else { MAX };
+                        let n = length(&mut s, max).await?;
+                        let ask: Ask = body(&mut s, n).await?;
+                        Ok((s, who, ask))
+                    })
+                    .await?;
+                    let a = answer(who, ask).await;
+                    within(TRANSFER, send(&mut s, &a)).await?;
+                    let _ = tokio::time::timeout(TIMEOUT, s.shutdown()).await;
                     Ok::<_, String>(())
                 };
-                if let Ok(Err(e)) = tokio::time::timeout(TIMEOUT, one).await {
+                if let Err(e) = one.await {
                     tracing::debug!("cluster: request from {}: {e}", peer.ip());
                 }
                 drop(held);

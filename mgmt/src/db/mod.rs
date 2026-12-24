@@ -4,7 +4,10 @@
 use serde::Serialize;
 
 pub mod keys;
+pub mod repl;
 mod sqlite;
+
+pub use repl::{Changes, Dump, Entry, Head, Mode, Report};
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -209,6 +212,36 @@ pub trait Db: Send + Sync {
     fn bench_latest(&self) -> DbResult<Vec<BenchRow>>;
     /// Drop rows older than `cutoff` (unix s), then all but the newest `keep`. Returns how many were removed.
     fn prune_bench(&self, cutoff: i64, keep: usize) -> DbResult<usize>;
+
+    // --- the shared data of several servers (repl.rs) ---
+    fn mode(&self) -> Mode;
+    /// Setting `key` can be changed here: on a secondary only its own ones.
+    fn may_set(&self, key: &str) -> bool {
+        self.mode() != Mode::Follows || keys::kind(key) == Some(keys::Kind::Server)
+    }
+    /// Alone → Leads or Follows starts a new history; back to Alone forgets it.
+    fn set_mode(&self, m: Mode) -> DbResult<()>;
+    /// The last change of the shared data.
+    fn head(&self) -> DbResult<Head>;
+    /// On the primary: what comes after `after`.
+    fn changes(&self, after: Head) -> DbResult<Changes>;
+    fn dump(&self) -> DbResult<Dump>;
+    /// On a secondary: the primary's next changes, all or none.
+    fn apply(&self, list: &[Entry]) -> DbResult<()>;
+    /// On a secondary: all shared data replaced.
+    fn replace(&self, d: &Dump) -> DbResult<()>;
+    /// Entries too old to be of use go.
+    fn trim_journal(&self) -> DbResult<()>;
+    /// On a secondary: the oldest reports the primary does not have yet (at most `bytes`), and the last one's number.
+    fn outbox(&self, bytes: usize) -> DbResult<(i64, Vec<Report>)>;
+    /// The primary has them up to this number.
+    fn outbox_done(&self, upto: i64) -> DbResult<()>;
+    /// On the primary: what PCs reported to another server.
+    fn take_reports(&self, list: &[Report]) -> DbResult<()>;
+    /// A machine's one-time boot (config `boot_once`), the one that would have ended at `until`, was used.
+    fn once_used(&self, machine_id: i64, until: u64) -> DbResult<()>;
+    /// A copy of the whole database in a new file.
+    fn backup(&self, to: &std::path::Path) -> DbResult<()>;
 }
 
 /// update_config for a JSON value (a list of games disks, the accounts…): `f` edits it in place, as one step. Unset =

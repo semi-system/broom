@@ -44,6 +44,9 @@ pub struct Beat {
     pub weight: u8,
     /// Its member list's number.
     pub rev: u64,
+    /// The last change of the shared data it has.
+    #[serde(default)]
+    pub data: crate::db::Head,
     /// The address it has now.
     pub addr: Ipv4Addr,
     /// Its network card to the PCs has a link.
@@ -217,6 +220,11 @@ impl Peers {
         } else {
             State::Live
         }
+    }
+
+    /// Heard over `link` lately.
+    pub fn up(&self, id: &str, link: Link) -> bool {
+        self.ago(id, link).is_some_and(|t| t < SILENT)
     }
 
     pub fn last(&self, id: &str) -> Option<&Beat> {

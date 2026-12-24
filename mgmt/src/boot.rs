@@ -649,7 +649,7 @@ fn set_once(st: &SharedState, id: i64, what: Option<&str>) -> Result<(), String>
 /// The next start of machine `id`, taken: it is this start.
 fn take_once(st: &SharedState, id: i64) -> Option<String> {
     let o = once_of(st, id)?;
-    if let Err(e) = set_once(st, id, None) {
+    if let Err(e) = st.db.once_used(id, o.until) {
         warn!("next start of machine {id}: {e}");
     }
     Some(o.what)

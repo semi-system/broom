@@ -653,6 +653,12 @@ pub async fn guard(State(st): State<SharedState>, mut req: Request<Body>, next: 
         if !allowed(&w.role, &w.perms, &need) {
             return (StatusCode::FORBIDDEN, denied(&w.role, &need)).into_response();
         }
+        if m != axum::http::Method::GET
+            && m != axum::http::Method::HEAD
+            && let Some(why) = crate::cluster::refuses(&path)
+        {
+            return (StatusCode::CONFLICT, why).into_response();
+        }
         // A golden upload is many PUTs of one chunk: its start / done are logged instead.
         if m != axum::http::Method::GET
             && m != axum::http::Method::HEAD
@@ -662,7 +668,14 @@ pub async fn guard(State(st): State<SharedState>, mut req: Request<Body>, next: 
             tracing::info!("{}: {m} {path}", w.name);
         }
         req.extensions_mut().insert(w);
-        return next.run(req).await;
+        if m == axum::http::Method::GET || m == axum::http::Method::HEAD {
+            return next.run(req).await;
+        }
+        // The answer to a change comes once the other servers have it too.
+        let before = crate::cluster::before_change(&st);
+        let r = next.run(req).await;
+        crate::cluster::settle(&st, before).await;
+        return r;
     }
     // A browser navigating to a page → send it to the login page. An API/XHR/SSE call → 401 (the app's JS then
     // redirects to /login itself). Distinguish by the Accept header a top-level navigation sends.
@@ -714,6 +727,8 @@ async fn status(State(st): State<SharedState>, req: Request<Body>) -> Json<serde
     Json(serde_json::json!({
         "configured": !users(&st).is_empty(),
         "authed": w.is_some(),
+        // On a secondary of a cluster: where its data can be changed.
+        "primary": w.as_ref().and_then(|_| crate::cluster::primary_of()),
         "user": w.as_ref().map(|w| w.name.clone()),
         "role": w.as_ref().map(|w| w.role.clone()),
         // What this account may do beyond looking (the page shows only those controls; the guard decides).

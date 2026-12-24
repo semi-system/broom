@@ -1,0 +1,722 @@
+// db/repl.rs — the shared data of several servers (cluster.rs), as SQLite keeps it.
+// - `repl` (one row): what this server is (Mode), and the number of its last change.
+// - `journal`: every change of a shared row, numbered. Triggers write it, in the transaction of the change itself, so no
+//   write can be forgotten; they are made from the tables' own columns, so no column can.
+// - The primary's journal is sent to the secondaries, which make the same changes and write the same entries. The same
+//   triggers refuse any other change of shared data there.
+// - `outbox`: what PCs reported to a secondary and the primary does not have yet. It is applied here at once, and again
+//   after each copied change, which may be older than it.
+// - A server in no cluster (Mode::Alone) writes no journal: the triggers do nothing.
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter, types};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tokio::sync::Notify;
+
+use super::{DbResult, keys};
+
+/// Something was written. Wakes who waits for the journal; it looks for itself.
+pub static CHANGED: Notify = Notify::const_new();
+/// A report waits in the outbox.
+pub static REPORTED: Notify = Notify::const_new();
+
+/// The shared tables and their keys.
+const TABLES: [(&str, &str); 6] = [
+    ("images", "id"),
+    ("machines", "id"),
+    ("drivers", "id"),
+    ("config", "key"),
+    ("leases", "mac"),
+    ("machine_hw", "mac"),
+];
+
+/// Most entries, and bytes of them, in one answer.
+const BATCH: usize = 500;
+const BATCH_BYTES: usize = 8 << 20;
+/// What is kept of the journal: a server that was away for longer gets a full copy.
+const KEEP: i64 = 5000;
+const KEEP_BYTES: i64 = 32 << 20;
+
+const REFUSED: &str = "this server is a secondary: make the change on the primary";
+
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS repl(
+        id    INTEGER PRIMARY KEY CHECK(id=1),
+        mode  INTEGER NOT NULL DEFAULT 0,
+        quiet INTEGER NOT NULL DEFAULT 0, -- 1 only inside a transaction: the triggers do nothing
+        seq   INTEGER NOT NULL DEFAULT 0,
+        uid   INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT OR IGNORE INTO repl(id) VALUES(1);
+    CREATE TABLE IF NOT EXISTS journal(
+        seq INTEGER PRIMARY KEY,
+        uid INTEGER NOT NULL,             -- random: the same number in another history has another one
+        tbl TEXT NOT NULL,                -- '' = only a starting point
+        key TEXT NOT NULL,
+        row TEXT                          -- the new row, JSON; NULL = deleted
+    );
+    CREATE TABLE IF NOT EXISTS outbox(
+        id     INTEGER PRIMARY KEY AUTOINCREMENT,
+        what   TEXT NOT NULL UNIQUE,      -- a later report about the same thing takes its place
+        report TEXT NOT NULL
+    );
+";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// In no cluster.
+    Alone = 0,
+    /// The primary: its changes are the ones that count.
+    Leads = 1,
+    /// A secondary.
+    Follows = 2,
+}
+
+/// The last change of a server's data. (0, 0) = it has no copy yet.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Head {
+    pub seq: i64,
+    pub uid: i64,
+}
+
+type Cells = Map<String, Value>;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub seq: i64,
+    pub uid: i64,
+    pub tbl: String,
+    pub key: String,
+    /// None = deleted.
+    pub row: Option<Cells>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Changes {
+    None,
+    Next(Vec<Entry>),
+    /// The journal does not go back to there, or it is another history.
+    Copy,
+}
+
+/// All shared data, and the change it is as of.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Dump {
+    pub head: Head,
+    pub tables: Vec<(String, Vec<Cells>)>,
+}
+
+/// What a PC told the server it is connected to, or got from it. Not an administrator's change.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Report {
+    Lease {
+        mac: String,
+        ip: Option<String>,
+        hostname: Option<String>,
+        expires: i64,
+    },
+    Released {
+        mac: String,
+        ip: Option<String>,
+        expires: i64,
+    },
+    Hardware {
+        mac: String,
+        hwids: String,
+        seen: i64,
+    },
+    /// A key of keys::by_pc.
+    Config { key: String, value: String },
+    /// The key with this generation was handed out.
+    License { mac: String, generation: i64 },
+    LicenseResult {
+        mac: String,
+        generation: i64,
+        text: String,
+    },
+    /// The one-time boot that would have ended at `until`.
+    OnceUsed { machine: i64, until: u64 },
+}
+
+impl Report {
+    fn what(&self) -> String {
+        match self {
+            Report::Lease { mac, .. } | Report::Released { mac, .. } => format!("lease {mac}"),
+            Report::Hardware { mac, .. } => format!("hardware {mac}"),
+            Report::Config { key, .. } => format!("config {key}"),
+            Report::License { mac, .. } => format!("license {mac}"),
+            Report::LicenseResult { mac, .. } => format!("result {mac}"),
+            Report::OnceUsed { machine, .. } => format!("once {machine}"),
+        }
+    }
+}
+
+fn e(err: rusqlite::Error) -> String {
+    err.to_string()
+}
+
+fn columns(c: &Connection, tbl: &str) -> DbResult<Vec<String>> {
+    let mut s = c
+        .prepare_cached("SELECT name FROM pragma_table_info(?1)")
+        .map_err(e)?;
+    let r = s.query_map([tbl], |r| r.get(0)).map_err(e)?;
+    r.collect::<Result<_, _>>().map_err(e)
+}
+
+/// `json_object(...)` of a row; `of`: "NEW.", or "" in a query.
+fn json_of(cols: &[String], of: &str) -> String {
+    let list: Vec<String> = cols.iter().map(|c| format!("'{c}',{of}\"{c}\"")).collect();
+    format!("json_object({})", list.join(","))
+}
+
+/// The triggers as they must be: (name, SQL).
+fn triggers(c: &Connection) -> DbResult<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for (t, k) in TABLES {
+        let cols = columns(c, t)?;
+        let changed: Vec<String> = cols
+            .iter()
+            .map(|c| format!("OLD.\"{c}\" IS NOT NEW.\"{c}\""))
+            .collect();
+        for (op, of, also) in [
+            ("INSERT", "NEW", String::new()),
+            ("UPDATE", "NEW", format!(" AND ({})", changed.join(" OR "))),
+            ("DELETE", "OLD", String::new()),
+        ] {
+            let name = format!("repl_{t}_{}", op.to_lowercase());
+            let mine = match t {
+                "config" => format!(" AND {}", keys::sql(&format!("{of}.key"))),
+                _ => String::new(),
+            };
+            let row = match op {
+                "DELETE" => "NULL".into(),
+                _ => json_of(&cols, "NEW."),
+            };
+            let sql = format!(
+                "CREATE TRIGGER {name} AFTER {op} ON {t} WHEN (SELECT mode<>0 AND quiet=0 FROM repl){mine}{also} BEGIN \
+                 SELECT RAISE(ABORT,'{REFUSED}') FROM repl WHERE mode=2; \
+                 UPDATE repl SET seq=seq+1, uid=random()|1; \
+                 INSERT INTO journal(seq,uid,tbl,key,row) SELECT seq,uid,'{t}',{of}.\"{k}\",{row} FROM repl; END"
+            );
+            out.push((name, sql));
+        }
+    }
+    Ok(out)
+}
+
+/// At each open, in the transaction that made the tables.
+pub(super) fn install(t: &Transaction) -> DbResult<()> {
+    let want = triggers(t)?;
+    let have: Vec<(String, String)> = {
+        let mut s = t
+            .prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'repl\\_%' ESCAPE '\\'")
+            .map_err(e)?;
+        let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+        r.collect::<Result<_, _>>().map_err(e)?
+    };
+    for (name, _) in have.iter().filter(|h| !want.contains(h)) {
+        t.execute_batch(&format!("DROP TRIGGER {name}"))
+            .map_err(e)?;
+    }
+    for (_, sql) in want.iter().filter(|w| !have.contains(w)) {
+        t.execute_batch(sql).map_err(e)?;
+    }
+    Ok(())
+}
+
+/// `f` with the triggers off.
+pub(super) fn quietly<R>(
+    t: &Transaction,
+    f: impl FnOnce(&Transaction) -> DbResult<R>,
+) -> DbResult<R> {
+    t.execute("UPDATE repl SET quiet=1", []).map_err(e)?;
+    let r = f(t)?; // an error ends the transaction, and `quiet` with it
+    t.execute("UPDATE repl SET quiet=0", []).map_err(e)?;
+    Ok(r)
+}
+
+pub(super) fn mode(c: &Connection) -> DbResult<Mode> {
+    let m: i64 = c
+        .prepare_cached("SELECT mode FROM repl")
+        .and_then(|mut s| s.query_row([], |r| r.get(0)))
+        .map_err(e)?;
+    Ok(match m {
+        0 => Mode::Alone,
+        1 => Mode::Leads,
+        _ => Mode::Follows,
+    })
+}
+
+/// A change a secondary may have by now must not be taken back by a power cut on the primary: every commit reaches the
+/// disk. A server alone keeps SQLite's lighter setting.
+pub(super) fn sync(c: &Connection, m: Mode) -> DbResult<()> {
+    let s = if m == Mode::Alone { "NORMAL" } else { "FULL" };
+    c.pragma_update(None, "synchronous", s).map_err(e)
+}
+
+pub(super) fn head(c: &Connection) -> DbResult<Head> {
+    c.prepare_cached("SELECT seq,uid FROM repl")
+        .and_then(|mut s| {
+            s.query_row([], |r| {
+                Ok(Head {
+                    seq: r.get(0)?,
+                    uid: r.get(1)?,
+                })
+            })
+        })
+        .map_err(e)
+}
+
+/// The history starts at `h`: nothing before it is kept.
+fn start_at(t: &Transaction, h: Head) -> DbResult<()> {
+    t.execute("DELETE FROM journal", []).map_err(e)?;
+    t.execute("UPDATE repl SET seq=?1, uid=?2", params![h.seq, h.uid])
+        .map_err(e)?;
+    if h.uid != 0 {
+        t.execute(
+            "INSERT INTO journal(seq,uid,tbl,key) VALUES(?1,?2,'','')",
+            params![h.seq, h.uid],
+        )
+        .map_err(e)?;
+    }
+    Ok(())
+}
+
+pub(super) fn set_mode(t: &Transaction, m: Mode) -> DbResult<()> {
+    let was = mode(t)?;
+    if was == m {
+        return Ok(());
+    }
+    quietly(t, |t| {
+        match m {
+            Mode::Alone => {
+                start_at(t, Head::default())?;
+                t.execute("DELETE FROM outbox", []).map_err(e)?;
+                if was == Mode::Follows {
+                    // The cluster it left has a DHCP server, and this copy says "on".
+                    t.execute(
+                        "INSERT OR REPLACE INTO config(key,value) VALUES('dhcp_mode','off')",
+                        [],
+                    )
+                    .map_err(e)?;
+                }
+            }
+            // What changed while nobody wrote it down is in no journal: a number no server has seen.
+            Mode::Leads if was == Mode::Alone => {
+                let uid: i64 = t
+                    .query_row("SELECT random()|1", [], |r| r.get(0))
+                    .map_err(e)?;
+                start_at(t, Head { seq: 1, uid })?;
+            }
+            Mode::Follows if was == Mode::Alone => start_at(t, Head::default())?,
+            _ => {}
+        }
+        t.execute("UPDATE repl SET mode=?1", [m as i64])
+            .map(|_| ())
+            .map_err(e)
+    })
+}
+
+/// The changes after `after`.
+pub(super) fn changes(c: &Connection, after: Head) -> DbResult<Changes> {
+    let head = head(c)?;
+    if after == head {
+        return Ok(Changes::None);
+    }
+    let known: Option<i64> = c
+        .query_row(
+            "SELECT seq FROM journal WHERE seq=?1 AND uid=?2",
+            params![after.seq, after.uid],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(e)?;
+    if known.is_none() {
+        return Ok(Changes::Copy);
+    }
+    let mut s = c
+        .prepare_cached(
+            "SELECT seq,uid,tbl,key,row FROM journal WHERE seq>?1 ORDER BY seq LIMIT ?2",
+        )
+        .map_err(e)?;
+    let mut rows = s.query(params![after.seq, BATCH as i64]).map_err(e)?;
+    let (mut out, mut bytes) = (Vec::new(), 0);
+    while let Some(r) = rows.next().map_err(e)? {
+        let row: Option<String> = r.get(4).map_err(e)?;
+        bytes += row.as_ref().map_or(0, String::len);
+        if bytes > BATCH_BYTES && !out.is_empty() {
+            break;
+        }
+        out.push(Entry {
+            seq: r.get(0).map_err(e)?,
+            uid: r.get(1).map_err(e)?,
+            tbl: r.get(2).map_err(e)?,
+            key: r.get(3).map_err(e)?,
+            row: row
+                .map(|r| serde_json::from_str(&r))
+                .transpose()
+                .map_err(|e| e.to_string())?,
+        });
+    }
+    Ok(Changes::Next(out))
+}
+
+pub(super) fn dump(t: &Transaction) -> DbResult<Dump> {
+    let mut tables = Vec::new();
+    for (name, _) in TABLES {
+        let only = match name {
+            "config" => format!(" WHERE {}", keys::sql("key")),
+            _ => String::new(),
+        };
+        let sql = format!(
+            "SELECT {} FROM {name}{only}",
+            json_of(&columns(t, name)?, "")
+        );
+        let mut s = t.prepare(&sql).map_err(e)?;
+        let rows = s
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(e)?
+            .map(|r| serde_json::from_str(&r.map_err(e)?).map_err(|e| e.to_string()))
+            .collect::<DbResult<Vec<Cells>>>()?;
+        tables.push((name.to_string(), rows));
+    }
+    Ok(Dump {
+        head: head(t)?,
+        tables,
+    })
+}
+
+fn cell(v: &Value) -> types::Value {
+    match v {
+        Value::Null => types::Value::Null,
+        Value::Bool(b) => types::Value::Integer(i64::from(*b)),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => types::Value::Integer(i),
+            None => types::Value::Real(n.as_f64().unwrap_or_default()),
+        },
+        Value::String(s) => types::Value::Text(s.clone()),
+        other => types::Value::Text(other.to_string()),
+    }
+}
+
+/// `row` into `tbl`, over the one with its key. A column this server's version does not have is left out.
+fn put(t: &Transaction, tbl: &str, key: &str, row: &Cells) -> DbResult<()> {
+    let have = columns(t, tbl)?;
+    let cols: Vec<&String> = row.keys().filter(|c| have.contains(c)).collect();
+    let names: Vec<String> = cols.iter().map(|c| format!("\"{c}\"")).collect();
+    let marks: Vec<String> = (1..=cols.len()).map(|i| format!("?{i}")).collect();
+    let set: Vec<String> = names.iter().map(|c| format!("{c}=excluded.{c}")).collect();
+    t.prepare_cached(&format!(
+        "INSERT INTO {tbl}({}) VALUES({}) ON CONFLICT({key}) DO UPDATE SET {}",
+        names.join(","),
+        marks.join(","),
+        set.join(",")
+    ))
+    .and_then(|mut s| s.execute(params_from_iter(cols.iter().map(|c| cell(&row[*c])))))
+    .map(|_| ())
+    .map_err(e)
+}
+
+/// The table and its key, when the primary's rows of it are taken (a later version may have more tables). Another
+/// server's own settings never are.
+fn table(tbl: &str, key: &str) -> Option<(&'static str, &'static str)> {
+    if tbl == "config" && keys::kind(key) == Some(keys::Kind::Server) {
+        tracing::warn!("cluster: {key:?} is a server's own setting: not taken from the primary");
+        return None;
+    }
+    TABLES.into_iter().find(|(t, _)| *t == tbl)
+}
+
+fn follows(t: &Transaction) -> DbResult<()> {
+    match mode(t)? {
+        Mode::Follows => Ok(()),
+        _ => Err("this server is not a secondary".into()),
+    }
+}
+
+/// `f`, which may change the accounts: the sessions of those that are gone or have another password end with it.
+fn accounts(t: &Transaction, f: impl FnOnce() -> DbResult<()>) -> DbResult<()> {
+    let of = || -> DbResult<Vec<(String, Value)>> {
+        let all: Vec<Value> =
+            serde_json::from_str(&config(t, "users")?.unwrap_or_default()).unwrap_or_default();
+        Ok(all
+            .into_iter()
+            .map(|u| {
+                (
+                    u["name"].as_str().unwrap_or("").to_string(),
+                    u["pw"].clone(),
+                )
+            })
+            .collect())
+    };
+    let before = of()?;
+    f()?;
+    let now = of()?;
+    for (name, _) in before.iter().filter(|u| !now.contains(u)) {
+        t.execute("DELETE FROM sessions WHERE user=?1", [name])
+            .map_err(e)?;
+    }
+    Ok(())
+}
+
+/// The primary's next changes, in order and without a gap, or none of them.
+pub(super) fn apply(t: &Transaction, list: &[Entry]) -> DbResult<()> {
+    follows(t)?;
+    let mut at = head(t)?.seq;
+    quietly(t, |t| {
+        t.execute_batch("PRAGMA defer_foreign_keys=ON").map_err(e)?;
+        accounts(t, || {
+            for x in list {
+                if x.seq != at + 1 {
+                    return Err(format!("change {} does not follow {at}", x.seq));
+                }
+                at = x.seq;
+                if let Some((tbl, key)) = table(&x.tbl, &x.key) {
+                    match &x.row {
+                        Some(row) => put(t, tbl, key, row)?,
+                        None => {
+                            t.execute(&format!("DELETE FROM {tbl} WHERE {key}=?1"), [&x.key])
+                                .map_err(e)?;
+                        }
+                    }
+                }
+                let row = x
+                    .row
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                t.execute(
+                    "INSERT INTO journal(seq,uid,tbl,key,row) VALUES(?1,?2,?3,?4,?5)",
+                    params![x.seq, x.uid, x.tbl, x.key, row],
+                )
+                .map_err(e)?;
+                t.execute("UPDATE repl SET seq=?1, uid=?2", params![x.seq, x.uid])
+                    .map_err(e)?;
+            }
+            again(t)
+        })
+    })
+}
+
+/// All shared data replaced by the primary's.
+pub(super) fn replace(t: &Transaction, d: &Dump) -> DbResult<()> {
+    follows(t)?;
+    quietly(t, |t| {
+        t.execute_batch("PRAGMA defer_foreign_keys=ON").map_err(e)?;
+        accounts(t, || {
+            for (name, _) in TABLES {
+                let only = match name {
+                    "config" => format!(" WHERE {}", keys::sql("key")),
+                    _ => String::new(),
+                };
+                t.execute(&format!("DELETE FROM {name}{only}"), [])
+                    .map_err(e)?;
+            }
+            for (name, rows) in &d.tables {
+                for row in rows {
+                    let key = row.get("key").and_then(Value::as_str).unwrap_or("");
+                    if let Some((tbl, k)) = table(name, key) {
+                        put(t, tbl, k, row)?;
+                    }
+                }
+            }
+            start_at(t, d.head)?;
+            again(t)
+        })
+    })
+}
+
+pub(super) fn trim(c: &Connection, keep: i64, bytes: i64) -> DbResult<()> {
+    c.execute(
+        "DELETE FROM journal WHERE seq <= (SELECT MAX(seq) FROM (SELECT seq, ROW_NUMBER() OVER w AS n,
+         SUM(LENGTH(COALESCE(row,''))) OVER w AS size FROM journal WINDOW w AS (ORDER BY seq DESC))
+         WHERE n>?1 OR (size>?2 AND n>1))",
+        params![keep, bytes],
+    )
+    .map(|_| ())
+    .map_err(e)
+}
+
+pub(super) fn trim_usual(c: &Connection) -> DbResult<()> {
+    trim(c, KEEP, KEEP_BYTES)
+}
+
+// ---------- reports ----------
+
+/// Kept for the primary.
+pub(super) fn queue(t: &Transaction, r: &Report) -> DbResult<()> {
+    let json = serde_json::to_string(r).map_err(|e| e.to_string())?;
+    // A new number, not the old one: `outbox_done` must not take it for the one that was sent.
+    t.execute("DELETE FROM outbox WHERE what=?1", [r.what()])
+        .map_err(e)?;
+    t.execute(
+        "INSERT INTO outbox(what,report) VALUES(?1,?2)",
+        [&r.what(), &json],
+    )
+    .map(|_| ())
+    .map_err(e)
+}
+
+/// The oldest waiting reports, and the number of the last of them.
+pub(super) fn outbox(c: &Connection, max_bytes: usize) -> DbResult<(i64, Vec<Report>)> {
+    let mut s = c
+        .prepare_cached("SELECT id,report FROM outbox ORDER BY id LIMIT ?1")
+        .map_err(e)?;
+    let mut rows = s.query([BATCH as i64]).map_err(e)?;
+    let (mut last, mut out, mut bytes) = (0, Vec::new(), 0);
+    while let Some(r) = rows.next().map_err(e)? {
+        let json: String = r.get(1).map_err(e)?;
+        bytes += json.len();
+        if bytes > max_bytes && last > 0 {
+            break;
+        }
+        last = r.get(0).map_err(e)?;
+        match serde_json::from_str(&json) {
+            Ok(r) => out.push(r),
+            Err(e) => tracing::warn!("cluster: a waiting report cannot be read: {e}"),
+        }
+    }
+    Ok((last, out))
+}
+
+/// The reports that still wait, on top of the data that was just copied.
+fn again(t: &Transaction) -> DbResult<()> {
+    let all: Vec<String> = {
+        let mut s = t
+            .prepare_cached("SELECT report FROM outbox ORDER BY id")
+            .map_err(e)?;
+        let r = s.query_map([], |r| r.get(0)).map_err(e)?;
+        r.collect::<Result<_, _>>().map_err(e)?
+    };
+    for r in all.iter().filter_map(|r| serde_json::from_str(r).ok()) {
+        take(t, &r)?;
+    }
+    Ok(())
+}
+
+/// A report from another server, or an own one on top of newer data: it counts only when it is the newer of the two.
+pub(super) fn take(t: &Transaction, r: &Report) -> DbResult<()> {
+    let run = |sql: &str, p: &[&dyn rusqlite::ToSql]| {
+        t.prepare_cached(sql)
+            .and_then(|mut s| s.execute(p))
+            .map(|_| ())
+            .map_err(e)
+    };
+    match r {
+        Report::Lease {
+            mac,
+            ip,
+            hostname,
+            expires,
+        } => run(
+            "INSERT INTO leases(mac,ip,hostname,expires) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(mac) DO UPDATE SET ip=COALESCE(excluded.ip,ip),
+               hostname=COALESCE(excluded.hostname,hostname), expires=excluded.expires
+             WHERE excluded.expires >= expires",
+            params![mac, ip, hostname, expires],
+        ),
+        Report::Released { mac, ip, expires } => run(
+            "DELETE FROM leases WHERE mac=?1 AND ip IS ?2 AND expires <= ?3",
+            params![mac, ip, expires],
+        ),
+        Report::Hardware { mac, hwids, seen } => run(
+            "INSERT INTO machine_hw(mac,hwids,seen) VALUES(?1,?2,?3)
+             ON CONFLICT(mac) DO UPDATE SET hwids=excluded.hwids, seen=excluded.seen WHERE excluded.seen >= seen",
+            params![mac, hwids, seen],
+        ),
+        Report::License { mac, generation } => run(
+            "UPDATE machines SET license_state='sent' WHERE mac=?1 AND license_gen=?2 AND license_state='armed'",
+            params![mac, generation],
+        ),
+        Report::LicenseResult {
+            mac,
+            generation,
+            text,
+        } => run(
+            "UPDATE machines SET license_result=?3 WHERE mac=?1 AND license_gen=?2 AND license_state IS NOT NULL",
+            params![mac, generation, text],
+        ),
+        Report::OnceUsed { machine, until } => {
+            let mut all: Cells =
+                serde_json::from_str(&config(t, "boot_once")?.unwrap_or_default()).unwrap_or_default();
+            let id = machine.to_string();
+            if all.get(&id).and_then(|o| o["until"].as_u64()) != Some(*until) {
+                return Ok(());
+            }
+            all.remove(&id);
+            set(t, "boot_once", &Value::Object(all).to_string())
+        }
+        Report::Config { key, value } => {
+            if !keys::by_pc(key) || !registered(t, key)? {
+                return Ok(());
+            }
+            match newer(key, config(t, key)?.as_deref(), value) {
+                Some(v) => set(t, key, &v),
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+fn config(t: &Transaction, key: &str) -> DbResult<Option<String>> {
+    t.prepare_cached("SELECT value FROM config WHERE key=?1")
+        .and_then(|mut s| s.query_row([key], |r| r.get(0)).optional())
+        .map_err(e)
+}
+
+pub(super) fn set(t: &Transaction, key: &str, value: &str) -> DbResult<()> {
+    t.prepare_cached(
+        "INSERT INTO config(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    )
+    .and_then(|mut s| s.execute([key, value]))
+    .map(|_| ())
+    .map_err(e)
+}
+
+/// The machine of a key "<what>:<mac>" is (still) in the list: one deleted on the primary leaves nothing behind.
+fn registered(t: &Transaction, key: &str) -> DbResult<bool> {
+    let mac = key.split_once(':').map_or("", |(_, m)| m);
+    t.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM machines WHERE REPLACE(LOWER(mac),'-',':')=REPLACE(LOWER(?1),'-',':'))",
+    )
+    .and_then(|mut s| s.query_row([mac], |r| r.get(0)))
+    .map_err(e)
+}
+
+/// What the reported `value` makes of the stored `cur`. None = nothing.
+fn newer(key: &str, cur: Option<&str>, value: &str) -> Option<String> {
+    let new: Value = serde_json::from_str(value).ok()?;
+    let mut old = cur
+        .and_then(|c| serde_json::from_str::<Value>(c).ok())
+        .unwrap_or_default();
+    let at = |v: &Value, f: &str| v[f].as_u64().unwrap_or(0);
+    let what = key.split(':').next().unwrap_or("");
+    match what {
+        // {key, made, delivered}
+        "agentkey" => {
+            let later = at(&new, "made") > at(&old, "made");
+            let delivered = new["key"] == old["key"] && !new["delivered"].is_null();
+            (new.is_object() && (old.is_null() || later || delivered)).then(|| value.to_string())
+        }
+        "inventory" => (at(&new, "at") >= at(&old, "at")).then(|| value.to_string()),
+        // {disks, seen} are the PC's; the rest is the administrator's choice.
+        "disks" => {
+            if at(&new, "seen") < at(&old, "seen") {
+                return None;
+            }
+            if !old.is_object() {
+                old = Value::Object(Map::new());
+            }
+            for f in ["disks", "seen"] {
+                old[f] = new[f].clone();
+            }
+            Some(old.to_string())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/db/repl.rs"]
+mod tests;
