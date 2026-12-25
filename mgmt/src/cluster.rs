@@ -1696,7 +1696,8 @@ async fn join_now(
         .await
         .map_err(|e| {
             bad(format!(
-                "no primary answers there ({e}) — is the address right, and is a code shown on it?"
+                "no primary answers there ({e}) — is the address right, is a code shown on it, and does the firewall \
+                 of both servers let port {PORT} through (Ubuntu: ufw allow {PORT})?"
             ))
         })?;
     let c = match a {
