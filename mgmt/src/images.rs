@@ -165,7 +165,17 @@ async fn delete(
         let mut freed = 0;
         if valid_name(&n) {
             crate::publish::unpublish(&st2, &n); // target, zram, tftp/ boot files (golden.vhdx)
-            let _ = crate::volumes::remove_tree(&crate::images_dir().join(&n)); // on another disk: there too
+            let dir = crate::images_dir().join(&n);
+            match crate::volumes::remove_tree(&dir) {
+                // on another disk: there too
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(ise(format!(
+                        "image '{n}' not deleted, its files cannot be removed: {}: {e}",
+                        dir.display()
+                    )));
+                }
+                _ => {}
+            }
             let _ = std::fs::remove_dir_all(crate::export::export_dir(&n));
             let _g = st2.versions_lock.lock();
             freed = crate::versions::delete_all(&n).unwrap_or(0);

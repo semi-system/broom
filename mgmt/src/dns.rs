@@ -354,7 +354,22 @@ async fn serve_udp(sock: tokio::net::UdpSocket, how: How) {
     }
 }
 
+/// A connection sends its question, and takes the answer, within this long.
+const TCP_WAIT: Duration = Duration::from_secs(10);
+
+/// One question on a connection. None: it is closed, or took longer than `wait`.
+async fn tcp_question(s: &mut (impl AsyncReadExt + Unpin), wait: Duration) -> Option<Vec<u8>> {
+    let read = async {
+        let mut q = vec![0u8; s.read_u16().await.ok()? as usize];
+        s.read_exact(&mut q).await.ok()?;
+        Some(q)
+    };
+    tokio::time::timeout(wait, read).await.ok()?
+}
+
 async fn serve_tcp(l: tokio::net::TcpListener, how: How) {
+    // A PC asks this way only what does not fit in a datagram.
+    let caps = crate::conncap::Caps::new("DNS", 32, 512);
     loop {
         let Ok((mut s, from)) = l.accept().await else {
             continue;
@@ -362,22 +377,21 @@ async fn serve_tcp(l: tokio::net::TcpListener, how: How) {
         let SocketAddr::V4(from4) = from else {
             continue;
         };
+        let Some(held) = caps.admit(from.ip()) else {
+            continue;
+        };
         let how = how.clone();
         tokio::spawn(async move {
+            let _held = held;
             // Messages one after the other on the connection; quiet for 10 s = closed.
-            while let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(10), s.read_u16()).await
-            {
-                let mut q = vec![0u8; n as usize];
-                if s.read_exact(&mut q).await.is_err() {
-                    return;
-                }
+            while let Some(q) = tcp_question(&mut s, TCP_WAIT).await {
                 let how = how.clone();
                 let Some(r) = reply(&q, *from4.ip(), |q| resolve_tcp(q, how)).await else {
                     return;
                 };
-                if s.write_all(&(r.len() as u16).to_be_bytes()).await.is_err()
-                    || s.write_all(&r).await.is_err()
-                {
+                let r = [&(r.len() as u16).to_be_bytes()[..], &r].concat();
+                let sent = tokio::time::timeout(TCP_WAIT, s.write_all(&r)).await;
+                if !matches!(sent, Ok(Ok(()))) {
                     return;
                 }
             }

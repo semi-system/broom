@@ -30,20 +30,10 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/vnc/rekey", post(rekey))
 }
 
-/// HMAC-SHA256 (the agent side is .NET's HMACSHA256).
-pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    use hmac::{KeyInit, Mac};
-    let mut m = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
-    m.update(msg);
-    m.finalize().into_bytes().into()
-}
-
 use crate::auth::hex;
-
-/// 64 hex digits → 32 bytes.
-fn unhex32(h: &str) -> Option<[u8; 32]> {
-    blake3::Hash::from_hex(h).ok().map(|h| *h.as_bytes())
-}
+/// HMAC-SHA256: the agent side is .NET's HMACSHA256.
+pub(crate) use crate::pwproof::mac as hmac_sha256;
+use crate::pwproof::unhex32;
 
 /// A machine's agent key (config `agentkey:<mac>`).
 #[derive(Serialize, Deserialize, Default, Clone)]

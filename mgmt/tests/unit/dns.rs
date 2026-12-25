@@ -126,3 +126,13 @@ async fn replies() {
         "malformed: no answer"
     );
 }
+
+/// A question that never ends does not hold its connection for ever.
+#[tokio::test]
+async fn a_slow_question_over_tcp_is_given_up() {
+    let (mut pc, mut srv) = tokio::io::duplex(64);
+    pc.write_all(&[0, 3, 1, 2, 3, 0, 9, 1]).await.unwrap();
+    let wait = Duration::from_millis(50);
+    assert_eq!(tcp_question(&mut srv, wait).await, Some(vec![1, 2, 3]));
+    assert_eq!(tcp_question(&mut srv, wait).await, None);
+}

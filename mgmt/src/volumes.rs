@@ -134,15 +134,12 @@ pub fn create_on(
 pub fn remove_tree(p: &Path) -> std::io::Result<()> {
     match std::fs::read_link(p) {
         Ok(to) => {
-            let r = std::fs::remove_dir_all(&to);
-            std::fs::remove_file(p)?;
-            r.or_else(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Ok(())
-                } else {
-                    Err(e)
-                }
-            })
+            // The link last: without it nobody would find what could not be removed.
+            match std::fs::remove_dir_all(&to) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            std::fs::remove_file(p)
         }
         Err(_) => std::fs::remove_dir_all(p),
     }
@@ -643,6 +640,19 @@ fn move_blocking(st: &SharedState, kind: &str, name: &str, to: Option<&str>) -> 
     if volume_of(st, kind, name).as_deref() == to {
         return Err(format!("{kind} {name} is already there"));
     }
+    // Half a copy that a power cut left behind.
+    let part = |dest: &Path| dest.with_file_name(format!(".{name}.moving"));
+    for (_, _, dest) in &items {
+        match std::fs::remove_dir_all(part(dest)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", part(dest).display()));
+            }
+            _ => {}
+        }
+        if part(dest) != *dest && std::fs::symlink_metadata(dest).is_ok() {
+            return Err(format!("{} already exists", dest.display()));
+        }
+    }
     let mut seen = Default::default();
     let need = items
         .iter()
@@ -661,20 +671,21 @@ fn move_blocking(st: &SharedState, kind: &str, name: &str, to: Option<&str>) -> 
         ));
     }
     let mut links = HashMap::new();
-    for (_, real, dest) in &items {
-        if std::fs::symlink_metadata(dest).is_ok() {
-            return Err(format!("{} already exists", dest.display()));
+    let copied = items
+        .iter()
+        .try_for_each(|(_, real, dest)| copy_tree(real, &part(dest), &mut links));
+    if let Err(e) = copied {
+        for (_, _, dest) in &items {
+            let _ = std::fs::remove_dir_all(part(dest));
         }
-        if let Err(e) = copy_tree(real, dest, &mut links) {
-            let _ = std::fs::remove_dir_all(dest);
-            return Err(e);
-        }
+        return Err(e);
     }
     // Switch each place over (two renames: a path never points at half a copy), then the old copy goes.
     for (home, real, dest) in &items {
         let old = home.with_file_name(format!(".{name}.old"));
         let _ = std::fs::remove_file(&old);
         if dest_root.is_some() {
+            std::fs::rename(part(dest), dest).map_err(|e| format!("{}: {e}", dest.display()))?;
             let link = home.with_file_name(format!(".{name}.link"));
             let _ = std::fs::remove_file(&link);
             std::os::unix::fs::symlink(dest, &link).map_err(|e| e.to_string())?;

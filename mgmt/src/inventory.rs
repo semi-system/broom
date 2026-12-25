@@ -12,7 +12,10 @@ use axum::{
     response::IntoResponse,
     routing,
 };
+use parking_lot::Mutex;
 use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use crate::SharedState;
 use crate::api::{ApiError, ise};
@@ -31,8 +34,25 @@ fn key(mac: &str) -> String {
     format!("inventory:{}", mac.to_lowercase())
 }
 
+/// An agent reports at its start and every 30 minutes: more than one a minute only fills the database.
+const REPORT_S: u64 = 60;
+
+/// Machine `mac` may report at `now` (unix seconds); then that is noted.
+fn due(last: &mut HashMap<String, u64>, mac: &str, now: u64) -> bool {
+    if last.get(mac).is_some_and(|t| now.abs_diff(*t) < REPORT_S) {
+        return false;
+    }
+    last.retain(|_, t| now.abs_diff(*t) < REPORT_S);
+    last.insert(mac.to_string(), now);
+    true
+}
+
 /// The agent's report `text` for machine `mac`: checked, stamped with the time, kept. Blocking (a database write).
 pub fn store(st: &SharedState, mac: &str, text: &str) {
+    static LAST: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+    if !due(&mut LAST.lock(), mac, crate::now_secs()) {
+        return;
+    }
     if text.len() > MAX {
         tracing::warn!("inventory of {mac}: {} bytes, dropped", text.len());
         return;

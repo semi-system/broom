@@ -513,7 +513,8 @@ fn next_start_is_taken_once_and_own_choice_stays() {
             until: crate::now_secs() - 1,
         },
     )]);
-    super::store(&st, super::ONCE_KEY, &old).unwrap();
+    let old = serde_json::to_string(&old).unwrap();
+    st.db.set_config(super::ONCE_KEY, &old).unwrap();
     assert_eq!(super::take_once(&st, 9), None, "expired");
 
     let ubu = "/boot/diskless?golden=ubuntu";
@@ -554,4 +555,29 @@ fn the_menu_is_the_default() {
     );
     st.db.set_config(super::PC_MENU_KEY, "0").unwrap();
     assert!(super::back_to_menu(&st, "no").ends_with(&format!("{PAUSE}{ASK_AGAIN}")));
+}
+
+/// Two administrators choose for two machines at the same moment, while a third machine takes its next start.
+#[test]
+fn choices_made_at_the_same_moment_all_stay() {
+    let st = state();
+    super::set_once(&st, 1000, Some("capture")).unwrap();
+    let taken = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for t in 0..4i64 {
+            let (st, taken) = (&st, &taken);
+            s.spawn(move || {
+                for n in 0..25 {
+                    super::set_choice(st, t * 25 + n, Some("x")).unwrap();
+                    super::set_once(st, t * 25 + n, Some("shell")).unwrap();
+                }
+                if super::take_once(st, 1000).is_some() {
+                    taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    assert!((0..100).all(|id| super::choice_of(&st, id).is_some()));
+    assert!((0..100).all(|id| super::once_of(&st, id).is_some()));
+    assert_eq!(taken.into_inner(), 1, "one Capture");
 }

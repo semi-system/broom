@@ -371,27 +371,39 @@ pub(crate) fn same(a: &str, b: &str) -> bool {
     blake3::hash(a.as_bytes()) == blake3::hash(b.as_bytes())
 }
 
-/// Failed password tries per client IP: (failures, locked until unix secs).
-type Fails = HashMap<IpAddr, (u32, u64)>;
+/// Failed password tries per client IP and account: (failures, locked until unix secs). Per account too: somebody
+/// with an account of their own could else sign in to it after every four guesses at another one, and guess for ever.
+type Fails = HashMap<(IpAddr, String), (u32, u64)>;
 static FAILS: LazyLock<Mutex<Fails>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const FREE_TRIES: u32 = 5;
 const MAX_LOCK_SECS: u64 = 300;
+/// With more accounts and addresses than this, made-up names among them, the new ones of an address count as one.
+const FAILS_MAX: usize = 4096;
 
-/// Seconds `ip` must still wait before its next password try (0 = may try now).
-fn locked_for(f: &Fails, ip: IpAddr, now: u64) -> u64 {
-    f.get(&ip)
+/// Where the tries of `ip` at account `user` are counted.
+fn counted(f: &Fails, ip: IpAddr, user: &str) -> (IpAddr, String) {
+    let k = (ip, user.to_string());
+    match f.len() < FAILS_MAX || f.contains_key(&k) {
+        true => k,
+        false => (ip, String::new()),
+    }
+}
+
+/// Seconds `ip` must still wait before its next password try at account `user` (0 = may try now).
+fn locked_for(f: &Fails, ip: IpAddr, user: &str, now: u64) -> u64 {
+    f.get(&counted(f, ip, user))
         .map_or(0, |&(_, until)| until.saturating_sub(now))
 }
 
-/// Record one password check. Success forgets the IP; from the 5th failure on, each failure locks it for 1, 2, 4 …
-/// up to 300 s. Entries idle for 15 min are dropped, so the map stays small.
-fn record(f: &mut Fails, ip: IpAddr, ok: bool, now: u64) {
+/// Record one password check. Success forgets that account's; from the 5th failure on, each failure locks it for this
+/// IP for 1, 2, 4 … up to 300 s. Entries idle for 15 min are dropped, so the map stays small.
+fn record(f: &mut Fails, ip: IpAddr, user: &str, ok: bool, now: u64) {
     if ok {
-        f.remove(&ip);
+        f.remove(&(ip, user.to_string()));
         return;
     }
     f.retain(|_, &mut (_, until)| until + 900 > now);
-    let e = f.entry(ip).or_insert((0, now));
+    let e = f.entry(counted(f, ip, user)).or_insert((0, now));
     e.0 += 1;
     e.1 = now
         + if e.0 >= FREE_TRIES {
@@ -809,10 +821,6 @@ async fn hello(
     State(st): State<SharedState>,
     Json(b): Json<HelloBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let wait = locked_for(&FAILS.lock(), peer.ip(), now());
-    if wait > 0 {
-        return Err(too_many(wait));
-    }
     let all = users(&st);
     if all.is_empty() {
         return Err((StatusCode::CONFLICT, "not set up yet".into()));
@@ -823,6 +831,10 @@ async fn hello(
         || !b.cnonce.chars().all(|c| c.is_ascii_hexdigit())
     {
         return Err(crate::api::bad("bad hello"));
+    }
+    let wait = locked_for(&FAILS.lock(), peer.ip(), &user, now());
+    if wait > 0 {
+        return Err(too_many(wait));
     }
     let (salt, iter) = all.into_iter().find(|u| u.name == user).map_or_else(
         || (fake_salt(&user), crate::pwproof::ITER),
@@ -853,18 +865,20 @@ struct ProofBody {
     proof: String,
 }
 
-/// Handshake step 3 → 4: the account whose password made `b.proof` (throttled per IP, the handshake used up),
+/// Handshake step 3 → 4: the account whose password made `b.proof` (throttled per IP and account, the handshake used up),
 /// with the server's proof and the session key. Err 401 on a wrong password / unknown account / stale handshake.
 fn finish(
     st: &SharedState,
     ip: IpAddr,
     b: &ProofBody,
 ) -> Result<(User, String, [u8; 32]), ApiError> {
-    let wait = locked_for(&FAILS.lock(), ip, now());
+    let p = HANDSHAKES.lock().remove(&b.hs).filter(|p| p.until > now());
+    // "": a handshake that nobody began, or too long ago.
+    let user = p.as_ref().map_or("", |p| &p.user);
+    let wait = locked_for(&FAILS.lock(), ip, user, now());
     if wait > 0 {
         return Err(too_many(wait));
     }
-    let p = HANDSHAKES.lock().remove(&b.hs).filter(|p| p.until > now());
     let t = p
         .as_ref()
         .map(|p| crate::pwproof::transcript(&p.user, &p.cnonce, &p.snonce));
@@ -879,7 +893,7 @@ fn finish(
             crate::pwproof::session_key(&client, t),
         ))
     });
-    record(&mut FAILS.lock(), ip, got.is_some(), now());
+    record(&mut FAILS.lock(), ip, user, got.is_some(), now());
     got.ok_or_else(|| {
         tracing::warn!(
             "failed login as {:?} from {ip}",
