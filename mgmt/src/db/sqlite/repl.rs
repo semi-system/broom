@@ -1,4 +1,4 @@
-// db/repl.rs — the shared data of several servers (cluster.rs), as SQLite keeps it.
+// db/sqlite/repl.rs — a copy of the shared data on each of several servers (`Copies`), as SQLite keeps it.
 // - `repl` (one row): what this server is (Mode), and the number of its last change.
 // - `journal`: every change of a shared row, numbered. Triggers write it, in the transaction of the change itself, so no
 //   write can be forgotten; they are made from the tables' own columns, so no column can.
@@ -10,16 +10,10 @@
 // - Two that both were the primary for a while compare their journals (`meet`). What an administrator changed on the one
 //   that gives way is kept in `aside`, for the Servers page (`step_down`).
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter, types};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::sync::Notify;
 
-use super::{DbResult, keys};
-
-/// Something was written. Wakes who waits for the journal; it looks for itself.
-pub static CHANGED: Notify = Notify::const_new();
-/// A report waits in the outbox.
-pub static REPORTED: Notify = Notify::const_new();
+use crate::db::copies::*;
+use crate::db::{DbResult, keys};
 
 /// The shared tables and their keys.
 const TABLES: [(&str, &str); 6] = [
@@ -76,151 +70,6 @@ pub(super) const SCHEMA: &str = "
         report TEXT NOT NULL
     );
 ";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// In no cluster.
-    Alone = 0,
-    /// The primary: its changes are the ones that count.
-    Leads = 1,
-    /// A secondary.
-    Follows = 2,
-}
-
-/// The last change of a server's data. (0, 0) = it has no copy yet.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Head {
-    pub seq: i64,
-    pub uid: i64,
-}
-
-type Cells = Map<String, Value>;
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub seq: i64,
-    pub uid: i64,
-    pub tbl: String,
-    pub key: String,
-    /// None = deleted.
-    pub row: Option<Cells>,
-    #[serde(default)]
-    pub at: i64,
-    /// By a PC or Broom itself, not by an administrator.
-    #[serde(default)]
-    pub auto: bool,
-}
-
-/// What an administrator changed on this server while another one was the primary too.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Mine {
-    pub at: i64,
-    pub who: Option<String>,
-    pub tbl: String,
-    pub key: String,
-    /// As it was last on this server. None = deleted.
-    pub row: Option<Cells>,
-}
-
-/// Such changes that did not go to the other servers.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Aside {
-    pub id: i64,
-    pub at: i64,
-    /// The whole database as it was.
-    pub file: String,
-    pub list: Vec<Mine>,
-}
-
-/// This server's journal beside another one's.
-#[derive(Debug, PartialEq)]
-pub struct Met {
-    /// The last change both have.
-    pub common: Option<Head>,
-    /// Things an administrator changed here after it.
-    pub changes: usize,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Changes {
-    None,
-    Next(Vec<Entry>),
-    /// The journal does not go back to there, or it is another history.
-    Copy,
-}
-
-/// All shared data, and the change it is as of.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Dump {
-    pub head: Head,
-    pub tables: Vec<(String, Vec<Cells>)>,
-}
-
-/// What a PC told the server it is connected to, or got from it. Not an administrator's change.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum Report {
-    Lease {
-        mac: String,
-        ip: Option<String>,
-        hostname: Option<String>,
-        expires: i64,
-    },
-    Released {
-        mac: String,
-        ip: Option<String>,
-        expires: i64,
-    },
-    Hardware {
-        mac: String,
-        hwids: String,
-        seen: i64,
-    },
-    /// A key of keys::by_pc.
-    Config { key: String, value: String },
-    /// The key with this generation was handed out. `machine`: its id, when its network card was exchanged meanwhile.
-    License {
-        mac: String,
-        generation: i64,
-        #[serde(default)]
-        machine: Option<i64>,
-    },
-    LicenseResult {
-        mac: String,
-        generation: i64,
-        text: String,
-        #[serde(default)]
-        machine: Option<i64>,
-    },
-    /// The one-time boot that would have ended at `until`.
-    OnceUsed { machine: i64, until: u64 },
-}
-
-/// Reports as another server sent them. One that this version does not know (yet) is left out: it must not keep those
-/// behind it waiting until this server is updated.
-pub fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Report>, D::Error> {
-    let all = Vec::<Value>::deserialize(d)?;
-    let one = |v: Value| {
-        let what = v.as_object().and_then(|o| o.keys().next().cloned());
-        serde_json::from_value(v)
-            .inspect_err(|e| tracing::warn!("cluster: a report ({what:?}) is not understood: {e}"))
-            .ok()
-    };
-    Ok(all.into_iter().filter_map(one).collect())
-}
-
-impl Report {
-    fn what(&self) -> String {
-        match self {
-            Report::Lease { mac, .. } | Report::Released { mac, .. } => format!("lease {mac}"),
-            Report::Hardware { mac, .. } => format!("hardware {mac}"),
-            Report::Config { key, .. } => format!("config {key}"),
-            Report::License { mac, .. } => format!("license {mac}"),
-            Report::LicenseResult { mac, .. } => format!("result {mac}"),
-            Report::OnceUsed { machine, .. } => format!("once {machine}"),
-        }
-    }
-}
 
 fn e(err: rusqlite::Error) -> String {
     err.to_string()
@@ -1220,5 +1069,5 @@ fn newer(key: &str, cur: Option<&str>, value: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/db/repl.rs"]
+#[path = "../../../tests/unit/db/sqlite/repl.rs"]
 mod tests;

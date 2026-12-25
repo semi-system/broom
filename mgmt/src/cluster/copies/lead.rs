@@ -1,12 +1,16 @@
-// cluster/lead.rs — which server is the primary. Decisions only (`next`, `outcome`), from what the caller knows: no
-// sockets, no clock, no database. role.rs does what is decided here.
+// cluster/copies/lead.rs — which server is the primary, when each has a copy of the data of its own. Decisions only
+// (`next`, `outcome`), from what the caller knows: no sockets, no clock, no database. role.rs does what is decided here.
+// Nobody can be asked who it is, so a server that hears no primary becomes it, and two that were cut off from each other
+// both may. What they changed meanwhile is compared afterwards.
 // - A server that says it is the primary has a rank: its term, which each new primary raises, then its weight. Of two
 //   that hear each other the lower one gives way — after they compared what each changed meanwhile.
 // - A primary that has just started, or heard a later term, is in doubt: it says so to nobody, and changes nothing until
 //   it knows.
 use std::time::Duration;
 
-use super::beat::State;
+use crate::cluster::Live;
+use crate::cluster::beat::State;
+use crate::cluster::role::Do;
 
 /// No server says that it is the primary for this long: another one becomes it. A Broom that crashed is back by then.
 pub const PROMOTE: Duration = Duration::from_secs(30);
@@ -61,17 +65,42 @@ pub struct View {
     pub others: Vec<Other>,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Do {
-    Nothing,
-    /// Stop being the primary until this server knows more.
-    Doubt,
-    /// Be the primary again, with the same term.
-    Sure,
-    /// Become the primary, with this term.
-    Promote(u64),
-    /// That one is the primary: compare with it, then follow it or not (`outcome`).
-    Meet(String),
+/// What this server knows of the others. None = it is not in its own list. `lan`: View::lan.
+fn view(l: &Live, lan: Duration) -> Option<View> {
+    let (c, head) = (&l.cluster, super::head());
+    let others = c.others().map(|m| {
+        let b = l.peers.last(&m.id);
+        Other {
+            id: m.id.clone(),
+            weight: b.map_or(m.weight, |b| b.weight),
+            state: l.peers.state(&m.id),
+            claims: l.peers.claims(&m.id),
+            term: b.map_or(0, |b| b.term),
+            seq: b.map_or(0, |b| b.data.seq),
+            copy: b.is_some_and(|b| b.data.is_copy()),
+            quiet: l.peers.quiet(&m.id),
+            back: l.peers.back(&m.id),
+            failing: l.peers.failing(&m.id),
+        }
+    });
+    Some(View {
+        me: c.me.clone(),
+        weight: c.member(&c.me)?.weight,
+        primary: c.primary.clone(),
+        term: c.term,
+        sure: l.sure,
+        seq: head.seq,
+        copy: head.is_copy(),
+        lan,
+        met: l.peers.met(lan),
+        up: l.peers.up(),
+        others: others.collect(),
+    })
+}
+
+/// What to do now.
+pub fn decide(l: &Live, lan: Duration) -> Option<Do> {
+    Some(next(&view(l, lan)?))
 }
 
 pub fn next(v: &View) -> Do {
@@ -163,5 +192,5 @@ pub fn outcome(common: bool, mine: usize, theirs: usize, can: bool) -> Outcome {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/cluster/lead.rs"]
+#[path = "../../../tests/unit/cluster/copies/lead.rs"]
 mod tests;

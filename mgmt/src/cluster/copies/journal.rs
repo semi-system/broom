@@ -1,4 +1,5 @@
-// cluster/data.rs — every server of a cluster has the shared data (db/repl.rs keeps the journal it is copied with).
+// cluster/copies/journal.rs — every server of a cluster has the shared data: how the copies are kept equal (the database
+// keeps the journal for it, db/copies.rs).
 // - A secondary asks the primary for what follows its last change, again and again; the primary holds the question while
 //   there is nothing (link::HOLD). The next question says that the changes before it are on the secondary's disk.
 // - What PCs tell a secondary goes the other way, and comes back to all as a change like any other.
@@ -10,11 +11,15 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::beat::{Link, State};
-use super::link::{self, Answer, Ask, Identity};
-use super::{LIVE, PORT};
+use super::aside::free_file;
+use super::{Answer as Got, Ask as Data, Head, db};
 use crate::SharedState;
-use crate::db::{Changes, Entry, Head, repl};
+use crate::cluster::ask::{ask, blocking};
+use crate::cluster::beat::State;
+use crate::cluster::link::{self, Answer, Ask, Identity};
+use crate::cluster::state::Role;
+use crate::cluster::{self, LIVE, Live};
+use crate::db::copies::{CHANGED, Changes, Entry, REPORTED, Report};
 
 /// The longest an administrator waits for the secondaries.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -28,32 +33,22 @@ static HEAD: Mutex<Head> = Mutex::new(Head { seq: 0, uid: 0 });
 static ACKED: Mutex<Option<HashMap<String, Head>>> = Mutex::new(None);
 static ACK: Notify = Notify::const_new();
 
-pub(super) fn head() -> Head {
+pub(in crate::cluster) fn head() -> Head {
     *HEAD.lock()
 }
 
 /// Read the last change again.
-pub(super) fn note_head(st: &SharedState) {
-    match st.db.head() {
+pub(in crate::cluster) fn note_head(st: &SharedState) {
+    match super::last(st) {
         Ok(h) => *HEAD.lock() = h,
         Err(e) => tracing::error!("cluster: {e}"),
     }
 }
 
 /// Another cluster, or none.
-pub(super) fn reset() {
+pub(in crate::cluster) fn reset() {
     *ACKED.lock() = None;
     *HEAD.lock() = Head::default();
-}
-
-pub(super) async fn blocking<R: Send + 'static>(
-    st: &SharedState,
-    f: impl FnOnce(&SharedState) -> Result<R, String> + Send + 'static,
-) -> Result<R, String> {
-    let st = st.clone();
-    tokio::task::spawn_blocking(move || f(&st))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()))
 }
 
 // ---------- on the primary ----------
@@ -62,16 +57,16 @@ pub(super) async fn blocking<R: Send + 'static>(
 fn mine(id: &str) -> bool {
     LIVE.lock()
         .as_ref()
-        .is_some_and(|l| super::leads(l) && l.cluster.member(id).is_some())
+        .is_some_and(|l| cluster::leads(l) && l.cluster.member(id).is_some())
 }
 
 /// Another server is the primary: who has which change is not known yet.
-pub(super) fn nobody_has_it() {
+pub(in crate::cluster) fn nobody_has_it() {
     *ACKED.lock() = None;
 }
 
 /// Server `id` said that `h` is its last change.
-pub(super) fn has(id: &str, h: Head) -> bool {
+pub(in crate::cluster) fn has(id: &str, h: Head) -> bool {
     ACKED.lock().as_ref().and_then(|a| a.get(id)) == Some(&h)
 }
 
@@ -86,25 +81,25 @@ fn acked(id: &str, h: Head) {
 }
 
 /// Server `id` has everything up to `after`: what follows, held until there is something.
-pub(super) async fn changes(st: SharedState, id: String, after: Head) -> Answer {
+pub(in crate::cluster) async fn changes(st: SharedState, id: String, after: Head) -> Answer {
     let end = Instant::now() + link::HOLD;
     let no = |why: String| Answer::No { why };
     let mut first = true;
     loop {
-        let woke = repl::CHANGED.notified();
+        let woke = CHANGED.notified();
         tokio::pin!(woke);
         woke.as_mut().enable(); // from here on, before looking: a change in between is not missed
         if !mine(&id) {
             let g = LIVE.lock();
-            let c = g.as_ref().map(|l| super::not_member(&l.cluster, &id));
-            return c.unwrap_or_else(|| no(super::NOT_IN.into()));
+            let c = g.as_ref().map(|l| cluster::not_member(&l.cluster, &id));
+            return c.unwrap_or_else(|| no(cluster::NOT_IN.into()));
         }
-        match blocking(&st, move |st| st.db.changes(after)).await {
+        match blocking(&st, move |st| db(st)?.changes(after)).await {
             Ok(Changes::Copy) => {
                 acked(&id, Head::default());
                 tracing::info!("cluster: server {id} gets a full copy of the data");
-                return match blocking(&st, |st| st.db.dump()).await {
-                    Ok(d) => Answer::Copy(d),
+                return match blocking(&st, |st| db(st)?.dump()).await {
+                    Ok(d) => Answer::Copies(Got::Copy(d)),
                     Err(e) => no(e),
                 };
             }
@@ -113,7 +108,7 @@ pub(super) async fn changes(st: SharedState, id: String, after: Head) -> Answer 
                     acked(&id, after);
                 }
                 match r {
-                    Ok(Changes::Next(l)) => return Answer::Changes(l),
+                    Ok(Changes::Next(l)) => return Answer::Copies(Got::Changes(l)),
                     Ok(_) => {}
                     Err(e) => return no(e),
                 }
@@ -121,23 +116,23 @@ pub(super) async fn changes(st: SharedState, id: String, after: Head) -> Answer 
         }
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Answer::Changes(Vec::new());
+            return Answer::Copies(Got::Changes(Vec::new()));
         }
         let _ = tokio::time::timeout(left.min(Duration::from_secs(1)), woke).await;
     }
 }
 
 /// What PCs told another server. One that cannot be stored does not keep the others waiting.
-pub(super) async fn reports(st: SharedState, list: Vec<repl::Report>) -> Answer {
+pub(in crate::cluster) async fn reports(st: SharedState, list: Vec<Report>) -> Answer {
     let r = blocking(&st, move |st| {
-        let Err(all) = st.db.take_reports(&list) else {
+        let db = db(st)?;
+        let Err(all) = db.take_reports(&list) else {
             return Ok(());
         };
         let bad = list
             .iter()
             .filter(|r| {
-                st.db
-                    .take_reports(std::slice::from_ref(r))
+                db.take_reports(std::slice::from_ref(r))
                     .inspect_err(|e| tracing::warn!("cluster: a report is dropped ({e}): {r:?}"))
                     .is_err()
             })
@@ -153,7 +148,8 @@ pub(super) async fn reports(st: SharedState, list: Vec<repl::Report>) -> Answer 
 
 /// The last change, when others have to follow it.
 pub(crate) fn before_change(st: &SharedState) -> Option<Head> {
-    super::leads_others().then(|| st.db.head().ok()).flatten()
+    let last = || super::last(st).ok();
+    cluster::leads_others().then(last).flatten()
 }
 
 /// After a request that may have changed something since `before`: wait until every live secondary has it, but not for
@@ -161,11 +157,12 @@ pub(crate) fn before_change(st: &SharedState) -> Option<Head> {
 /// `who` made the request: the changes are noted as this account's.
 pub(crate) async fn settle(st: &SharedState, before: Option<Head>, who: &str) {
     let Some(before) = before else { return };
-    let Ok(now) = st.db.head() else { return };
+    let Ok(now) = super::last(st) else { return };
     if now == before {
         return;
     }
-    if let Err(e) = st.db.name_changes(before.seq, now.seq, who) {
+    let named = db(st).and_then(|d| d.name_changes(before.seq, now.seq, who));
+    if let Err(e) = named {
         tracing::error!("cluster: {e}");
     }
     let all = async {
@@ -201,7 +198,7 @@ fn have(h: Head) -> bool {
 
 /// How far the data of server `id` is behind the primary's, as this server knows it: Some(n) = n changes,
 /// Some(-1) = it is getting a full copy, None = not known.
-pub(super) fn behind(l: &super::Live, own: Head, id: &str) -> Option<i64> {
+pub(in crate::cluster) fn behind(l: &Live, own: Head, id: &str) -> Option<i64> {
     let c = &l.cluster;
     let lead = |id: &str| match id == c.me {
         true => Some(own),
@@ -213,8 +210,8 @@ pub(super) fn behind(l: &super::Live, own: Head, id: &str) -> Option<i64> {
     }
     let has = match c.role() {
         // What it confirmed, not what it says every second.
-        super::Role::Primary => ACKED.lock().as_ref()?.get(id).copied()?,
-        super::Role::Secondary => lead(id)?,
+        Role::Primary => ACKED.lock().as_ref()?.get(id).copied()?,
+        Role::Secondary => lead(id)?,
     };
     match has.uid {
         0 => Some(-1),
@@ -225,7 +222,7 @@ pub(super) fn behind(l: &super::Live, own: Head, id: &str) -> Option<i64> {
 // ---------- on a secondary ----------
 
 /// Keep this server's data equal to the primary's, for ever.
-pub(super) async fn pull(st: SharedState, me: Arc<Identity>) {
+pub(in crate::cluster) async fn pull(st: SharedState, me: Arc<Identity>) {
     let (mut whole, mut told) = (false, false);
     loop {
         let r = next(&st, &me, whole).await;
@@ -268,30 +265,30 @@ enum Wrong {
 
 /// One question to the primary, and its answer stored. `whole`: all of it, not only what is new.
 async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong> {
-    let own = blocking(st, |st| st.db.head())
+    let own = blocking(st, |st| db(st)?.head())
         .await
         .map_err(Wrong::Unreachable)?;
     let after = if whole { Head::default() } else { own };
-    let keys = match ask(me, || Ask::Changes(after))
+    let keys = match ask(me, || Ask::Copies(Data::Changes(after)))
         .await
         .map_err(Wrong::Unreachable)?
         .0
     {
-        Answer::Changes(l) if l.is_empty() => return Ok(()),
-        Answer::Changes(l) => blocking(st, move |st| {
-            st.db.apply(&l)?;
+        Answer::Copies(Got::Changes(l)) if l.is_empty() => return Ok(()),
+        Answer::Copies(Got::Changes(l)) => blocking(st, move |st| {
+            db(st)?.apply(&l)?;
             note_head(st);
             Ok(keys_of(&l))
         })
         .await
         .map_err(Wrong::Stored)?,
-        Answer::Copy(d) => {
+        Answer::Copies(Got::Copy(d)) => {
             // Not without that: it would be lost.
             if own.uid != 0 {
                 keep_own(st, me).await?;
             }
             blocking(st, move |st| {
-                st.db.replace(&d)?;
+                db(st)?.replace(&d)?;
                 note_head(st);
                 Ok(())
             })
@@ -312,7 +309,9 @@ async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong>
 /// that primary took the role without what the one before had changed last, and this server knows it. It must not be
 /// lost without a word.
 async fn keep_own(st: &SharedState, me: &Identity) -> Result<(), Wrong> {
-    let trail = blocking(st, |st| st.db.trail()).await.map_err(Wrong::Own)?;
+    let trail = blocking(st, |st| db(st)?.trail())
+        .await
+        .map_err(Wrong::Own)?;
     let disks = Vec::new();
     let seal = None;
     let met = ask(me, || Ask::Meet { trail, disks, seal }).await;
@@ -323,12 +322,12 @@ async fn keep_own(st: &SharedState, me: &Identity) -> Result<(), Wrong> {
     // None: it was away for so long that nobody can tell.
     let Some(common) = common else { return Ok(()) };
     let n = blocking(st, move |st| {
-        if st.db.own_changes(Some(common))?.is_empty() {
+        if db(st)?.own_changes(Some(common))?.is_empty() {
             return Ok(0);
         }
-        let file = super::free_file("set-aside");
+        let file = free_file("set-aside");
         let copy = crate::home().join(&file);
-        let n = (st.db.backup(&copy)).and_then(|_| st.db.keep_aside(common, &file));
+        let n = (db(st)?.backup(&copy)).and_then(|_| db(st)?.keep_aside(common, &file));
         if !n.as_ref().is_ok_and(|n| *n > 0) {
             let _ = std::fs::remove_file(&copy); // it is in a list already, or tried again
         }
@@ -364,20 +363,20 @@ async fn came(st: &SharedState, keys: Option<&[String]>) {
     // between the old listeners and the new ones.
     if any(|k| k.starts_with("dhcp_") || k.starts_with("dns_") || k == "ipxe_signed") {
         let st = st.clone();
-        let _ = tokio::spawn(async move { super::restart_net(&st).await }).await;
+        let _ = tokio::spawn(async move { cluster::restart_net(&st).await }).await;
     }
 }
 
 /// What PCs tell this server, to the primary, for ever. It waits on this server's disk while there is none.
-pub(super) async fn report(st: SharedState, me: Arc<Identity>) {
+pub(in crate::cluster) async fn report(st: SharedState, me: Arc<Identity>) {
     loop {
         let r: Result<bool, String> = async {
-            let (upto, list) = blocking(&st, |st| st.db.outbox(REPORTS)).await?;
+            let (upto, list) = blocking(&st, |st| db(st)?.outbox(REPORTS)).await?;
             if upto == 0 {
                 return Ok(false);
             }
-            match ask(&me, || Ask::Reports(list)).await?.0 {
-                Answer::Ok => blocking(&st, move |st| st.db.outbox_done(upto)).await?,
+            match ask(&me, || Ask::Copies(Data::Reports(list))).await?.0 {
+                Answer::Ok => blocking(&st, move |st| db(st)?.outbox_done(upto)).await?,
                 a => return Err(format!("{a:?}")),
             }
             Ok(true)
@@ -386,8 +385,7 @@ pub(super) async fn report(st: SharedState, me: Arc<Identity>) {
         match r {
             Ok(true) => {}
             Ok(false) => {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), repl::REPORTED.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), REPORTED.notified()).await;
             }
             Err(e) => {
                 tracing::debug!("cluster: reports: {e}");
@@ -395,67 +393,4 @@ pub(super) async fn report(st: SharedState, me: Arc<Identity>) {
             }
         }
     }
-}
-
-/// Ask the primary (`ask_member`).
-pub(super) async fn ask(
-    me: &Identity,
-    what: impl FnOnce() -> Ask,
-) -> Result<(Answer, bool), String> {
-    let p = {
-        let g = LIVE.lock();
-        let c = &g.as_ref().ok_or(super::NOT_IN)?.cluster;
-        if c.role() == super::Role::Primary {
-            return Err("this server is the primary".into());
-        }
-        c.primary.clone()
-    };
-    ask_member(me, &p, what).await
-}
-
-/// Ask server `id`, at the first of its addresses that answers. → its answer, and whether it came over the direct
-/// cable.
-pub(super) async fn ask_member(
-    me: &Identity,
-    id: &str,
-    what: impl FnOnce() -> Ask,
-) -> Result<(Answer, bool), String> {
-    let (pin, to, cable) = {
-        let g = LIVE.lock();
-        let l = g.as_ref().ok_or(super::NOT_IN)?;
-        let (pin, to) = super::member_at(l, id).ok_or("that server is not in the list")?;
-        (pin, to, l.cluster.member(id).and_then(|m| m.link))
-    };
-    let what = what();
-    let mut wrong = String::new();
-    for a in to {
-        let ask = what.clone();
-        match link::call(me, (a, PORT).into(), Some(pin), |_| ask).await {
-            Ok((answer, _)) => return Ok((answer, Some(a) == cable)),
-            Err(e) => wrong = e,
-        }
-    }
-    Err(wrong)
-}
-
-/// The addresses of server `m` as seen from here, the best first: the direct cable while it is heard there, where its
-/// packets say it is, where the list says it is, the direct cable all the same.
-pub(super) fn addresses(l: &super::Live, m: &super::Member) -> Vec<std::net::Ipv4Addr> {
-    let own_link = l.cluster.member(&l.cluster.me).and_then(|x| x.link);
-    let direct = m.link.filter(|_| own_link.is_some());
-    let mut to = Vec::new();
-    for a in [
-        direct.filter(|_| l.peers.over(&m.id, Link::Direct)),
-        l.peers.last(&m.id).map(|b| b.addr),
-        Some(m.addr),
-        direct,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !to.contains(&a) {
-            to.push(a);
-        }
-    }
-    to
 }

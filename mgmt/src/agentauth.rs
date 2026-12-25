@@ -54,7 +54,7 @@ struct KeyRec {
     /// Unix time its stage got it; None = waiting for the next boot.
     #[serde(default)]
     delivered: Option<u64>,
-    /// How many keys the machine had before: of two servers' keys the higher one counts (db/repl.rs `newer`).
+    /// How many keys the machine had before: of two servers' keys the higher one counts (db/sqlite/repl.rs `newer`).
     #[serde(default)]
     n: u64,
 }

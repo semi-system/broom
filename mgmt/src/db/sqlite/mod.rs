@@ -1,10 +1,12 @@
-// db/sqlite.rs — SQLite driver (rusqlite, bundled). The only place with SQL.
+// db/sqlite/ — SQLite driver (rusqlite, bundled). The only place with SQL. repl.rs: the copies on several servers.
 // One Mutex<Connection> — admin + DHCP load is a few queries/second at most; a pool
 // (r2d2) only if there are ever many concurrent writers.
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
-use super::repl::{self, Aside, Changes, Dump, Entry, Head, Met, Mine, Mode, Report};
+mod repl;
+
+use super::copies::*;
 use super::{BenchRow, Db, DbResult, Driver, Image, Lease, Machine, NewImage, keys};
 
 /// Newline-separated list column → items (empty lines dropped).
@@ -219,7 +221,7 @@ impl Drop for Held<'_> {
         let changed = self.total_changes() != self.before;
         self.c = None;
         if changed {
-            repl::CHANGED.notify_waiters();
+            CHANGED.notify_waiters();
         }
     }
 }
@@ -318,7 +320,7 @@ impl Sqlite {
         drop(c);
         let (r, waits) = r?;
         if waits {
-            repl::REPORTED.notify_one();
+            REPORTED.notify_one();
         }
         Ok(r)
     }
@@ -920,6 +922,25 @@ impl Db for Sqlite {
         Ok(old + over)
     }
 
+    fn once_used(&self, machine: i64, until: u64) -> DbResult<()> {
+        let r = Report::OnceUsed { machine, until };
+        self.reported(false, |t| {
+            repl::take(t, &r)?;
+            Ok(((), Some(r)))
+        })
+    }
+
+    /// On a secondary only its own ones.
+    fn may_set(&self, key: &str) -> bool {
+        self.mode() != Mode::Follows || keys::kind(key) == Some(keys::Kind::Server)
+    }
+
+    fn copies(&self) -> Option<&dyn Copies> {
+        Some(self)
+    }
+}
+
+impl Copies for Sqlite {
     fn mode(&self) -> Mode {
         repl::mode(&self.c()).unwrap_or_else(|err| {
             tracing::error!("database: {err}");
@@ -1015,14 +1036,6 @@ impl Db for Sqlite {
         self.tx(|t| repl::by_itself(t, |t| list.iter().try_for_each(|r| repl::take(t, r))))
     }
 
-    fn once_used(&self, machine: i64, until: u64) -> DbResult<()> {
-        let r = Report::OnceUsed { machine, until };
-        self.reported(false, |t| {
-            repl::take(t, &r)?;
-            Ok(((), Some(r)))
-        })
-    }
-
     fn backup(&self, to: &std::path::Path) -> DbResult<()> {
         let path = to.to_string_lossy();
         // SQLite writes into an empty file: made here, so that nobody else can read it.
@@ -1050,5 +1063,5 @@ fn bench_row(r: &Row) -> rusqlite::Result<BenchRow> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/db/sqlite.rs"]
+#[path = "../../../tests/unit/db/sqlite/mod.rs"]
 mod tests;

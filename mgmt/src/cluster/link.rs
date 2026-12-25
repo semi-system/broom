@@ -14,11 +14,11 @@ use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
+use super::copies::{self, Head, Trail};
 use super::copy::{self, Mine, Part};
 use super::files::{Have, Item, Kind, What};
 use super::seal::Seal;
 use super::state::List;
-use crate::db::{Dump, Entry, Head, Report};
 use crate::vnc::Screen;
 
 /// Longest request of a caller that is not in the cluster (yet): any host of the LAN can be one.
@@ -99,10 +99,8 @@ pub enum Ask {
     Seal,
     /// The caller leaves the cluster.
     Leave,
-    /// What follows this change of the shared data: the last one the caller has.
-    Changes(Head),
-    /// What PCs told the caller.
-    Reports(#[serde(deserialize_with = "crate::db::repl::known")] Vec<Report>),
+    /// About the copies of the shared data.
+    Copies(copies::Ask),
     /// The disks and images the primary has; `have`: what the caller has.
     Things { have: Vec<Have> },
     /// A piece of one file of them.
@@ -122,7 +120,7 @@ pub enum Ask {
     },
     /// From a primary to one of a higher rank: the numbers of its journal, to be compared.
     Meet {
-        trail: Vec<(i64, i64)>,
+        trail: Trail,
         /// What it has (`files::as_it_is`).
         #[serde(default)]
         disks: Vec<Item>,
@@ -132,8 +130,6 @@ pub enum Ask {
     },
     /// From the primary: be it, with this term. `head`: its last change.
     Lead { term: u64, head: Head },
-    /// The administrator has seen list `id` of what was set aside on the server asked.
-    AsideDone { id: i64 },
     /// From the primary: install this release of Broom.
     Update { tag: String },
 }
@@ -156,10 +152,7 @@ pub enum Answer {
         gone: bool,
     },
     Ok,
-    /// None: nothing new for now.
-    Changes(Vec<Entry>),
-    /// All shared data: the caller's is too old, or another history.
-    Copy(Dump),
+    Copies(copies::Answer),
     Things {
         list: Vec<Item>,
         /// What each server has.

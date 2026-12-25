@@ -433,7 +433,7 @@ fn json_edits_are_atomic() {
             let db = db.clone();
             std::thread::spawn(move || {
                 for i in 0..25 {
-                    super::super::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
+                    crate::db::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
                         v.push(format!("{t}-{i}"));
                         Ok::<(), String>(())
                     })
@@ -448,7 +448,7 @@ fn json_edits_are_atomic() {
     }
     let v: Vec<String> = serde_json::from_str(&db.get_config("test:list", "[]")).unwrap();
     assert_eq!(v.len(), 200, "no edit lost");
-    let r = super::super::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
+    let r = crate::db::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
         v.clear();
         Err::<(), _>("refused")
     })
@@ -457,7 +457,7 @@ fn json_edits_are_atomic() {
     let v: Vec<String> = serde_json::from_str(&db.get_config("test:list", "[]")).unwrap();
     assert_eq!(v.len(), 200, "a refused edit writes nothing");
     db.set_config("test:broken", "not json").unwrap();
-    let r = super::super::edit_json(&*db, "test:broken", |v: &mut Vec<String>| {
+    let r = crate::db::edit_json(&*db, "test:broken", |v: &mut Vec<String>| {
         v.push("x".into());
         Ok::<(), String>(())
     });
@@ -517,7 +517,7 @@ fn undeclared_key_is_refused() {
 /// In a cluster every change is on the disk before it is answered, also after a lease, which does not wait for it.
 #[test]
 fn a_server_in_a_cluster_waits_for_its_disk() {
-    use crate::db::{Lease, Mode};
+    use crate::db::Lease;
     let p = std::env::temp_dir().join(format!("broom-sync-{}.db", std::process::id()));
     let gone = || {
         for s in ["", "-wal", "-shm"] {

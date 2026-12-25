@@ -1,13 +1,14 @@
 // db — storage driver interface. The rest of the app only uses the `Db` trait + the row types
-// below; all SQL lives in a driver file. Built-in: SQLite (db/sqlite.rs).
-// Adding MySQL/Postgres = a new file implementing `Db` + one branch in `open()`.
+// below; all SQL lives in a driver file. Built-in: SQLite (db/sqlite/).
+// Adding MySQL/Postgres = a new file implementing `Db` + one branch in `open()`. For one server: several need a
+// counterpart of cluster/copies.rs too, which is right only where each server has a copy of its own (copies.rs).
 use serde::Serialize;
 
+pub mod copies;
 pub mod keys;
-pub mod repl;
 mod sqlite;
 
-pub use repl::{Aside, Changes, Dump, Entry, Head, Met, Mine, Mode, Report};
+pub use copies::Copies;
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -227,52 +228,17 @@ pub trait Db: Send + Sync {
     /// Drop rows older than `cutoff` (unix s), then all but the newest `keep`. Returns how many were removed.
     fn prune_bench(&self, cutoff: i64, keep: usize) -> DbResult<usize>;
 
-    // --- the shared data of several servers (repl.rs) ---
-    fn mode(&self) -> Mode;
-    /// Setting `key` can be changed here: on a secondary only its own ones.
-    fn may_set(&self, key: &str) -> bool {
-        self.mode() != Mode::Follows || keys::kind(key) == Some(keys::Kind::Server)
-    }
-    /// Alone → Leads or Follows starts a new history; back to Alone forgets it.
-    fn set_mode(&self, m: Mode) -> DbResult<()>;
-    /// `set_mode`, and config `cluster` = `cluster`, as one step.
-    fn turn(&self, m: Mode, cluster: &str) -> DbResult<()>;
-    /// The numbers (seq, uid) of this server's journal, oldest first.
-    fn trail(&self) -> DbResult<Vec<(i64, i64)>>;
-    /// Another server's `trail` beside this one's.
-    fn meet(&self, trail: &[(i64, i64)]) -> DbResult<Met>;
-    /// What administrators changed here after `since`; None = all the journal has.
-    fn own_changes(&self, since: Option<Head>) -> DbResult<Vec<Mine>>;
-    /// The changes `after`..=`upto` were made by a request of account `who`.
-    fn name_changes(&self, after: i64, upto: i64, who: &str) -> DbResult<()>;
-    /// Become a secondary of a server that has the changes up to `common`, and config `cluster` = `cluster`, as one
-    /// step. What administrators changed since goes into a list (`asides`), which names `file`. → how many.
-    fn step_down(&self, common: Option<Head>, file: &str, cluster: &str) -> DbResult<usize>;
-    /// On a secondary, before its data is replaced: what is in no other server's since `common` goes into such a list.
-    fn keep_aside(&self, common: Head, file: &str) -> DbResult<usize>;
-    fn asides(&self) -> DbResult<Vec<Aside>>;
-    fn aside_done(&self, id: i64) -> DbResult<()>;
-    /// The last change of the shared data.
-    fn head(&self) -> DbResult<Head>;
-    /// On the primary: what comes after `after`.
-    fn changes(&self, after: Head) -> DbResult<Changes>;
-    fn dump(&self) -> DbResult<Dump>;
-    /// On a secondary: the primary's next changes, all or none.
-    fn apply(&self, list: &[Entry]) -> DbResult<()>;
-    /// On a secondary: all shared data replaced.
-    fn replace(&self, d: &Dump) -> DbResult<()>;
-    /// Entries too old to be of use go.
-    fn trim_journal(&self) -> DbResult<()>;
-    /// On a secondary: the oldest reports the primary does not have yet (at most `bytes`), and the last one's number.
-    fn outbox(&self, bytes: usize) -> DbResult<(i64, Vec<Report>)>;
-    /// The primary has them up to this number.
-    fn outbox_done(&self, upto: i64) -> DbResult<()>;
-    /// On the primary: what PCs reported to another server.
-    fn take_reports(&self, list: &[Report]) -> DbResult<()>;
+    // --- several servers ---
     /// A machine's one-time boot (config `boot_once`), the one that would have ended at `until`, was used.
     fn once_used(&self, machine_id: i64, until: u64) -> DbResult<()>;
-    /// A copy of the whole database in a new file.
-    fn backup(&self, to: &std::path::Path) -> DbResult<()>;
+    /// Setting `key` can be changed on this server.
+    fn may_set(&self, _key: &str) -> bool {
+        true
+    }
+    /// Each server has a copy of its own, and this keeps them equal. None: one database for all servers.
+    fn copies(&self) -> Option<&dyn Copies> {
+        None
+    }
 }
 
 /// update_config for a JSON value (a list of games disks, the accounts…): `f` edits it in place, as one step. Unset =

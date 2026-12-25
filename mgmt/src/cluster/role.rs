@@ -1,27 +1,26 @@
-// cluster/role.rs — this server becomes the primary, or stops being it. lead.rs decides, here it is done.
+// cluster/role.rs — this server becomes the primary, or stops being it. What to do is decided elsewhere (copies/lead.rs:
+// it depends on the database), here it is done.
 // - `watch` looks once a second at what the heartbeats say.
 // - A change of role is one step in the database (its mode and who the primary is, together); then the tasks of the
 //   role are exchanged. Heartbeat, server list and base layers go on. A power cut leaves the old role or the new one.
 // - Two primaries that meet: the lower one compares its journal and its disks with the other's (`Ask::Meet`), and then
 //   follows it, or leads with a later term. What an administrator changed on the one that follows is kept in a list
-//   (db/repl.rs) and in a copy of its database; disks that only it has are set aside when the other's come (files.rs).
+//   (copies/aside.rs) and in a copy of its database; disks that only it has are set aside when the other's come (files.rs).
 // - `hand` gives the role to another server because an administrator wants it.
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::ask::{ask_member, blocking};
 use super::beat::State;
-use super::data::{self, blocking};
-use super::lead::{self, Do, Other, Outcome, View};
+use super::copies::{self, Head, Met, Mode, Outcome, Trail};
 use super::link::{Answer, Ask, Identity};
 use super::seal::Seal;
 use super::state::{Cluster, Followed, List, Role};
 use super::{BUSY, EDIT, HERE, LIVE, Live, files};
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise};
-use crate::db::{Aside, Head, Met, Mode};
 
 /// How long the last changes may take to reach the server that is to be the primary.
 const LAST: Duration = Duration::from_secs(10);
@@ -54,8 +53,7 @@ impl Drop for Handing {
 /// Copy the primary's data and disks, from now on.
 pub(super) fn copy_from_primary(st: &SharedState, me: &Arc<Identity>) {
     let mut t = TASKS.lock();
-    t.push(tokio::spawn(data::pull(st.clone(), me.clone())));
-    t.push(tokio::spawn(data::report(st.clone(), me.clone())));
+    t.extend(copies::follow(st, me));
     t.push(tokio::spawn(files::watch(st.clone(), me.clone())));
     t.push(tokio::spawn(files::fetch(st.clone(), me.clone())));
 }
@@ -72,6 +70,20 @@ pub(super) async fn stop_copying() {
 const AGAIN: Duration = Duration::from_secs(10);
 const WAITS: &str = "something was changed only here, but this server cannot be the primary yet: its cable to the PCs \
                      is out, or it crashed again and again";
+
+/// What a server can do about who is the primary.
+#[derive(Debug, PartialEq)]
+pub enum Do {
+    Nothing,
+    /// Stop being the primary until this server knows more.
+    Doubt,
+    /// Be the primary again, with the same term.
+    Sure,
+    /// Become the primary, with this term.
+    Promote(u64),
+    /// That one is the primary: compare with it, then follow it or not.
+    Meet(String),
+}
 
 static WAITING: AtomicBool = AtomicBool::new(false);
 
@@ -96,7 +108,7 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
             let now = l.peers.up();
             *link = lan.then(|| link.unwrap_or(now));
             let since = link.map_or(Duration::ZERO, |t| now.saturating_sub(t));
-            Some(lead::next(&view(l, data::head(), since)?))
+            copies::decide(l, since)
         };
         let what = decide(&mut link);
         if !matches!(what, Some(Do::Meet(_))) {
@@ -158,39 +170,6 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     }
 }
 
-/// What this server knows of the others. None = it is not in its own list.
-fn view(l: &Live, head: Head, lan: Duration) -> Option<View> {
-    let c = &l.cluster;
-    let others = c.others().map(|m| {
-        let b = l.peers.last(&m.id);
-        Other {
-            id: m.id.clone(),
-            weight: b.map_or(m.weight, |b| b.weight),
-            state: l.peers.state(&m.id),
-            claims: l.peers.claims(&m.id),
-            term: b.map_or(0, |b| b.term),
-            seq: b.map_or(0, |b| b.data.seq),
-            copy: b.is_some_and(|b| b.data.uid != 0),
-            quiet: l.peers.quiet(&m.id),
-            back: l.peers.back(&m.id),
-            failing: l.peers.failing(&m.id),
-        }
-    });
-    Some(View {
-        me: c.me.clone(),
-        weight: c.member(&c.me)?.weight,
-        primary: c.primary.clone(),
-        term: c.term,
-        sure: l.sure,
-        seq: head.seq,
-        copy: head.uid != 0,
-        lan,
-        met: l.peers.met(lan),
-        up: l.peers.up(),
-        others: others.collect(),
-    })
-}
-
 /// The primary's name and address, for a notice.
 fn primary_name() -> String {
     let g = LIVE.lock();
@@ -219,7 +198,7 @@ fn swap<R>(
     };
     change(&mut c)?;
     let r = to_db(&serde_json::to_string(&c).map_err(|e| e.to_string())?)?;
-    data::note_head(st);
+    copies::note_head(st);
     if let Some(l) = LIVE.lock().as_mut() {
         l.cluster = c;
         l.sure = sure;
@@ -234,10 +213,15 @@ async fn doubt(st: &SharedState) -> Result<(), String> {
         tracing::warn!("cluster: another server may be the primary: this one stops until it knows");
     }
     blocking(st, move |st| {
-        if !was && st.db.mode() == Mode::Follows {
+        if !was && copies::mode(st) == Mode::Follows {
             return Ok(());
         }
-        swap(st, false, |_| Ok(()), |c| st.db.turn(Mode::Follows, c))
+        swap(
+            st,
+            false,
+            |_| Ok(()),
+            |c| copies::turn(st, Mode::Follows, c),
+        )
     })
     .await
 }
@@ -245,7 +229,7 @@ async fn doubt(st: &SharedState) -> Result<(), String> {
 /// The primary again, as before this server's start.
 async fn sure(st: &SharedState) -> Result<(), String> {
     blocking(st, |st| {
-        swap(st, true, |_| Ok(()), |c| st.db.turn(Mode::Leads, c))
+        swap(st, true, |_| Ok(()), |c| copies::turn(st, Mode::Leads, c))
     })
     .await?;
     tracing::info!("cluster: no other primary: this server is it");
@@ -280,14 +264,14 @@ async fn take_lead(st: &SharedState, term: u64) -> Result<(), String> {
             c.lead(term, crate::now_secs());
             Ok(())
         };
-        swap(st, true, lead, |c| st.db.turn(Mode::Leads, c))
+        swap(st, true, lead, |c| copies::turn(st, Mode::Leads, c))
     })
     .await;
     if let Err(e) = r {
         go_on_copying(st);
         return Err(e);
     }
-    data::nobody_has_it();
+    copies::nobody_has_it();
     files::another_primary();
     tracing::warn!("cluster: this server is the primary now (term {term})");
     serve_as_primary(st);
@@ -314,12 +298,7 @@ fn go_on_copying(st: &SharedState) {
 /// The higher one's answer to a server with the journal `trail` and `disks`: what both know, what was done only here,
 /// and what there is here. Blocking. Both count alike: when the caller takes the role because of what it has, this
 /// server finds nothing to take it back for.
-pub(super) fn compared(
-    st: &SharedState,
-    id: &str,
-    trail: &[(i64, i64)],
-    disks: &[files::Item],
-) -> Answer {
+pub(super) fn compared(st: &SharedState, id: &str, trail: &Trail, disks: &[files::Item]) -> Answer {
     let live = LIVE.lock();
     let l = live.as_ref();
     let l = l.map(|l| (super::sealed(l), l.peers.failing(id)));
@@ -327,7 +306,7 @@ pub(super) fn compared(
     let r = l
         .ok_or(super::NOT_IN.to_string())
         .and_then(|((list, seal), failing)| {
-            let Met { common, changes } = st.db.meet(trail)?;
+            let Met { common, changes } = copies::meet(st, trail)?;
             Ok(Answer::Met {
                 common,
                 changes: changes + files::ahead_of(st, disks)?.len(),
@@ -344,13 +323,13 @@ pub(super) fn compared(
 /// `lan`: this server's cable to the PCs is in. false = it has to wait before it can be the primary.
 async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Result<bool, String> {
     doubt(st).await?;
-    let (trail, disks) = blocking(st, |st| Ok((st.db.trail()?, files::as_it_is(st)?))).await?;
+    let (trail, disks) = blocking(st, |st| Ok((copies::trail(st)?, files::as_it_is(st)?))).await?;
     // This server's word for it: it was the primary.
     let own = LIVE.lock().as_ref().map(|l| l.cluster.list());
     let own = own.filter(|l| l.primary == crate::pwproof::hex(&me.sha)[..16]);
     let seal = own.and_then(|l| super::seal::seal(me, &l).ok());
     let ask = || Ask::Meet { trail, disks, seal };
-    let (common, changes, disks, list, seal, can) = match data::ask_member(me, id, ask).await?.0 {
+    let (common, changes, disks, list, seal, can) = match ask_member(me, id, ask).await?.0 {
         Answer::Met {
             common,
             changes,
@@ -366,7 +345,7 @@ async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Resu
         return Err("the server that said it is the primary is not".into());
     }
     let (own, ahead, whole) = blocking(st, move |st| {
-        let own = st.db.own_changes(common)?.len();
+        let own = copies::own_changes(st, common)?;
         let mut ahead = files::ahead_of(st, &disks)?;
         // Both know the same of it, and only this server has it.
         let whole = match own {
@@ -382,7 +361,7 @@ async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Resu
         ahead.len() + whole.len()
     );
     let mine = own + ahead.len() + whole.len();
-    match lead::outcome(common.is_some(), mine, changes, can) {
+    match copies::outcome(common.is_some(), mine, changes, can) {
         Outcome::Lead => {
             take_lead(st, list.term.max(term) + 1).await?;
             let e = "Servers: another server was the primary for a while, but nothing was changed there. This server \
@@ -410,15 +389,7 @@ async fn give_way(
     let disks: Vec<String> = ahead.iter().map(|i| i.name.clone()).collect();
     stop_copying().await;
     let r = blocking(st, move |st| {
-        let file = match st.db.own_changes(common)?.is_empty() {
-            true => String::new(),
-            false => super::free_file("set-aside"),
-        };
-        let copy = crate::home().join(&file);
-        let r = (|| {
-            if !file.is_empty() {
-                st.db.backup(&copy)?;
-            }
+        copies::give_up(st, common, |to_db| {
             files::known_but(st, &ahead)?;
             let follow = |c: &mut Cluster| match c.follow(&list, seal) {
                 Followed::Gone | Followed::Unknown => {
@@ -426,20 +397,15 @@ async fn give_way(
                 }
                 _ => Ok(()),
             };
-            swap(st, false, follow, |c| st.db.step_down(common, &file, c))
-        })();
-        // Tried again in a second: each time would leave a whole database.
-        if r.is_err() && !file.is_empty() {
-            let _ = std::fs::remove_file(&copy);
-        }
-        r
+            swap(st, false, follow, to_db)
+        })
     })
     .await;
     if r.is_err() {
         get_lacking(st, me);
     }
     let n = r?;
-    data::nobody_has_it();
+    copies::nobody_has_it();
     files::another_primary();
     copy_from_primary(st, me);
     let who = primary_name();
@@ -533,7 +499,7 @@ pub(super) async fn hand(st: SharedState, id: String) -> Result<(), ApiError> {
         }
         let m = l.cluster.others().find(|m| m.id == id);
         let m = m.ok_or_else(|| bad("no such server"))?;
-        let ready = l.peers.last(&id).is_some_and(|b| b.data.uid != 0);
+        let ready = l.peers.last(&id).is_some_and(|b| b.data.is_copy());
         if l.peers.state(&id) != State::Live || !ready {
             return Err(bad(format!(
                 "{} cannot be the primary now: it has to be on, with its cable to the PCs in and a copy of the data",
@@ -570,7 +536,7 @@ pub(super) async fn hand(st: SharedState, id: String) -> Result<(), ApiError> {
         // The other one may have taken it all the same: then its heartbeat says so, and the two compare.
         tracing::warn!("cluster: {name} did not become the primary: {e}");
         if let Err(e) = blocking(&st, |st| {
-            swap(st, true, |_| Ok(()), |c| st.db.turn(Mode::Leads, c))
+            swap(st, true, |_| Ok(()), |c| copies::turn(st, Mode::Leads, c))
         })
         .await
         {
@@ -587,21 +553,18 @@ pub(super) async fn hand(st: SharedState, id: String) -> Result<(), ApiError> {
 async fn hand_now(st: &SharedState, me: &Arc<Identity>, id: &str, term: u64) -> Result<(), String> {
     // From here on nothing changes any more. What PCs say waits for the new primary.
     let head = blocking(st, |st| {
-        swap(st, true, |_| Ok(()), |c| st.db.turn(Mode::Follows, c))?;
-        st.db.head()
+        swap(st, true, |_| Ok(()), |c| copies::turn(st, Mode::Follows, c))?;
+        copies::last(st)
     })
     .await?;
     let end = Instant::now() + LAST;
-    while !data::has(id, head) {
+    while !copies::has(id, head) {
         if Instant::now() > end {
             return Err("it did not get the last changes in time".into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    match data::ask_member(me, id, || Ask::Lead { term, head })
-        .await?
-        .0
-    {
+    match ask_member(me, id, || Ask::Lead { term, head }).await?.0 {
         Answer::List(l, seal) if l.primary == id && l.term == term => {
             give_way(st, me, Some(head), (l, seal), Vec::new(), Vec::new()).await
         }
@@ -625,7 +588,7 @@ pub(super) async fn given(st: SharedState, from: String, term: u64, head: Head) 
         if !super::lan_up(&HERE.lock().0.clone()) {
             return Err("its cable to the PCs is out".into());
         }
-        if blocking(&st, |st| st.db.head()).await? != head {
+        if blocking(&st, copies::last).await? != head {
             return Err("it does not have the last change".into());
         }
         take_lead(&st, term).await?;
@@ -636,106 +599,6 @@ pub(super) async fn given(st: SharedState, from: String, term: u64, head: Head) 
     match r {
         Ok((l, seal)) => Answer::List(l, seal),
         Err(why) => Answer::No { why },
-    }
-}
-
-// ---------- what was set aside, for the Servers page ----------
-
-/// Most changes shown of one list; its file has all.
-const SHOWN: usize = 200;
-
-/// A list of changes that did not go to the other servers (db::Aside), without anything secret.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Lost {
-    pub id: i64,
-    pub at: i64,
-    pub file: String,
-    /// How many there are.
-    pub n: usize,
-    pub changes: Vec<Change>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Change {
-    pub at: i64,
-    pub who: Option<String>,
-    /// The table: "machines", "config", …
-    pub what: String,
-    /// A PC's or an image's name, or the setting's.
-    pub name: String,
-    /// What it was here. None = deleted.
-    pub now: Option<String>,
-}
-
-pub(super) fn asides(st: &SharedState) -> Vec<Lost> {
-    let all = st.db.asides().unwrap_or_default();
-    all.into_iter().map(shown).collect()
-}
-
-fn shown(a: Aside) -> Lost {
-    let changes = a.list.iter().take(SHOWN).map(|m| {
-        let text = |k: &str| {
-            let v = m.row.as_ref()?.get(k)?.as_str()?;
-            (!v.is_empty()).then(|| v.to_string())
-        };
-        let name = match m.tbl.as_str() {
-            "config" => None,
-            _ => text("hostname")
-                .or_else(|| text("name"))
-                .or_else(|| text("mac")),
-        };
-        Change {
-            at: m.at,
-            who: m.who.clone(),
-            what: m.tbl.clone(),
-            name: name.unwrap_or_else(|| m.key.clone()),
-            now: m.row.as_ref().map(|r| match m.tbl.as_str() {
-                "config" => value_shown(&m.key, text("value").unwrap_or_default()),
-                _ => short(&open(&serde_json::Value::Object(r.clone())).to_string()),
-            }),
-        }
-    });
-    Lost {
-        id: a.id,
-        at: a.at,
-        file: a.file,
-        n: a.list.len(),
-        changes: changes.collect(),
-    }
-}
-
-fn value_shown(key: &str, value: String) -> String {
-    if key == "guest_password" || key.starts_with("agentkey:") {
-        return "•••".into();
-    }
-    match serde_json::from_str::<serde_json::Value>(&value) {
-        Ok(v) if v.is_array() || v.is_object() => short(&open(&v).to_string()),
-        _ => short(&value),
-    }
-}
-
-/// `v` without passwords and keys, and without what is empty.
-fn open(v: &serde_json::Value) -> serde_json::Value {
-    use serde_json::Value;
-    const SECRET: [&str; 6] = ["pw", "password", "license_key", "key", "secret", "token"];
-    match v {
-        Value::Object(m) => {
-            let l = m.iter().filter(|(_, v)| !v.is_null());
-            let l = l.map(|(k, v)| match SECRET.contains(&k.as_str()) {
-                true => (k.clone(), "•••".into()),
-                false => (k.clone(), open(v)),
-            });
-            Value::Object(l.collect())
-        }
-        Value::Array(l) => l.iter().map(open).collect(),
-        v => v.clone(),
-    }
-}
-
-fn short(s: &str) -> String {
-    match s.char_indices().nth(300) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
     }
 }
 

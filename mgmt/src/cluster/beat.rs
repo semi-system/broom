@@ -60,7 +60,7 @@ pub struct Beat {
     pub rev: u64,
     /// The last change of the shared data it has.
     #[serde(default)]
-    pub data: crate::db::Head,
+    pub data: super::copies::Head,
     /// The address it has now.
     pub addr: Ipv4Addr,
     /// Its network card to the PCs has a link.

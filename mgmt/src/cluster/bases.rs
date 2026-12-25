@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-use super::data::blocking;
+use super::ask::blocking;
 use super::files::{self, Item, Kind, Stop};
 use super::link::Identity;
 use super::tell::{self, Base};

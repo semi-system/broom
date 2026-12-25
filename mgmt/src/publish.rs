@@ -304,7 +304,7 @@ pub(crate) fn serve_copy(st: &SharedState, img: &crate::db::Image) -> Result<(),
 /// several, one that is short of RAM does not change the others.
 pub(crate) fn ram_refused(st: &SharedState, id: i64, name: &str, why: &str) {
     tracing::warn!("image {name}: no RAM copy ({why}) → served from the disk");
-    if st.db.mode() == crate::db::Mode::Alone {
+    if crate::cluster::alone() {
         let _ = st.db.set_cache_mode(id, "disk");
     }
 }

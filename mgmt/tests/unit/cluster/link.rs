@@ -45,7 +45,7 @@ async fn long_requests_are_for_members() {
         |_| false,
         |_, ask| {
             std::future::ready(match ask {
-                Ask::Reports(l) => Answer::No {
+                Ask::Copies(copies::Ask::Reports(l)) => Answer::No {
                     why: format!("{}{}", l.len(), "x".repeat(MAX_MEMBER * 2)),
                 },
                 _ => Answer::Ok,
@@ -54,10 +54,12 @@ async fn long_requests_are_for_members() {
     );
     tokio::spawn(f.unwrap());
     let long = |n: usize| {
-        Ask::Reports(vec![Report::Config {
-            key: "inventory:x".into(),
-            value: "y".repeat(n),
-        }])
+        Ask::Copies(copies::Ask::Reports(vec![
+            crate::db::copies::Report::Config {
+                key: "inventory:x".into(),
+                value: "y".repeat(n),
+            },
+        ]))
     };
     // Its answer is longer than any request, and arrives whole.
     let (r, _) = call(&a, at, Some(b.sha), |_| long(MAX * 2)).await.unwrap();

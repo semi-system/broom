@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::ask::ask_member;
 use super::link::{self, Answer, Ask, Identity, Reply};
-use super::{LIVE, data, tell};
+use super::{LIVE, tell};
 use crate::SharedState;
 use crate::iscsid::games;
 use crate::iscsid::golden::{self, MachineInfo};
@@ -244,7 +245,7 @@ pub(crate) async fn command(l: Vec<(String, String)>) -> Vec<Result<(), &'static
     let each = away.into_iter().map(|(id, (places, cmds))| {
         let me = me.clone();
         async move {
-            let ask = data::ask_member(&me, &id, || Ask::Tell(cmds));
+            let ask = ask_member(&me, &id, || Ask::Tell(cmds));
             let got = match tokio::time::timeout(PASS_ON, ask).await {
                 Ok(Ok((Answer::Told(got), _))) => got,
                 Ok(Err(e)) => {

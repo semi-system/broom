@@ -1,5 +1,6 @@
 use super::*;
-use crate::db::{Db, Machine, NewImage, sqlite::Sqlite};
+use crate::db::sqlite::Sqlite;
+use crate::db::{Db, Machine, NewImage};
 
 fn open() -> Sqlite {
     Sqlite::open(":memory:").unwrap()
@@ -699,7 +700,7 @@ fn another_version_starts_over() {
         c.execute_batch(&format!("ALTER TABLE machines ADD COLUMN {name} TEXT"))
             .unwrap();
     };
-    let a = super::super::sqlite::Sqlite::open(":memory:").unwrap();
+    let a = Sqlite::open(":memory:").unwrap();
     a.set_mode(Mode::Leads).unwrap();
     a.add_machine(A, None, None).unwrap();
     let b = open();
@@ -1034,7 +1035,7 @@ fn a_primary_that_waits_goes_on_with_its_history() {
 /// A newer secondary tells what this version has not heard of: the rest arrives, and nothing waits behind it for ever.
 #[test]
 fn a_report_of_a_later_version_does_not_hold_up_the_rest() {
-    #[derive(Deserialize)]
+    #[derive(serde::Deserialize)]
     struct Of(#[serde(deserialize_with = "known")] Vec<Report>);
     let Of(l) = serde_json::from_str(
         r#"[{"later_thing":{"mac":"x"}},{"released":{"mac":"m","ip":null,"expires":5}}]"#,

@@ -1,5 +1,5 @@
 // cluster/files.rs — every server of a cluster has the disks: goldens, games disks, hybrid images, ISO files and driver
-// packages. The database rows about them come with the shared data (data.rs); here come the files.
+// packages. The database rows about them come with the shared data (copies.rs); here come the files.
 // - A secondary asks the primary every few seconds for the list of what it has, and says in the same request what it
 //   has itself. What is missing it fetches one thing at a time, block by block (copy.rs, disk.rs), and serves it under
 //   the names the primary uses.
@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use super::LIVE;
+use super::ask::{ask, ask_member, blocking};
 use super::copy::{self, Mine, Part};
-use super::data::{self, blocking};
 use super::disk::{self, Disk, Holder, Need};
 use super::link::{Answer, Ask, Identity};
 use crate::SharedState;
@@ -986,7 +986,7 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     loop {
         let r: Result<(), String> = async {
             let have = blocking(&st, |st| Ok(mine(st))).await?;
-            let (list, all) = match data::ask(&me, || Ask::Things { have }).await?.0 {
+            let (list, all) = match ask(&me, || Ask::Things { have }).await?.0 {
                 Answer::Things { list, have } => (list, have),
                 Answer::No { why } => return Err(why),
                 a => return Err(format!("{a:?}")),
@@ -1204,7 +1204,7 @@ async fn one_of(me: &Identity, from: &str, k: &Key) -> Result<Item, Stop> {
         kind: k.0,
         name: k.1.clone(),
     };
-    match data::ask_member(me, from, ask).await {
+    match ask_member(me, from, ask).await {
         Ok((Answer::Things { mut list, .. }, _)) => list.pop().ok_or(Stop::Changed),
         _ => Err(Stop::Changed),
     }
@@ -1328,8 +1328,8 @@ pub(super) async fn copy_file(
         };
         let line = LINE.lock().await;
         let r = match server {
-            Some(id) => data::ask_member(me, id, ask).await,
-            None => data::ask(me, ask).await,
+            Some(id) => ask_member(me, id, ask).await,
+            None => super::ask::ask(me, ask).await,
         };
         let (p, direct) = match r {
             Ok((Answer::Part(p), direct)) => (p, direct),
@@ -1749,7 +1749,7 @@ fn served(kind: Kind, name: &str) -> Option<crate::iscsid::games::Info> {
 /// The primary's list as it is this moment.
 async fn fresh(st: &SharedState, me: &Identity, kind: Kind, name: &str) -> Result<Item, Stop> {
     let have = blocking(st, |st| Ok(mine(st))).await?;
-    match data::ask(me, || Ask::Things { have }).await {
+    match ask(me, || Ask::Things { have }).await {
         Ok((Answer::Things { list, .. }, _)) => {
             let i = find(&list, kind, name).cloned();
             *LIST.lock() = Some(list);

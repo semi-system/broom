@@ -4,12 +4,13 @@
 //   cluster/join.rs   the one-time code
 //   cluster/beat.rs   the heartbeat packet, and who is live
 //   cluster/link.rs   TLS requests between the servers
-//   cluster/data.rs   the shared data: every server has it
+//   cluster/copies.rs the shared data where every server has a copy of the database: the copying, and which server is
+//                     the primary. Only right for such a database (SQLite); all the rest does not depend on it
 //   cluster/files.rs  the disks and images: every server has them (copy.rs one file, disk.rs a disk with versions)
 // This file connects them to the sockets, the database and the web API.
 //   cluster/route.rs  who answers DHCP, which PC belongs to which server, in what order a PC tries them
 //   cluster/tell.rs   what servers tell each other for that; cluster/bases.rs  a PC's own set-up on two servers
-//   cluster/lead.rs   which server is the primary: the decision; cluster/role.rs  what a change of it takes
+//   cluster/role.rs   what a change of the primary takes; cluster/ask.rs  a question to another server
 //   cluster/update.rs a new release of Broom on all servers, one after the other
 // - One server is the primary: it answers DHCP and its list is the one that counts. The others are secondaries: they
 //   listen for DHCP too, and one of them answers while no PC can count on the primary. When it stays away, one of them
@@ -31,14 +32,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
+mod ask;
 mod bases;
 mod beat;
+mod copies;
 mod copy;
-mod data;
 mod disk;
 pub(crate) mod files;
 mod join;
-mod lead;
 mod link;
 pub(crate) mod pcs;
 mod role;
@@ -50,9 +51,10 @@ pub(crate) mod update;
 
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise, ok};
-use crate::db::Mode;
+use ask::{ask_member, blocking};
 use beat::{Beat, Link, Packet, Peers, State};
-pub(crate) use data::{before_change, settle};
+use copies::Mode;
+pub(crate) use copies::{before_change, settle};
 use join::{Invite, Side};
 use link::{Answer, Ask, Identity};
 use state::{Cluster, Followed, Member, Role};
@@ -70,7 +72,7 @@ const ASK_FOR: Duration = Duration::from_secs(4);
 /// The cluster this server is in, while it runs.
 struct Live {
     cluster: Cluster,
-    /// For the primary: it is one without doubt. Not while it starts, nor once it heard of a later one (lead.rs).
+    /// For the primary: it is one without doubt. Not while it starts, nor once it heard of a later one (copies/lead.rs).
     sure: bool,
     /// The start number in its heartbeats: `cluster.start`, or higher (Beat::heard).
     start: u64,
@@ -170,6 +172,11 @@ pub(crate) fn led_since() -> u64 {
     let g = LIVE.lock();
     let l = g.as_ref().filter(|l| leads(l));
     l.map_or(0, |l| l.cluster.since)
+}
+
+/// This server is in no cluster.
+pub(crate) fn alone() -> bool {
+    LIVE.lock().is_none()
 }
 
 /// On a secondary: the primary's address.
@@ -318,14 +325,12 @@ fn sure_at_start(c: &Cluster) -> bool {
 }
 
 fn set_mode(st: &SharedState, m: Mode) -> Result<(), String> {
-    st.db.set_mode(m)?;
+    copies::set_mode(st, m)?;
     *AHEAD.lock() = None;
-    data::reset();
     files::reset();
     tell::reset();
     update::reset();
     bases::reset();
-    data::note_head(st);
     Ok(())
 }
 
@@ -358,14 +363,14 @@ pub fn load(st: &SharedState) {
     }
     // Its first copy replaces what it has. Joining kept that in a file, but a version before there was any copying did
     // not, nor did one that was cut off in between.
-    if c.role() == Role::Secondary && st.db.mode() == Mode::Alone {
-        match keep(st) {
+    if c.role() == Role::Secondary && copies::mode(st) == Mode::Alone {
+        match copies::keep(st) {
             Ok(name) => tracing::info!("cluster: the database from before the first copy: {name}"),
             Err(e) => tracing::error!("cluster: the old database could not be kept: {e}"),
         }
     }
     let sure = sure_at_start(&c);
-    if sure || c.role() == Role::Secondary || st.db.mode() == Mode::Alone {
+    if sure || c.role() == Role::Secondary || copies::mode(st) == Mode::Alone {
         mode(mode_of(&c));
     }
     if !sure {
@@ -452,7 +457,7 @@ fn begin(
         let g = LIVE.lock();
         let l = g.as_ref();
         l.is_some_and(|l| {
-            let of = |m| data::addresses(l, m).into_iter().any(|a| ip == a);
+            let of = |m| ask::addresses(l, m).into_iter().any(|a| ip == a);
             l.cluster.others().any(of)
         })
     };
@@ -681,7 +686,7 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     primary: leads(l),
                     weight: me.weight,
                     rev: c.rev,
-                    data: data::head(),
+                    data: copies::head(),
                     addr: addr.unwrap_or(me.addr),
                     lan,
                     pcs: PCS.load(Ordering::Relaxed),
@@ -778,14 +783,8 @@ async fn watch(st: SharedState) {
         let mut e = std::mem::take(&mut said);
         said = tokio::task::spawn_blocking(move || {
             look(&st, &mut e);
-            if due {
-                if let Err(e) = st.db.trim_journal() {
-                    tracing::error!("cluster: {e}");
-                }
-                if let Ok(l) = st.db.asides() {
-                    let named: Vec<String> = l.into_iter().map(|a| a.file).collect();
-                    tidy(crate::home(), &named);
-                }
+            if due && let Err(e) = copies::tidy(&st) {
+                tracing::error!("cluster: {e}");
             }
             e
         })
@@ -796,7 +795,7 @@ async fn watch(st: SharedState) {
 }
 
 fn look(st: &SharedState, said: &mut String) {
-    data::note_head(st);
+    copies::note_head(st);
     // A start number raised by the heartbeat is kept.
     let start = LIVE.lock().as_ref().map_or(0, |l| l.start);
     if let Err(e) = edit(st, |c| {
@@ -969,7 +968,7 @@ async fn follow(st: SharedState, me: Arc<Identity>) {
         }
         asked = Some(Instant::now());
         let each = ids.iter().map(|id| {
-            let ask = data::ask_member(&me, id, || Ask::List);
+            let ask = ask_member(&me, id, || Ask::List);
             async move { (id, tokio::time::timeout(ASK_FOR, ask).await) }
         });
         for (id, a) in futures_util::future::join_all(each).await {
@@ -1083,7 +1082,7 @@ fn member_at(l: &Live, id: &str) -> Option<([u8; 32], Vec<Ipv4Addr>)> {
     let m = l.cluster.member(id)?;
     Some((
         crate::tls::parse_fingerprint(&m.cert)?,
-        data::addresses(l, m),
+        ask::addresses(l, m),
     ))
 }
 
@@ -1094,7 +1093,7 @@ async fn removed(st: SharedState) {
         return;
     }
     // Also one that was a primary itself, cut off from the others: it leaves like a secondary, without a DHCP server.
-    if let Err(e) = data::blocking(&st, |st| st.db.set_mode(Mode::Follows)).await {
+    if let Err(e) = blocking(&st, |st| copies::set_mode(st, Mode::Follows)).await {
         return tracing::error!("cluster: leaving: {e}");
     }
     match exit(&st).await {
@@ -1123,11 +1122,12 @@ fn caller(who: &[u8; 32]) -> Option<String> {
 /// A request of another server, whose certificate has SHA-256 `who`.
 async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
     match (ask, caller(&who)) {
-        (Ask::Changes(after), Some(id)) if !secondary() => data::changes(st, id, after).await,
-        // Handing over: nothing more is stored here. They come again, to the new primary.
-        (Ask::Reports(l), Some(_)) if !secondary() && !role::handing() => {
-            data::reports(st, l).await
-        }
+        (Ask::Copies(a), Some(id)) => match copies::answer(st, id, a).await {
+            Some(a) => a,
+            None => Answer::No {
+                why: "this server is not the primary".into(),
+            },
+        },
         (Ask::Things { have }, Some(id)) if !secondary() => {
             tokio::task::spawn_blocking(move || files::things(&st, &id, have))
                 .await
@@ -1146,17 +1146,11 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
             .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
         (Ask::Lead { term, head }, Some(id)) => role::given(st, id, term, head).await,
-        (Ask::AsideDone { id }, Some(_)) => {
-            match data::blocking(&st, move |st| st.db.aside_done(id)).await {
-                Ok(()) => Answer::Ok,
-                Err(why) => Answer::No { why },
-            }
-        }
         (Ask::Update { tag }, Some(id)) => {
             let of = |l: &Live| l.cluster.role() == Role::Secondary && l.cluster.primary == id;
             let its = LIVE.lock().as_ref().is_some_and(of);
             match its {
-                true => data::blocking(&st, move |_| Ok(update::told(tag)))
+                true => blocking(&st, move |_| Ok(update::told(tag)))
                     .await
                     .unwrap_or_else(|why| Answer::No { why }),
                 false => Answer::No {
@@ -1371,7 +1365,9 @@ pub fn routes() -> Router<SharedState> {
 
 /// Why no server can be added here now. None = it can.
 fn not_ready(st: &SharedState) -> Option<&'static str> {
-    if own_addr(st).is_none() {
+    if let Some(why) = copies::unusable(st) {
+        Some(why)
+    } else if own_addr(st).is_none() {
         Some("this server has no address yet — set it on the Network page first")
     } else if st.db.get_config("dhcp_mode", "off") != "full" {
         Some(
@@ -1400,13 +1396,13 @@ fn describe(st: &SharedState) -> serde_json::Value {
         "not_ready": not_ready(st),
         "trouble": *TROUBLE.lock(),
         // The file joining keeps this server's database in.
-        "keeps": free_name(),
+        "keeps": copies::free_name(),
         "machines": st.db.machines().map_or(0, |m| m.len()),
         // PCs that work with this server's own disks: joining takes those away.
         "in_use": pcs(st, own_addr(st)),
         "images": st.db.images().map_or(0, |i| i.len()) + crate::diskless::goldens(st).len(),
     });
-    let own = st.db.head().unwrap_or_default();
+    let own = copies::last(st).unwrap_or_default();
     let g = LIVE.lock();
     let Some(l) = g.as_ref() else {
         return out;
@@ -1439,7 +1435,7 @@ fn describe(st: &SharedState) -> serde_json::Value {
                 "link_ago": s(Link::Direct, &m.id),
                 "pcs": if me { Some(PCS.load(Ordering::Relaxed)) } else { last.map(|b| b.pcs) },
                 // Changes of the shared data it does not have yet; -1 = it is getting a full copy; null = not known.
-                "behind": data::behind(l, own, &m.id),
+                "behind": copies::behind(l, own, &m.id),
                 "version": if me { Some(crate::VERSION) } else { l.peers.version(&m.id) },
             })
         })
@@ -1629,53 +1625,6 @@ fn drop_targets(names: &[String]) {
     }
 }
 
-/// Most copies of the database that are kept from two servers that ran apart. Each is a whole one.
-const COPIES: usize = 10;
-
-/// The oldest copies beyond that go, but none that a list on the Servers page names.
-fn tidy(home: &std::path::Path, named: &[String]) {
-    let mut l: Vec<_> = std::fs::read_dir(home)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            let own = n.starts_with("set-aside") && n.ends_with(".db");
-            own && !named.contains(&n)
-        })
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
-        .collect();
-    l.sort();
-    let old = l.len().saturating_sub(COPIES);
-    for (_, p) in l.into_iter().take(old) {
-        match std::fs::remove_file(&p) {
-            Ok(()) => tracing::info!("cluster: {}: an old copy, deleted", p.display()),
-            Err(e) => tracing::warn!("cluster: {}: {e}", p.display()),
-        }
-    }
-}
-
-/// The name of the next file `keep` writes: joining a second time must not take the place of the first one, which has
-/// what this server had by itself.
-fn free_name() -> String {
-    free_file("before-joining")
-}
-
-/// A name for a copy of the database that no file in Broom's folder has.
-fn free_file(what: &str) -> String {
-    std::iter::once(format!("{what}.db"))
-        .chain((2..1000).map(|n| format!("{what}-{n}.db")))
-        .find(|n| !crate::home().join(n).exists())
-        .unwrap_or_else(|| format!("{what}-1000.db"))
-}
-
-/// This server's database as it is now, in a file of its own: the shared data is about to be replaced.
-fn keep(st: &SharedState) -> Result<String, String> {
-    let name = free_name();
-    st.db.backup(&crate::home().join(&name))?;
-    Ok(name)
-}
-
 async fn join_now(
     st: &SharedState,
     own: Ipv4Addr,
@@ -1743,7 +1692,7 @@ async fn join_now(
     };
     // Before anything of it can be replaced, however the rest goes.
     let st2 = st.clone();
-    let name = tokio::task::spawn_blocking(move || keep(&st2))
+    let name = tokio::task::spawn_blocking(move || copies::keep(&st2))
         .await
         .map_err(ise)?
         .map_err(|e| {
@@ -1871,11 +1820,11 @@ async fn aside_web(
     };
     let id = b.id;
     if own {
-        let r = data::blocking(&st, move |st| st.db.aside_done(id)).await;
-        r.map_err(ise)?;
+        copies::aside_done(&st, id).await.map_err(ise)?;
     } else {
         let me = me.ok_or_else(|| ise("no certificate"))?;
-        match data::ask_member(&me, &b.server, || Ask::AsideDone { id }).await {
+        let done = || Ask::Copies(copies::Ask::AsideDone { id });
+        match ask_member(&me, &b.server, done).await {
             Ok((Answer::Ok, _)) => {}
             Ok((Answer::No { why }, _)) => return Err(ise(why)),
             Ok((a, _)) => return Err(ise(format!("{a:?}"))),

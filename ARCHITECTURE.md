@@ -204,7 +204,7 @@ per-machine setup layer used by the system disk.
 | Management process memory ([AppState](mgmt/src/main.rs)) | Publish progress, recent PXE observations and version locks |
 
 The [database interface](mgmt/src/db/mod.rs) isolates SQL behind the `Db` trait.
-[SQLite](mgmt/src/db/sqlite.rs) is the only implemented backend. Recovering a machine's
+[SQLite](mgmt/src/db/sqlite/mod.rs) is the only implemented backend. Recovering a machine's
 disk requires both the metadata and the disk files it references.
 
 ### What happens when a service stops?
@@ -235,18 +235,34 @@ Servers join on the Servers page ([design](docs/superpowers/specs/2026-12-24-ha-
 Two servers are enough. A server that is in no cluster opens no port for this and works as before.
 
 - **Data.** Every server keeps its own SQLite copy. Triggers write each change into a journal, which the others follow
-  ([db/repl.rs](mgmt/src/db/repl.rs), [cluster/data.rs](mgmt/src/cluster/data.rs)).
+  ([db/sqlite/repl.rs](mgmt/src/db/sqlite/repl.rs), [cluster/copies/journal.rs](mgmt/src/cluster/copies/journal.rs)).
   [db/keys.rs](mgmt/src/db/keys.rs) says which settings are shared.
 - **Disks.** Goldens, games disks, images, ISO files and driver packages are copied block by block
   ([cluster/files.rs](mgmt/src/cluster/files.rs)).
 - **PCs.** DHCP and iPXE name the servers in the PC's own order: its server first, then the others. A PC's own set-up
   is kept on two servers ([cluster/route.rs](mgmt/src/cluster/route.rs), [cluster/bases.rs](mgmt/src/cluster/bases.rs)).
 - **The primary dies.** Another server answers DHCP after 6 seconds, and becomes the primary after 30: the one with the
-  latest data, and between equals the one with the higher weight ([cluster/lead.rs](mgmt/src/cluster/lead.rs)).
+  latest data, and between equals the one with the higher weight
+  ([cluster/copies/lead.rs](mgmt/src/cluster/copies/lead.rs)).
 - **Two primaries** that could not hear each other compare what was changed, and one gives way
   ([cluster/role.rs](mgmt/src/cluster/role.rs)).
 
 [cluster.rs](mgmt/src/cluster.rs) has the list of the other files.
+
+### Another database
+
+What is only right where each server has a copy of the database is in [cluster/copies.rs](mgmt/src/cluster/copies.rs)
+and its folder: the copying, the choice of the primary, and what happens to changes made on two sides. The rest of the
+cluster uses only what that one file offers. [db/copies.rs](mgmt/src/db/copies.rs) is what the database does for it.
+
+A database that all servers share, such as PostgreSQL, needs:
+
+- an implementation of `Db`, without `Db::copies`. That is enough for one server.
+- for several servers, a file beside `cluster/copies.rs` that answers the same questions, and the choice between the two.
+  There is nothing to copy or to compare, and the primary can be chosen with the help of the database.
+- an answer for the time when the database cannot be reached: PCs must still start.
+
+Until then a server with such a database cannot join others and says so.
 
 ## Module map
 

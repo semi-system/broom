@@ -129,7 +129,7 @@ pub fn kind(key: &str) -> Option<Kind> {
     KEYS.iter().find(|(_, l)| l.iter().any(is)).map(|(k, _)| *k)
 }
 
-/// Written on behalf of a PC by whichever server it is connected to (repl.rs says which of two values counts).
+/// Written on behalf of a PC by whichever server it is connected to (sqlite/repl.rs says which of two values counts).
 pub fn by_pc(key: &str) -> bool {
     ["agentkey:", "inventory:", "disks:"]
         .iter()

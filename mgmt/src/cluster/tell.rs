@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use super::ask::{ask_member, blocking};
 use super::beat::State;
-use super::data::{self, blocking};
+use super::copies::{self, Lost};
 use super::files::{self, Info, Kind};
 use super::link::{Answer, Ask, Identity};
 use super::pcs::{self, Pc, Use};
-use super::role::{self, Lost};
 use super::route::{self, Facts, Homes};
 use super::state::Role;
 use super::{HERE, LIVE, Live};
@@ -110,7 +110,7 @@ fn own(st: &SharedState) -> Own {
         uses: Use::of(&goldens, &disks),
         update: super::update::said(st),
         why: super::bases::why(),
-        asides: role::asides(st),
+        asides: copies::asides(st),
         kept: files::kept(st),
     }
 }
@@ -160,7 +160,7 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
         let asked = ids.1.iter().map(|id| {
             let me = me.clone();
             async move {
-                match data::ask_member(&me, id, || Ask::Own).await {
+                match ask_member(&me, id, || Ask::Own).await {
                     Ok((Answer::Own(mut o), _)) => {
                         o.pcs = pcs::came(o.pcs);
                         put(id, *o);
@@ -213,7 +213,7 @@ pub(crate) fn answers_dhcp() -> bool {
         // Another one took over, and this server does not have its list yet.
         let new = |m: &super::Member| l.peers.claims(&m.id) && !l.peers.absent(&m.id);
         // One that has no copy of the data yet knows no PC.
-        data::head().uid != 0 && !c.others().any(new) && route::leads(c, lan(), absent)
+        copies::head().is_copy() && !c.others().any(new) && route::leads(c, lan(), absent)
     })
 }
 
@@ -525,7 +525,10 @@ pub(super) async fn spread_web(
 pub(super) fn settle_homes(st: &SharedState) -> Result<(), String> {
     let (all, ready) = {
         let g = LIVE.lock();
-        let Some(l) = g.as_ref().filter(|l| super::leads(l) && !role::handing()) else {
+        let Some(l) = g
+            .as_ref()
+            .filter(|l| super::leads(l) && !super::role::handing())
+        else {
             return Ok(());
         };
         let c = &l.cluster;
@@ -539,7 +542,7 @@ pub(super) fn settle_homes(st: &SharedState) -> Result<(), String> {
                 false => l
                     .peers
                     .last(&m.id)
-                    .filter(|b| !l.peers.absent(&m.id) && b.data.uid != 0)
+                    .filter(|b| !l.peers.absent(&m.id) && b.data.is_copy())
                     .map(|b| b.room),
             };
             ready.extend(room.map(|r| (m.id.clone(), r)));

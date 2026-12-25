@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::ask::{ask_member, blocking};
 use super::beat::State;
-use super::data::{self, blocking};
 use super::link::{Answer, Ask, Identity};
 use super::{LIVE, tell};
 use crate::SharedState;
@@ -360,7 +360,7 @@ async fn all(st: &SharedState, me: &Arc<Identity>, rel: &Release) -> Result<(), 
                 let ask = || Ask::Update {
                     tag: rel.tag.clone(),
                 };
-                match data::ask_member(me, &id, ask).await {
+                match ask_member(me, &id, ask).await {
                     Ok((Answer::Ok, _)) => {}
                     Ok((Answer::No { why }, _)) | Err(why) => return Err((id, why)),
                     Ok((a, _)) => return Err((id, format!("{a:?}"))),
