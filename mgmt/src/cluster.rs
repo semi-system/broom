@@ -109,8 +109,14 @@ const CLOCKS: i64 = 120;
 /// all of them, and a server whose clock is ahead would take the ones that still run for ended.
 pub(crate) fn lease_now() -> u64 {
     let ahead = AHEAD.lock();
-    let ahead = ahead.iter().flatten().map(|(_, s)| *s).max().unwrap_or(0);
-    crate::now_secs().saturating_sub(ahead.max(0) as u64)
+    crate::now_secs().saturating_sub(behind(ahead.iter().flatten().map(|(_, s)| *s)))
+}
+
+/// How far to go back for that, from how far this clock is ahead of each other one. A clock that is wrong by more than a
+/// day is not followed: once it is right again, all leases would have ended.
+fn behind(ahead: impl Iterator<Item = i64>) -> u64 {
+    let near = ahead.filter(|s| *s < 86_400);
+    near.max().unwrap_or(0).max(0) as u64
 }
 
 /// It is the primary, and no other one is.

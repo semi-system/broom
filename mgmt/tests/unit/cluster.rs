@@ -126,3 +126,13 @@ fn only_the_newest_copies_from_a_split_stay() {
     assert!(gone("set-aside-10.db") && gone("set-aside-11.db"));
     assert!(!gone("set-aside-12.db"), "a list names it");
 }
+
+/// The leases go by the clock that is furthest behind, but not by one that is simply wrong (a dead battery: 1970).
+#[test]
+fn whose_clock_the_leases_go_by() {
+    let of = |l: &[i64]| behind(l.iter().copied());
+    assert_eq!(of(&[]), 0);
+    assert_eq!(of(&[-7200, -5]), 0, "this one is the furthest behind");
+    assert_eq!(of(&[300, 7200, -10]), 7200);
+    assert_eq!(of(&[300, 1_800_000_000]), 300);
+}

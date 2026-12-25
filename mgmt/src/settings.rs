@@ -356,7 +356,7 @@ async fn get_dhcp(State(st): State<SharedState>) -> Json<serde_json::Value> {
     };
     let (pool_size, pool_need) = match dhcp::Cfg::load(&*st.db) {
         Ok(c) => {
-            let now = crate::now_secs() as i64;
+            let now = crate::cluster::lease_now() as i64;
             pool_need(
                 c.start,
                 c.end,

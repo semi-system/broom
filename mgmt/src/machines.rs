@@ -302,8 +302,12 @@ async fn add(
     };
     let all = st.db.machines().map_err(ise)?;
     crate::devices::validate(&mut m, &all).map_err(bad)?;
-    crate::devices::ip_free(&m, &st.db.leases().map_err(ise)?, crate::now_secs() as i64)
-        .map_err(bad)?;
+    crate::devices::ip_free(
+        &m,
+        &st.db.leases().map_err(ise)?,
+        crate::cluster::lease_now() as i64,
+    )
+    .map_err(bad)?;
     crate::devices::not_a_server(&m, None, &crate::cluster::addresses(&*st.db)).map_err(bad)?;
     let id = st
         .db

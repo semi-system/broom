@@ -245,7 +245,12 @@ async fn update(
     (m.mac, m.ip, m.hostname, m.grp, m.notes) = (b.mac, b.ip, b.hostname, b.grp, b.notes);
     m.image_id = b.image_id;
     validate(&mut m, &all).map_err(bad)?;
-    ip_free(&m, &st.db.leases().map_err(ise)?, crate::now_secs() as i64).map_err(bad)?;
+    ip_free(
+        &m,
+        &st.db.leases().map_err(ise)?,
+        crate::cluster::lease_now() as i64,
+    )
+    .map_err(bad)?;
     not_a_server(&m, Some(&old), &crate::cluster::addresses(&*st.db)).map_err(bad)?;
     if let Some(i) = m.image_id {
         st.db
@@ -666,7 +671,10 @@ async fn import_csv(
     let text = String::from_utf8_lossy(&text);
     let (existing, images) = (st.db.machines().map_err(ise)?, st.db.images().map_err(ise)?);
     let (writes, keys) = plan_import(&text, &existing, &images).map_err(|e| bad(e.join("\n")))?;
-    let (leases, now) = (st.db.leases().map_err(ise)?, crate::now_secs() as i64);
+    let (leases, now) = (
+        st.db.leases().map_err(ise)?,
+        crate::cluster::lease_now() as i64,
+    );
     let servers = crate::cluster::addresses(&*st.db);
     let held: Vec<String> = writes
         .iter()
@@ -761,7 +769,7 @@ async fn detail(
         "machine": m,
         "license_key": license_key,
         "image": image,
-        "lease": lease.map(|l| serde_json::json!({"ip": l.ip, "expires_in": l.expires - crate::now_secs() as i64})),
+        "lease": lease.map(|l| serde_json::json!({"ip": l.ip, "expires_in": l.expires - crate::cluster::lease_now() as i64})),
         "hwids": hw,
         "drivers": got,
         "agent_key": crate::agentauth::info(&st, &m.mac),

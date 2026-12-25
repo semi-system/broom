@@ -602,7 +602,7 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-                let now = crate::now_secs() as i64;
+                let now = cluster::lease_now() as i64;
                 match st.db.prune_leases(now) {
                     Ok(n) if n > 0 => info!("pruned {n} expired DHCP lease(s)"),
                     Err(e) => warn!("lease prune: {e}"),
