@@ -83,6 +83,9 @@ pub struct Have {
     pub from: u64,
     #[serde(default)]
     pub ver: u64,
+    /// Of an ISO file or a driver package: when it was made.
+    #[serde(default)]
+    pub time: u64,
     /// Being copied: how far, in percent.
     #[serde(default)]
     pub pct: Option<u8>,
@@ -645,6 +648,10 @@ fn have_of(i: &Item) -> Have {
         id: i.id.clone(),
         from: d.map_or(0, |d| d.base),
         ver: d.map_or(0, |d| d.top),
+        time: match i.kind {
+            Kind::Iso | Kind::Driver => i.files.iter().map(|f| f.time).max().unwrap_or(0),
+            _ => 0,
+        },
         pct: None,
         why: None,
     }
@@ -866,6 +873,7 @@ fn progress(k: &Key) -> Have {
         id: String::new(),
         from: 0,
         ver: 0,
+        time: 0,
         pct: now.map(|(_, done, all)| (done * 100 / all.max(1)).min(99) as u8),
         why: wrong.as_ref().and_then(|w| w.get(k)).map(|w| w.1.clone()),
     }
@@ -1132,13 +1140,14 @@ enum Source {
 }
 
 /// Where this primary gets `k`, of which it has version `top`: `all` is what the other servers have, those that are
-/// `away` as they were heard last. The latest version counts: with an earlier one the server that has the latest would
+/// `away` as they were heard last. The latest version, or the file made last, counts: with an earlier one the server that has the latest would
 /// set it aside.
 fn source(k: &Key, top: Option<u64>, all: &Haves, away: impl Fn(&str) -> bool) -> Source {
     let has = |l: &Vec<Have>| {
         let whole = |h: &&Have| (h.kind, &h.name) == (k.0, &k.1) && !h.id.is_empty();
-        l.iter().find(whole).map(|h| h.ver)
+        l.iter().find(whole).map(|h| (h.ver, h.time))
     };
+    let top = top.map(|v| (v, 0));
     let all = all.iter().filter_map(|(id, l)| Some((has(l)?, id)));
     let last = all.clone().map(|(v, _)| v).max();
     if top.is_some() && last.is_some() && last <= top {

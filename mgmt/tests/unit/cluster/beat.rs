@@ -22,6 +22,7 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
         hears: true,
         pcs: 31,
         room: 60,
+        waits: false,
         leaving: false,
         led: false,
         now: 0,

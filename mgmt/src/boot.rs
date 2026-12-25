@@ -235,13 +235,8 @@ pub async fn render(
     if let Some(i) = sel {
         grant(&mac, &i.chain);
     }
-    script(boot_script(
-        sel,
-        host.as_deref(),
-        lic,
-        m.is_some() && !waiting,
-        note,
-    ))
+    let page = boot_script(sel, host.as_deref(), lic, m.is_some() && !waiting, note);
+    script(whole_urls(page, &me_first()))
 }
 
 /// What machine `m` (None: a PC not in the Machines table) can boot, with the automatic one marked: the diskless
@@ -397,7 +392,20 @@ fn menu_failover(script: String, servers: &[Ipv4Addr]) -> String {
         0 | 1 => format!(":ask\nchain {REPLACE}{MENU}{WHO} || goto start\n"),
         _ => ask(servers, ROUTE, ""),
     };
-    script.replace("|| goto start\n", "|| goto ask\n") + &end
+    whole_urls(
+        script.replace("|| goto start\n", "|| goto ask\n") + &end,
+        servers,
+    )
+}
+
+/// With the server, the first of `servers`, in every address of `script`: an iPXE of 2022, in a network card's ROM, no
+/// longer knows it once a script has taken the place of another one.
+fn whole_urls(script: String, servers: &[Ipv4Addr]) -> String {
+    let Some(me) = servers.first() else {
+        return script;
+    };
+    let whole = |s: String, c: &str| s.replace(&format!("\n{c}/"), &format!("\n{c}http://{me}/"));
+    whole(whole(script, "chain "), &format!("chain {REPLACE}"))
 }
 
 fn route_script(servers: &[Ipv4Addr]) -> String {

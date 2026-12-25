@@ -73,6 +73,13 @@ const AGAIN: Duration = Duration::from_secs(10);
 const WAITS: &str = "something was changed only here, but this server cannot be the primary yet: its cable to the PCs \
                      is out, or it crashed again and again";
 
+static WAITING: AtomicBool = AtomicBool::new(false);
+
+/// This server has something that only it has, and cannot be the primary yet: for the Servers page.
+pub(super) fn waits() -> bool {
+    WAITING.load(Ordering::Relaxed)
+}
+
 /// Look, decide, do: for ever. A change of role holds BUSY: leaving the cluster ends this task only in between.
 pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
     // Since when this server's network card to the PCs has a link, by the clock of `Peers`.
@@ -91,7 +98,11 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
             let since = link.map_or(Duration::ZERO, |t| now.saturating_sub(t));
             Some(lead::next(&view(l, data::head(), since)?))
         };
-        if matches!(decide(&mut link), None | Some(Do::Nothing)) {
+        let what = decide(&mut link);
+        if !matches!(what, Some(Do::Meet(_))) {
+            WAITING.store(false, Ordering::Relaxed);
+        }
+        if matches!(what, None | Some(Do::Nothing)) {
             continue;
         }
         // Somebody joins, leaves or gets the role: afterwards it may look different.
@@ -132,6 +143,7 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
             Some(Do::Meet(id)) => {
                 let r = meet(&st, &me, &id, lan).await;
                 waits = matches!(r, Ok(false)).then(Instant::now);
+                WAITING.store(waits.is_some(), Ordering::Relaxed);
                 match r {
                     Ok(false) => Err(WAITS.into()),
                     r => r.map(|_| ()),
@@ -333,7 +345,11 @@ pub(super) fn compared(
 async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Result<bool, String> {
     doubt(st).await?;
     let (trail, disks) = blocking(st, |st| Ok((st.db.trail()?, files::as_it_is(st)?))).await?;
-    let ask = || Ask::Meet { trail, disks };
+    // This server's word for it: it was the primary.
+    let own = LIVE.lock().as_ref().map(|l| l.cluster.list());
+    let own = own.filter(|l| l.primary == crate::pwproof::hex(&me.sha)[..16]);
+    let seal = own.and_then(|l| super::seal::seal(me, &l).ok());
+    let ask = || Ask::Meet { trail, disks, seal };
     let (common, changes, disks, list, seal, can) = match data::ask_member(me, id, ask).await?.0 {
         Answer::Met {
             common,

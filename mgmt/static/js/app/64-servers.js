@@ -9,7 +9,8 @@ const SV_STATE={live:['success',()=>_t('sv_live','running')],lan_down:['danger',
   silent:['danger',()=>_t('sv_silent','not answering')],never:['secondary',()=>_t('sv_never','not heard yet')],
   leaving:['warning',()=>_t('sv_leaving','restarting')],newer:['warning',()=>_t('sv_newer','runs a later version: update this server')]};
 function svState(s){const [c,text]=SV_STATE[s.state]||SV_STATE.never;
-  return `<span class="badge text-bg-${esc(c)}">${esc(text())}</span>`+(s.state==='silent'&&s.lan_ago!=null?` <span class="small text-body-secondary">${esc(ago(s.lan_ago))}</span>`:'');}
+  return `<span class="badge text-bg-${esc(c)}">${esc(text())}</span>`+(s.state==='silent'&&s.lan_ago!=null?` <span class="small text-body-secondary">${esc(ago(s.lan_ago))}</span>`:'')
+    +(s.waits?` <span class="small text-danger-emphasis">${esc(_t('sv_waits','something was changed only there: put its cable in, then the two compare'))}</span>`:'');}
 // Of the shared data: what the primary has and this server not yet.
 function svData(s){if(s.primary)return '';
   const [c,text]=s.behind==null?['secondary',_t('sv_data_unknown','not known')]:s.behind<0?['warning',_t('sv_copying','copying')]:

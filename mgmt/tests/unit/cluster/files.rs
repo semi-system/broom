@@ -146,6 +146,7 @@ pub(crate) fn have(name: &str, on: &[(&str, u64)]) {
         id: format!("v{ver}"),
         from: 0,
         ver,
+        time: 0,
         pct: None,
         why: None,
     };
@@ -311,6 +312,7 @@ fn a_new_primary_takes_the_latest_version() {
             id: format!("g{ver}"),
             from: 0,
             ver,
+            time: 0,
             pct: None,
             why: None,
         }]
@@ -329,6 +331,18 @@ fn a_new_primary_takes_the_latest_version() {
         source(&k, Some(3), &Haves::new(), |_| false),
         Source::Nobody
     );
+    // An ISO file that was exchanged under its name: the one made last.
+    let iso = |time| {
+        let i = Have {
+            kind: Kind::Iso,
+            time,
+            ..of(0).remove(0)
+        };
+        vec![i]
+    };
+    let l: Haves = [("a".to_string(), iso(9)), ("b".into(), iso(7))].into();
+    let k2 = key(Kind::Iso, "steam");
+    assert_eq!(source(&k2, None, &l, |_| false), server("a"));
     let c: Haves = [("c".to_string(), of(3))].into();
     assert_eq!(
         source(&k, Some(3), &c, |_| false),

@@ -879,6 +879,7 @@
   "sv_weight_help": "The higher weight goes first when a server has to take over; it never takes the role from a primary that works. A direct cable between the servers has a network of its own; each server needs its address on it.",
   "sv_live": "running",
   "sv_lan_down": "its cable to the PCs is out",
+  "sv_waits": "something was changed only there: put its cable in, then the two compare",
   "sv_silent": "not answering",
   "sv_never": "not heard yet",
   "sv_newer": "runs a later version: update this server",

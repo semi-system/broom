@@ -314,7 +314,8 @@ async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong>
 async fn keep_own(st: &SharedState, me: &Identity) -> Result<(), Wrong> {
     let trail = blocking(st, |st| st.db.trail()).await.map_err(Wrong::Own)?;
     let disks = Vec::new();
-    let met = ask(me, || Ask::Meet { trail, disks }).await;
+    let seal = None;
+    let met = ask(me, || Ask::Meet { trail, disks, seal }).await;
     let common = match met.map_err(Wrong::Unreachable)?.0 {
         Answer::Met { common, .. } => common,
         a => return Err(Wrong::Unreachable(format!("{a:?}"))),

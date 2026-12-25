@@ -76,6 +76,9 @@ pub struct Beat {
     /// It is a primary that PCs can reach, or hears one.
     #[serde(default)]
     pub led: bool,
+    /// It has something that only it has, and cannot be the primary yet (role.rs).
+    #[serde(default)]
+    pub waits: bool,
     /// It is going down on purpose: a restart, an update.
     #[serde(default)]
     pub leaving: bool,

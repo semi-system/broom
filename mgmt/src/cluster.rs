@@ -687,6 +687,7 @@ fn speak(udp: &UdpSocket, key: &[u8; 32], seq: u64) {
                     pcs: PCS.load(Ordering::Relaxed),
                     room: ROOM.load(Ordering::Relaxed),
                     led: (leads(l) && lan) || l.peers.primary_heard(),
+                    waits: role::waits(),
                     leaving: LEAVING.load(Ordering::Relaxed),
                     now: crate::now_secs(),
                     version: crate::VERSION.into(),
@@ -1029,12 +1030,14 @@ async fn meet_unknown(st: &SharedState, me: &Identity, met: &mut HashMap<String,
         met.insert(id.clone(), Instant::now());
         let ask = link::call(me, (at, PORT).into(), None, |_| Ask::Seal);
         let a = tokio::time::timeout(ASK_FOR, ask).await;
-        let Ok(Ok((Answer::Seal(Some(s)), _))) = a else {
+        let Ok(Ok((Answer::Seal(words), _))) = a else {
             tracing::debug!("cluster: {id} ({at}) is unknown here and shows nothing: {a:?}");
             continue;
         };
         let st = st.clone();
-        let r = tokio::task::spawn_blocking(move || edit(&st, |c| Ok(c.catch_up(&s)))).await;
+        // An earlier primary's list may name the later one. Not `any`: it would stop at the first that is new.
+        let all = move |c: &mut Cluster| Ok(words.iter().filter(|s| c.catch_up(s)).count() > 0);
+        let r = tokio::task::spawn_blocking(move || edit(&st, all)).await;
         match r.unwrap_or_else(|e| Err(e.to_string())) {
             Ok(true) => {
                 tracing::warn!("cluster: {id} ({at}) had joined without this server's knowledge")
@@ -1130,10 +1133,17 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
-        (Ask::Meet { trail, disks }, Some(id)) if !secondary() && !role::handing() => {
-            tokio::task::spawn_blocking(move || role::compared(&st, &id, &trail, &disks))
-                .await
-                .unwrap_or_else(|e| Answer::No { why: e.to_string() })
+        (Ask::Meet { trail, disks, seal }, Some(id)) if !secondary() && !role::handing() => {
+            tokio::task::spawn_blocking(move || {
+                if let Some(s) = seal
+                    && edit(&st, |c| Ok(c.catch_up(&s))) == Ok(true)
+                {
+                    tracing::info!("cluster: the list of servers was changed on {id} meanwhile");
+                }
+                role::compared(&st, &id, &trail, &disks)
+            })
+            .await
+            .unwrap_or_else(|e| Answer::No { why: e.to_string() })
         }
         (Ask::Lead { term, head }, Some(id)) => role::given(st, id, term, head).await,
         (Ask::AsideDone { id }, Some(_)) => {
@@ -1201,7 +1211,7 @@ fn answer_short(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
             let l = LIVE.lock().as_ref().map(sealed);
             l.map_or_else(|| no(NOT_IN.into()), |(l, s)| Answer::List(l, s))
         }
-        Ask::Seal if caller.is_some() => Answer::Seal(c.seal),
+        Ask::Seal if caller.is_some() => Answer::Seal(c.words()),
         Ask::Leave if caller.is_some() && leads && !role::handing() => {
             let m = caller.expect("checked");
             match edit(st, |c| c.remove(&m.id)) {
@@ -1250,10 +1260,7 @@ fn admit(
     }
     let own = c.member(&c.me).ok_or(NOT_IN)?;
     let mine = crate::tls::parse_fingerprint(&own.cert).ok_or("certificate fingerprint")?;
-    let proof = (0..proof.len())
-        .step_by(2)
-        .filter_map(|i| u8::from_str_radix(proof.get(i..i + 2)?, 16).ok())
-        .collect::<Vec<u8>>();
+    let proof = crate::pwproof::unhex(proof).unwrap_or_default();
     // Taken out before anything else: one code, one server.
     let invite = {
         let mut g = LIVE.lock();
@@ -1425,6 +1432,8 @@ fn describe(st: &SharedState) -> serde_json::Value {
                     true => State::Live,
                     false => l.peers.state(&m.id),
                 },
+                // It has something that only it has, and cannot be the primary yet.
+                "waits": if me { role::waits() } else { last.is_some_and(|b| b.waits) },
                 // Seconds since it was heard, per link; null = never.
                 "lan_ago": s(Link::Lan, &m.id),
                 "link_ago": s(Link::Direct, &m.id),
@@ -1725,6 +1734,7 @@ async fn join_now(
                 members: list.members,
                 gone: list.gone,
                 seal,
+                seals: Vec::new(),
             }
         }
         Answer::No { why } => return Err(bad(why)),

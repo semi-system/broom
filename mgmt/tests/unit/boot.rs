@@ -595,12 +595,13 @@ fn one_server_is_asked_as_before() {
                 format!("chain --autofree --replace /boot.ipxe{Q}\n")
             );
         }
+        let to = one.first().map_or(String::new(), |s| format!("http://{s}"));
         // An entry that failed: the menu again, in place of the script that shows it now. iPXE on a legacy BIOS hangs
         // after some that are kept behind one another.
         assert_eq!(
             super::menu_failover("x || goto start\n".into(), one),
             format!(
-                "x || goto ask\n:ask\nchain --autofree --replace /boot.ipxe{Q} || goto start\n"
+                "x || goto ask\n:ask\nchain --autofree --replace {to}/boot.ipxe{Q} || goto start\n"
             )
         );
     }
@@ -632,7 +633,9 @@ fn every_server_is_asked_in_turn() {
 fn a_menu_entry_that_fails_asks_every_server() {
     let menu = "#!ipxe\n:start\nchoose sel || goto shell\n:img1\nchain /boot/start?image=a || goto start\n:shell\nshell\ngoto start\n";
     let s = super::menu_failover(menu.into(), &[S1, S2]);
-    assert!(s.contains("chain /boot/start?image=a || goto ask\n"));
+    // With the server: an iPXE of 2022 does not know it any more after `--replace` (seen in QEMU).
+    assert!(s.contains("chain http://10.0.0.11/boot/start?image=a || goto ask\n"));
+    assert!(!s.contains("chain /") && !s.contains("replace /"), "{s}");
     assert!(
         s.contains("shell\ngoto start\n:ask\n"),
         "leaving the shell still returns to the menu"

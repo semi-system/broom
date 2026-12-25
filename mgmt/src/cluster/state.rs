@@ -64,7 +64,13 @@ pub struct Cluster {
     /// The last list a primary sent, with its signature.
     #[serde(default)]
     pub seal: Option<Seal>,
+    /// The last list of each primary before that one, oldest first: for a server that does not know the later ones.
+    #[serde(default)]
+    pub seals: Vec<Seal>,
 }
+
+/// More primaries one after the other than anybody has servers.
+const SEALS: usize = 8;
 
 #[derive(Debug, PartialEq)]
 pub enum Followed {
@@ -97,6 +103,7 @@ impl Cluster {
             }],
             gone: Vec::new(),
             seal: None,
+            seals: Vec::new(),
         }
     }
 
@@ -287,6 +294,11 @@ impl Cluster {
         new
     }
 
+    /// The word of every primary this server followed, oldest first.
+    pub fn words(&self) -> Vec<Seal> {
+        self.seals.iter().chain(&self.seal).cloned().collect()
+    }
+
     /// Take over the primary's list. Any difference counts, not only a higher number: the primary may have been put
     /// back from a backup.
     pub fn follow(&mut self, l: &List, seal: Option<Seal>) -> Followed {
@@ -296,7 +308,13 @@ impl Cluster {
                 false => Followed::Unknown,
             };
         }
-        self.seal = seal.or(self.seal.take());
+        if let Some(new) = seal {
+            self.seals.extend(self.seal.take());
+            self.seals.retain(|s| s.by() != new.by());
+            let many = self.seals.len().saturating_sub(SEALS);
+            self.seals.drain(..many);
+            self.seal = Some(new);
+        }
         if *l == self.list() {
             return Followed::Same;
         }

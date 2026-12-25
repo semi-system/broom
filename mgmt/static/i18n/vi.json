@@ -872,6 +872,7 @@
   "sv_weight_help": "Khi cần thay thế, server có trọng số cao hơn được chọn trước; nó không giành vai của server chính đang chạy tốt. Dây nối thẳng giữa các server là một mạng riêng; mỗi server cần một địa chỉ trên mạng đó.",
   "sv_live": "đang chạy",
   "sv_lan_down": "đứt dây mạng tới máy trạm",
+  "sv_waits": "có thay đổi chỉ máy đó có: cắm lại dây mạng để hai máy so với nhau",
   "sv_silent": "không trả lời",
   "sv_never": "chưa nghe thấy",
   "sv_newer": "chạy bản mới hơn: hãy cập nhật server này",

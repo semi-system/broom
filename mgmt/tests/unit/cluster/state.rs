@@ -295,6 +295,48 @@ mod signed {
         assert!(b.gone.is_empty());
     }
 
+    /// a led, then c, which joined under a; b was off all the time and does not know c, nor d, which joined under c.
+    #[test]
+    fn every_primarys_word_is_shown() {
+        let (a, mut first, mut b) = abc();
+        first.gone.clear();
+        let c = Identity::make("c").unwrap();
+        let new = Member {
+            addr: Ipv4Addr::new(10, 0, 0, 9),
+            ..m(9, crate::pwproof::hex(&c.sha))
+        };
+        first.admit(new.clone()).unwrap();
+        let mut d = Cluster {
+            me: of(4).id,
+            ..first.clone()
+        };
+        let mut second = Cluster {
+            me: new.id.clone(),
+            ..first.clone()
+        };
+        first
+            .admit(Member {
+                addr: Ipv4Addr::new(10, 0, 0, 8),
+                ..of(4)
+            })
+            .unwrap();
+        d.follow(&first.list(), Some(seal(&a, &first.list()).unwrap()));
+        d.follow(&first.list(), Some(seal(&a, &first.list()).unwrap()));
+        second.follow(&first.list(), None);
+        second.lead(2, 9);
+        second.admit(of(5)).unwrap();
+        d.follow(&second.list(), Some(seal(&c, &second.list()).unwrap()));
+        assert_eq!(d.words().len(), 2, "one of each");
+        b.lead(3, 10);
+        assert!(!b.catch_up(&d.words()[1]), "of one that b does not know");
+        for w in d.words() {
+            assert!(b.catch_up(&w));
+        }
+        for id in [&new.id, &of(4).id, &of(5).id] {
+            assert!(b.member(id).is_some());
+        }
+    }
+
     /// A list from before this server joined says nothing about it.
     #[test]
     fn a_list_from_before_is_not_followed() {

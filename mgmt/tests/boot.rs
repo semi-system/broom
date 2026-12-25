@@ -223,7 +223,7 @@ fn linux_client_boots() {
             asked("ubu")
         );
         let menu = menu_now();
-        assert!(menu.contains("chain /boot/start?image=ubu&"), "{menu}");
+        assert!(menu.contains("/boot/start?image=ubu&mac="), "{menu}");
         for gone in ["choose", "menu ", "item ", "shell", "capture"] {
             assert!(!menu.contains(gone), "no choice on the PC ({gone}): {menu}");
         }
@@ -255,12 +255,12 @@ fn linux_client_boots() {
             "{sh}"
         );
         assert!(
-            menu_now().contains("chain /boot/start?image=ubu&"),
+            menu_now().contains("/boot/start?image=ubu&mac="),
             "that start only"
         );
         assert_eq!(next(&h, json!("capture")), 200);
         assert_eq!(next(&h, serde_json::Value::Null), 200, "taken back");
-        assert!(menu_now().contains("chain /boot/start?image=ubu&"));
+        assert!(menu_now().contains("/boot/start?image=ubu&mac="));
         assert_eq!(next(&h, json!("capture")), 200);
         let cap = menu_now();
         assert!(

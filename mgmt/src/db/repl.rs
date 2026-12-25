@@ -60,6 +60,10 @@ pub(super) const SCHEMA: &str = "
         auto INTEGER NOT NULL DEFAULT 0,  -- 1 = by a PC or Broom itself
         who TEXT                          -- the account, only on the server it was made on
     );
+    CREATE TABLE IF NOT EXISTS marks(     -- of the journal that is not kept: every MARK-th number
+        seq INTEGER PRIMARY KEY,
+        uid INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS aside(     -- this server's own
         id   INTEGER PRIMARY KEY AUTOINCREMENT,
         at   INTEGER NOT NULL,
@@ -413,6 +417,7 @@ pub(super) fn head(c: &Connection) -> DbResult<Head> {
 /// The history starts at `h`: nothing before it is kept.
 fn start_at(t: &Transaction, h: Head) -> DbResult<()> {
     t.execute("DELETE FROM journal", []).map_err(e)?;
+    t.execute("DELETE FROM marks", []).map_err(e)?;
     t.execute("UPDATE repl SET seq=?1, uid=?2", params![h.seq, h.uid])
         .map_err(e)?;
     if h.uid != 0 {
@@ -721,13 +726,28 @@ pub(super) fn replace(t: &Transaction, d: &Dump) -> DbResult<()> {
     })
 }
 
+/// Two servers that ran apart for long find the last change both have by these, give or take as many.
+const MARK: i64 = 50;
+const MARKS: i64 = 5000;
+
 pub(super) fn trim(c: &Connection, keep: i64, bytes: i64) -> DbResult<()> {
+    let last: Option<i64> = c
+        .query_row(
+            "SELECT MAX(seq) FROM (SELECT seq, ROW_NUMBER() OVER w AS n,
+             SUM(LENGTH(COALESCE(row,''))) OVER w AS size FROM journal WINDOW w AS (ORDER BY seq DESC))
+             WHERE n>?1 OR (size>?2 AND n>1)",
+            params![keep, bytes],
+            |r| r.get(0),
+        )
+        .map_err(e)?;
+    let Some(last) = last else { return Ok(()) };
+    // First: a power cut in between leaves a number in both.
     c.execute(
-        "DELETE FROM journal WHERE seq <= (SELECT MAX(seq) FROM (SELECT seq, ROW_NUMBER() OVER w AS n,
-         SUM(LENGTH(COALESCE(row,''))) OVER w AS size FROM journal WINDOW w AS (ORDER BY seq DESC))
-         WHERE n>?1 OR (size>?2 AND n>1))",
-        params![keep, bytes],
+        "INSERT OR REPLACE INTO marks SELECT seq,uid FROM journal WHERE seq<=?1 AND seq%?2=0",
+        [last, MARK],
     )
+    .and_then(|_| c.execute("DELETE FROM marks WHERE seq<=?1-?2", [last, MARK * MARKS]))
+    .and_then(|_| c.execute("DELETE FROM journal WHERE seq<=?1", [last]))
     .map(|_| ())
     .map_err(e)
 }
@@ -738,10 +758,10 @@ pub(super) fn trim_usual(c: &Connection) -> DbResult<()> {
 
 // ---------- two servers that ran apart ----------
 
-/// The numbers of the journal, oldest first.
+/// The numbers of the journal, and the marks of what it had before, oldest first.
 pub(super) fn trail(c: &Connection) -> DbResult<Vec<(i64, i64)>> {
     let mut s = c
-        .prepare_cached("SELECT seq,uid FROM journal ORDER BY seq")
+        .prepare_cached("SELECT seq,uid FROM marks UNION SELECT seq,uid FROM journal ORDER BY seq")
         .map_err(e)?;
     let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
     r.collect::<Result<_, _>>().map_err(e)

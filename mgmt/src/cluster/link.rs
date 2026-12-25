@@ -126,6 +126,9 @@ pub enum Ask {
         /// What it has (`files::as_it_is`).
         #[serde(default)]
         disks: Vec<Item>,
+        /// Its list of servers: who joined there, and who was removed.
+        #[serde(default)]
+        seal: Option<Seal>,
     },
     /// From the primary: be it, with this term. `head`: its last change.
     Lead { term: u64, head: Head },
@@ -146,7 +149,8 @@ pub enum Answer {
         seal: Option<Seal>,
     },
     List(List, Option<Seal>),
-    Seal(Option<Seal>),
+    /// One of each primary that the server asked followed, oldest first.
+    Seal(Vec<Seal>),
     /// The caller is not in the primary's list. `gone`: it was removed; else the primary missed that it joined.
     NotMember {
         gone: bool,

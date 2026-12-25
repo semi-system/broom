@@ -7,6 +7,7 @@ use tokio_rustls::rustls::{self, SignatureScheme, pki_types::CertificateDer};
 
 use super::link::Identity;
 use super::state::List;
+use crate::pwproof::unhex;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Seal {
@@ -22,11 +23,6 @@ const WHAT: &str = "broom: the list of servers 2026-12\n";
 
 fn message(list: &str) -> Vec<u8> {
     [WHAT.as_bytes(), list.as_bytes()].concat()
-}
-
-fn unhex(s: &str) -> Option<Vec<u8>> {
-    let two = |i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok();
-    (0..s.len()).step_by(2).map(two).collect()
 }
 
 /// `list` with the word of its primary, this server.
@@ -45,6 +41,11 @@ pub fn seal(me: &Identity, list: &List) -> Result<Seal, String> {
 }
 
 impl Seal {
+    /// Whose word it says it is.
+    pub fn by(&self) -> &str {
+        &self.cert
+    }
+
     /// The list, when its primary has really signed it. `cert_of`: the SHA-256 (hex) of the certificate that server has
     /// in this server's own list.
     pub fn open(&self, cert_of: impl Fn(&str) -> Option<String>) -> Option<List> {

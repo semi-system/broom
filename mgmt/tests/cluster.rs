@@ -2763,6 +2763,33 @@ fn a_server_that_two_primaries_missed_is_not_thrown_out() {
     );
 }
 
+/// The first one removes the third one, and dies before the second one hears of it. Once it is back, the new primary
+/// knows it too.
+#[test]
+fn a_removal_that_the_next_primary_missed_still_counts() {
+    sandbox(
+        "a_removal_that_the_next_primary_missed_still_counts",
+        || {
+            let mut t = Three::new("cl-removed");
+            t.crash(1);
+            t.crash(2);
+            ok(&t.h[0], "/api/cluster/remove", json!({"id": t.id(2)}));
+            t.crash(0);
+            t.start(1);
+            until("the second one leads", 120, || role(&t.h[1]) == "primary");
+            let n = |t: &Three| cluster(&t.h[1])["servers"].as_array().unwrap().len();
+            assert_eq!(n(&t), 3);
+            t.start(0);
+            until("it hears of it", 60, || n(&t) == 2);
+            t.start(2);
+            until("the third one leaves", 60, || {
+                cluster(&t.h[2])["in"] == false
+            });
+            t.led_by(1, &[0, 1], 30);
+        },
+    );
+}
+
 /// The new primary has nothing of a disk. One server has an older version of it, another one the last Save.
 #[test]
 fn a_new_primary_gets_the_last_save_not_an_older_one() {

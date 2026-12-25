@@ -883,6 +883,36 @@ fn the_last_change_both_have() {
     assert_eq!(a.meet(&[]).unwrap().common, None);
 }
 
+/// They ran apart for longer than the journal goes back: the last change both have is found by the marks, give or take
+/// as many as lie between two of them.
+#[test]
+fn apart_for_longer_than_the_journal() {
+    let (a, b) = with_pc();
+    for i in 0..120 {
+        a.set_config("boot_timeout", &i.to_string()).unwrap();
+    }
+    let Changes::Next(l) = a.changes(b.head().unwrap()).unwrap() else {
+        panic!("the journal goes back that far");
+    };
+    b.apply(&l).unwrap();
+    let both = a.head().unwrap();
+    assert_eq!(b.head().unwrap(), both);
+    b.set_mode(Mode::Leads).unwrap();
+    for d in [&a, &b] {
+        for i in 0..200 {
+            d.set_config("groups", &format!("[\"{i}\"]")).unwrap();
+        }
+        d.trim_for_test(20, i64::MAX);
+    }
+    let m = b.meet(&a.trail().unwrap()).unwrap();
+    let common = m.common.unwrap();
+    assert!(common.seq <= both.seq && common.seq > both.seq - 50);
+    assert_eq!(m.changes, 1);
+    // Another history has other marks.
+    let (_, c) = apart();
+    assert!(c.meet(&a.trail().unwrap()).unwrap().common.is_none());
+}
+
 /// The one that gives way: what PCs told it goes to the other, what an administrator changed is listed, and the rest
 /// becomes the other's.
 #[test]
