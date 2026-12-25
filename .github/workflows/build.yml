@@ -199,14 +199,15 @@ jobs:
           cp target/debug/bootrom-mgmt "$RUNNER_TEMP/new-bin"
           E2E_NEW_BIN="$RUNNER_TEMP/new-bin" BROOM_VERSION=2026-12-19T10-00-00Z cargo test --test update_e2e
 
-      # Real firmware, legacy BIOS and UEFI: a PC starts from its own server, and from the other one when that is dead.
+      # Real firmware, UEFI without and with Secure Boot: a PC starts from its own server, and from the other one when
+      # that is dead. Not legacy BIOS: this runner's network card ROM is an old iPXE, which runs the menu itself.
       - name: A PC's firmware and two servers
         working-directory: mgmt
         run: |
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 ovmf ipxe-qemu
           sudo chmod 666 /dev/kvm || true
           O=/usr/share/OVMF
-          for f in bios "$O/OVMF_CODE_4M.fd:$O/OVMF_VARS_4M.fd"; do
+          for f in "$O/OVMF_CODE_4M.fd:$O/OVMF_VARS_4M.fd" "$O/OVMF_CODE_4M.secboot.fd:$O/OVMF_VARS_4M.ms.fd"; do
             BROOM_FIRMWARE=$f cargo test --test cluster a_pcs_firmware -- --nocapture
           done
 

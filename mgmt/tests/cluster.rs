@@ -2871,7 +2871,8 @@ impl Firmware {
                 q.args(["-drive", &flash(code, ",readonly=on")])
                     .args(["-drive", &flash(own.to_str().unwrap(), "")])
                     // Without random numbers this firmware does no network boot.
-                    .args(["-machine", "q35", "-device", "virtio-rng-pci"])
+                    .args(["-machine", "q35,smm=on", "-device", "virtio-rng-pci"])
+                    .args(["-global", "driver=cfi.pflash01,property=secure,value=on"])
                     .args(["-device", &card]);
             }
             // The card's own PXE ROM starts undionly.kpxe.
@@ -2894,7 +2895,8 @@ impl Drop for Firmware {
 }
 
 /// The real loaders in a real firmware: a PC starts from its own server, and from the other one once that is dead.
-/// Only with QEMU: BROOM_FIRMWARE=bios, or the paths of OVMF_CODE and OVMF_VARS with a ':' between.
+/// Only with QEMU: BROOM_FIRMWARE=bios, or the paths of OVMF_CODE and OVMF_VARS with a ':' between. With OVMF's
+/// Secure Boot files (…secboot.fd and …ms.fd, Microsoft's keys) the PC takes only the signed iPXE.
 #[test]
 fn a_pcs_firmware_starts_from_the_server_that_is_left() {
     let Ok(f) = std::env::var("BROOM_FIRMWARE") else {
@@ -2910,6 +2912,13 @@ fn a_pcs_firmware_starts_from_the_server_that_is_left() {
             sh("ip netns exec sw ip tuntap add pcfw mode tap
             ip -n sw link set pcfw master lan up");
             let uefi = f.split_once(':');
+            if f.contains("secboot") {
+                let own = json!({"mode": "full", "ipxe_signed": "1"});
+                ok(&t.a, "/api/dhcp", own);
+                until("both know it", 20, || {
+                    shared(&t.home_a) == shared(&t.home_b)
+                });
+            }
             let starts = |home: &Home| {
                 let log = home.log();
                 let l = log.lines().filter(|l| l.contains(&pc.name));
