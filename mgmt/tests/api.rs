@@ -54,6 +54,13 @@ fn api_contract() {
         let nav = anon.request("GET", "/machines", &[("Accept", "text/html")], b"");
         assert_eq!((nav.status, nav.header("location")), (303, Some("/login")));
 
+        // Common network-card drivers, on a server without internet: refused with the reason, nothing half added.
+        assert_eq!(anon.post("/api/drivers/nic-common", &json!({})).status, 401);
+        let r = h.post("/api/drivers/nic-common", &json!({}));
+        assert_eq!(r.status, 400);
+        assert!(r.text().contains("nic-realtek: download"), "{}", r.text());
+        assert_eq!(h.get("/api/drivers").json(), json!([]));
+
         // The API: its OpenAPI document and the Swagger UI page over it — for a signed-in account, like every page.
         assert_eq!(anon.get("/api/openapi.json").status, 401);
         let doc = h.get("/api/openapi.json");

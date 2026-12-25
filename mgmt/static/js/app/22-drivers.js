@@ -20,6 +20,14 @@ async function uploadDriver(){
     say(msg,' ✓ '+name+': '+r.infs+' .inf, '+r.hwids+' '+_t('hardware_ids_2','hardware IDs'));loadDrivers();}
   catch(e){say(msg,' ✗ '+e.message);}
 }
+// Common network cards: the server fetches the signed drivers from Microsoft's Update Catalog into the library.
+async function nicDrivers(){
+  const b=document.getElementById('drv_nic'),msg=document.getElementById('drv_nic_msg');
+  if(!await sure(_t('nic_drivers_sure','Download the common network-card drivers? PCs that boot from their SSD and have one of these cards install the driver at their next boot, with one extra restart.')))return;
+  b.disabled=true;say(msg,'⏳ '+_t('downloading_from_microsoft','downloading from Microsoft…'));
+  try{const r=await j('/api/drivers/nic-common',{method:'POST'});say(msg,'✓ '+r.packages.join(', ')+r.failed.map(f=>' ✗ '+f).join(''));loadDrivers();}
+  catch(e){say(msg,'✗ '+e.message);}
+  b.disabled=false;}
 async function saveDrvTargets(id){
   const all_machines=document.getElementById('drv_all_'+id).checked, groups=grpTicked('drv_grp_'+id).join(',');
   try{await j('/api/drivers/targets',mk({id,all_machines,groups}));loadDrivers();}catch(e){toast(e.message,true)}}

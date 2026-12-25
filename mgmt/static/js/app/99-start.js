@@ -20,7 +20,7 @@ const ACTIONS={
   loadGames,saveGames,toggleGamesRam,editGames,delGames,
   loadDiskless,dlOsChanged,mPower,mSelOne,mSelAll,hwToggle,hwDisplay,mDisplay,mDispRes,grpNew,startOnboard,cancelOnboard,retryOnboard,verToggle,verPin,verDrop,verKeepFree,setRoom,setWindows,noticeDismiss,vmSize,dlRebuild,setHook,hookOut,hookPick,roleSave,roleAdd,roleDel,vmStop,saveGolden,delGolden,
   dvNext,loadDiag,dgStart,dgGolden,dgPower,dgCancel,dgDelete,dgOpen,dgPickOne,dgPickGroup,dgPickNone,dgBatch,dgBatchEnd,loadMaint,mtForm,mtPcChanged,mtStart,mtAskDone,mtPower,mtWake,mtEndAsk,mtSave,mtDiscard,mtSaveAll,editGolden,isoOs,delIso,setPlace,uploadIso,dlUploadGolden,
-  loadDrivers,uploadDriver,saveDrvTargets,delDriver,
+  loadDrivers,uploadDriver,nicDrivers,saveDrvTargets,delDriver,
   loadGroups,editGroup,closeGroup,saveGroup,createGroup,renameGroup,deleteGroup,saveNewMachines,
   loadServer,loadServers,svInvite,svJoin,svEdit,svClose,svSave,svRemove,svLeave,svHome,svHomeAuto,svSpread,svLead,svUpdate,svAsideDone,loadBench,loadBenchHist,logsReload,logsFollow,logsSearch,benchServer,benchRequest:()=>benchAsk(false),benchCancel:()=>benchAsk(true),bSelAll,
   pkInstall,applyDhcp,applyHostIp,rollbackHostIp,savePw,saveCafe,updCheck,updNow,updTag,updAuto,updSchedule,updUnschedule,updDismiss,setTimeout_,setPcMenu,setBootDebug,tlsOn,tlsUpload,tlsSelfSigned,setZramReserve,setAlert,setSsd,gsMode,setGoldenStreams,logout,
