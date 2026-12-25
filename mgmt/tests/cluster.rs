@@ -1576,7 +1576,19 @@ fn a_pc_goes_to_the_other_server() {
         let mut d = boots(pc, SRV);
         assert!(d.read(0, 128) == w11[..64 << 10]);
         d.write(0, &setup);
-        let r = Http::pc(pc.ip).request("POST", "/api/diskless/client/base-done", &[], b"done");
+        // The script in a golden from before there were several servers is told from a new one.
+        let old = || {
+            t.a.get("/api/notices")
+                .text()
+                .contains("Golden w11 was made")
+        };
+        let me = Http::pc(pc.ip);
+        assert_eq!(me.get("/api/diskless/client?v=2").json()["first"], true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!old());
+        assert_eq!(me.get("/api/diskless/client").json()["first"], true);
+        until("said once", 3, old);
+        let r = me.request("POST", "/api/diskless/client/base-done", &[], b"done");
         assert_eq!(r.status, 200, "{}", r.text());
         drop(d);
         let mut d = boots(pc, SRV);
@@ -2338,8 +2350,8 @@ fn both_servers_move_at_once() {
             assert_eq!(db.execute(set, [new]).unwrap(), 1);
         }
         sh(&format!(
-            "ip -n srv addr add {}/24 dev {SRV_IF}; ip -n srv2 addr add {}/24 dev {SRV_IF}
-             ip -n srv addr del {SRV}/24 dev {SRV_IF}; ip -n srv2 addr del {SRV2}/24 dev {SRV_IF}",
+            "ip -n srv addr del {SRV}/24 dev {SRV_IF}; ip -n srv2 addr del {SRV2}/24 dev {SRV_IF}
+             ip -n srv addr add {}/24 dev {SRV_IF}; ip -n srv2 addr add {}/24 dev {SRV_IF}",
             NEW[0], NEW[1]
         ));
         let _servers = [

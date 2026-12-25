@@ -84,11 +84,12 @@ fn a_base_goes_when_both_that_keep_it_have_it() {
     };
     let b = base("w11", "aa", 1, "x", "pc");
     let l = |x: &[Base], y: &[Base]| vec![("x".to_string(), own(x)), ("y".to_string(), own(y))];
-    let both = l(&[b.clone()], &[b.clone()]);
+    let one = std::slice::from_ref(&b);
+    let both = l(one, one);
     let spare = |me, keep: &[&str], l: &[_]| is_spare(me, keep, l, "w11", "aa");
     assert!(spare("me", &["x", "y"], &both));
     assert!(!spare("x", &["x", "y"], &both), "it is one of them");
-    assert!(!spare("me", &["x", "y"], &l(&[b.clone()], &[])));
+    assert!(!spare("me", &["x", "y"], &l(one, &[])));
     assert!(!spare("me", &["x", "y"], &both[..1]), "one is off");
     assert!(!spare("me", &["x"], &both), "it is the only one there is");
 }

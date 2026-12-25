@@ -190,6 +190,15 @@ jobs:
         working-directory: mgmt
         run: cargo clippy --all-targets -- -D warnings
 
+      # The update of one server and of several needs two builds with different versions. Only the last crate is built
+      # again for each.
+      - name: Update tests with two builds
+        working-directory: mgmt
+        run: |
+          BROOM_VERSION=2026-12-20T10-00-00Z cargo build
+          cp target/debug/bootrom-mgmt "$RUNNER_TEMP/new-bin"
+          E2E_NEW_BIN="$RUNNER_TEMP/new-bin" BROOM_VERSION=2026-12-19T10-00-00Z cargo test --test update_e2e
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: debug-bin

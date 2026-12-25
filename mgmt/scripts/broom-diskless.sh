@@ -75,7 +75,7 @@ ask() {
   for s in $(servers); do
     [ "$s" != "$last" ] || continue
     last=$s
-    r=$(curl -fsS -m 5 "http://$s/api/diskless/client?fmt=env" 2>/dev/null) || continue
+    r=$(curl -fsS -m 5 "http://$s/api/diskless/client?fmt=env&v=2" 2>/dev/null) || continue
     case "$r" in
       *ROLE=none*) [ -n "$none" ] || { none=$s; other=$r; } ;;
       *ROLE=*) SRV=$s; R=$r; return 0 ;;

@@ -299,7 +299,7 @@ function Servers {
 $info = $null; $other = $null
 for ($i = 0; $i -lt 30 -and -not $info; $i++) {
   foreach ($s in @(Servers)) {
-    try { $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 "http://$s/api/diskless/client" } catch { continue }
+    try { $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 "http://$s/api/diskless/client?v=2" } catch { continue }
     if (-not $r.role) { continue }
     if ($r.role -ne 'none') { $info = $r; $srv = $s; break }
     if (-not $other) { $other = @{ info = $r; srv = $s } }

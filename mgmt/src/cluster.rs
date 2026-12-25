@@ -716,7 +716,7 @@ async fn watch(st: SharedState) {
                 }
                 if let Ok(l) = st.db.asides() {
                     let named: Vec<String> = l.into_iter().map(|a| a.file).collect();
-                    tidy(&crate::home(), &named);
+                    tidy(crate::home(), &named);
                 }
             }
             e

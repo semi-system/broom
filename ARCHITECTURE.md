@@ -8,7 +8,7 @@ One Linux host runs two processes. The **management service** decides what each 
 The **iSCSI daemon** serves remote disks. A Windows PC can run from a local SSD after
 booting. A fully diskless PC relies on the daemon throughout the session.
 
-[Boot sequence](#client-boot-sequence) · [Storage modes](#storage-and-write-isolation) · [Failure scenarios](#what-happens-when-a-service-stops) · [HA proposal](#proposed-multi-server-architecture) · [Module map](#module-map)
+[Boot sequence](#client-boot-sequence) · [Storage modes](#storage-and-write-isolation) · [Failure scenarios](#what-happens-when-a-service-stops) · [Several servers](#several-servers) · [Module map](#module-map)
 
 ## System overview
 
@@ -228,14 +228,25 @@ It skips entries whose backing file is missing or whose file stamp has changed.
 [Game disks](mgmt/src/iscsid/games.rs) and [diskless targets](mgmt/src/iscsid/golden.rs)
 use separate configuration files.
 
-## Proposed multi-server architecture
+## Several servers
 
-The design is settled: [several servers, primary by weight](docs/superpowers/specs/2026-12-24-ha-design.md)
-([issue #19](https://github.com/semi-system/broom/issues/19)). When the primary dies, the live server with the highest
-weight takes over, and every server keeps its own SQLite copy of the shared data, so two servers are enough. DHCP and
-iPXE send each PC to a live server: its own first, then the others. A single server is what runs today; the first
-pieces are in place (which settings are shared, in [db/keys.rs](mgmt/src/db/keys.rs), and boot scripts that can name
-several servers), but nothing adds a second server yet.
+Servers join on the Servers page ([design](docs/superpowers/specs/2026-12-24-ha-design.md),
+[issue #19](https://github.com/semi-system/broom/issues/19)). One is the primary: it answers DHCP and takes changes.
+Two servers are enough. A server that is in no cluster opens no port for this and works as before.
+
+- **Data.** Every server keeps its own SQLite copy. Triggers write each change into a journal, which the others follow
+  ([db/repl.rs](mgmt/src/db/repl.rs), [cluster/data.rs](mgmt/src/cluster/data.rs)).
+  [db/keys.rs](mgmt/src/db/keys.rs) says which settings are shared.
+- **Disks.** Goldens, games disks, images, ISO files and driver packages are copied block by block
+  ([cluster/files.rs](mgmt/src/cluster/files.rs)).
+- **PCs.** DHCP and iPXE name the servers in the PC's own order: its server first, then the others. A PC's own set-up
+  is kept on two servers ([cluster/route.rs](mgmt/src/cluster/route.rs), [cluster/bases.rs](mgmt/src/cluster/bases.rs)).
+- **The primary dies.** Another server answers DHCP after 6 seconds, and becomes the primary after 30: the one with the
+  latest data, and between equals the one with the higher weight ([cluster/lead.rs](mgmt/src/cluster/lead.rs)).
+- **Two primaries** that could not hear each other compare what was changed, and one gives way
+  ([cluster/role.rs](mgmt/src/cluster/role.rs)).
+
+[cluster.rs](mgmt/src/cluster.rs) has the list of the other files.
 
 ## Module map
 
@@ -308,6 +319,7 @@ The [process diagram](#process-boundary) shows how clients reach the daemon dire
 | The server's own static address | [hostnet.rs](mgmt/src/hostnet.rs) |
 | Network boot | [dhcp.rs](mgmt/src/dhcp.rs), [tftp.rs](mgmt/src/tftp.rs), [boot.rs](mgmt/src/boot.rs), [ipxe/](mgmt/ipxe/) |
 | Image preparation | [capture.rs](mgmt/src/capture.rs), [publish.rs](mgmt/src/publish.rs), [winstage/](mgmt/src/winstage/) |
+| Several servers | [cluster.rs](mgmt/src/cluster.rs), [cluster/](mgmt/src/cluster/) |
 | Storage and writeback | [iscsi.rs](mgmt/src/iscsi.rs), [iscsid/](mgmt/src/iscsid/), [volumes.rs](mgmt/src/volumes.rs) |
 | Client integration | [scripts/](mgmt/scripts/), [winpe/](mgmt/winpe/), [vnc.rs](mgmt/src/vnc.rs) |
 | Tests | [Boot](mgmt/tests/boot.rs), [service lifecycle](mgmt/tests/lifecycle.rs), [storage](mgmt/tests/unit/iscsid/) |

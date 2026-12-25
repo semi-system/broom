@@ -1430,10 +1430,30 @@ fn asking(
     Ok((m, on))
 }
 
-/// GET /api/diskless/client[?fmt=env] (public) — what the asking machine is: role diskless (with its golden version,
-/// whether this boot is its first on that version, its name) / maintenance / none. fmt=env: KEY=value lines for
-/// broom-diskless.sh.
-#[utoipa::path(get, path = "/api/diskless/client", tag = "Diskless", params(("fmt" = Option<String>, Query)), responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+/// A first boot of golden `g` asked without `v`: the script in the golden is from before there were several servers, and
+/// only knows the one it was installed from. Said once per golden, when it matters.
+fn old_script(st: &SharedState, g: &str) {
+    static SAID: parking_lot::Mutex<std::collections::BTreeSet<String>> =
+        parking_lot::Mutex::new(std::collections::BTreeSet::new());
+    let many = crate::cluster::servers().is_some_and(|(all, _)| all.len() > 1);
+    if !many || !SAID.lock().insert(g.into()) {
+        return;
+    }
+    crate::notices::warn(
+        st,
+        &format!("diskless:script:{g}"),
+        &format!(
+            "Golden {g} was made before this server had others beside it: while the server it was installed from is off, \
+             its PCs start without their name and Remote agent. Windows: start its maintenance once, shut down and \
+             Save. Linux: run the install line of the Diskless page in it again, then Save."
+        ),
+    );
+}
+
+/// GET /api/diskless/client[?fmt=env][&v=2] (public) — what the asking machine is: role diskless (with its golden
+/// version, whether this boot is its first on that version, its name) / maintenance / none. fmt=env: KEY=value lines for
+/// broom-diskless.sh. v=2: a script that looks for the server its disk comes from.
+#[utoipa::path(get, path = "/api/diskless/client", tag = "Diskless", params(("fmt" = Option<String>, Query), ("v" = Option<u32>, Query)), responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
 async fn client(
     State(st): State<SharedState>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
@@ -1457,6 +1477,10 @@ async fn client(
         serde_json::json!({"role": "diag", "golden": g, "first": false, "host": m.hostname})
     } else if let Some((g, x)) = on {
         let first = x.base_ver.is_none() || x.base_ver != x.session_ver;
+        if first && !q.contains_key("v") {
+            let (st, g) = (st.clone(), g.clone());
+            tokio::task::spawn_blocking(move || old_script(&st, &g));
+        }
         let (w, pf) = (win_prep(&st), pagefile_gb(&st));
         if first {
             // What this first boot is told to set: kept with its base when it reports the setup done.
