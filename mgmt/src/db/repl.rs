@@ -174,15 +174,35 @@ pub enum Report {
     },
     /// A key of keys::by_pc.
     Config { key: String, value: String },
-    /// The key with this generation was handed out.
-    License { mac: String, generation: i64 },
+    /// The key with this generation was handed out. `machine`: its id, when its network card was exchanged meanwhile.
+    License {
+        mac: String,
+        generation: i64,
+        #[serde(default)]
+        machine: Option<i64>,
+    },
     LicenseResult {
         mac: String,
         generation: i64,
         text: String,
+        #[serde(default)]
+        machine: Option<i64>,
     },
     /// The one-time boot that would have ended at `until`.
     OnceUsed { machine: i64, until: u64 },
+}
+
+/// Reports as another server sent them. One that this version does not know (yet) is left out: it must not keep those
+/// behind it waiting until this server is updated.
+pub fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Report>, D::Error> {
+    let all = Vec::<Value>::deserialize(d)?;
+    let one = |v: Value| {
+        let what = v.as_object().and_then(|o| o.keys().next().cloned());
+        serde_json::from_value(v)
+            .inspect_err(|e| tracing::warn!("cluster: a report ({what:?}) is not understood: {e}"))
+            .ok()
+    };
+    Ok(all.into_iter().filter_map(one).collect())
 }
 
 impl Report {
@@ -839,19 +859,25 @@ fn said(t: &Transaction, tbl: &str, key: &str) -> DbResult<Vec<Report>> {
             }])
         }),
         "machines" => one(
-            "SELECT mac,license_gen,license_state,license_result FROM machines WHERE id=?1",
+            "SELECT mac,license_gen,license_state,license_result,id FROM machines WHERE id=?1",
             |r| {
                 let (mac, generation): (String, i64) = (r.get(0)?, r.get(1)?);
+                let machine = r.get(4)?;
                 let mut out = Vec::new();
                 if r.get::<_, Option<String>>(2)?.as_deref() == Some("sent") {
                     let mac = mac.clone();
-                    out.push(Report::License { mac, generation });
+                    out.push(Report::License {
+                        mac,
+                        generation,
+                        machine,
+                    });
                 }
                 if let Some(text) = r.get(3)? {
                     out.push(Report::LicenseResult {
                         mac,
                         generation,
                         text,
+                        machine,
                     });
                 }
                 Ok(out)
@@ -1014,17 +1040,24 @@ pub(super) fn take(t: &Transaction, r: &Report) -> DbResult<()> {
              ON CONFLICT(mac) DO UPDATE SET hwids=excluded.hwids, seen=excluded.seen WHERE excluded.seen >= seen",
             params![mac, hwids, seen],
         ),
-        Report::License { mac, generation } => run(
-            "UPDATE machines SET license_state='sent' WHERE mac=?1 AND license_gen=?2 AND license_state='armed'",
-            params![mac, generation],
+        Report::License {
+            mac,
+            generation,
+            machine,
+        } => run(
+            "UPDATE machines SET license_state='sent' WHERE (mac=?1 OR (id=?3 AND
+               NOT EXISTS(SELECT 1 FROM machines WHERE mac=?1))) AND license_gen=?2 AND license_state='armed'",
+            params![mac, generation, machine],
         ),
         Report::LicenseResult {
             mac,
             generation,
             text,
+            machine,
         } => run(
-            "UPDATE machines SET license_result=?3 WHERE mac=?1 AND license_gen=?2 AND license_state IS NOT NULL",
-            params![mac, generation, text],
+            "UPDATE machines SET license_result=?3 WHERE (mac=?1 OR (id=?4 AND
+               NOT EXISTS(SELECT 1 FROM machines WHERE mac=?1))) AND license_gen=?2 AND license_state IS NOT NULL",
+            params![mac, generation, text, machine],
         ),
         Report::OnceUsed { machine, until } => {
             let mut all: Cells =

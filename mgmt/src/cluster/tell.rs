@@ -452,6 +452,29 @@ fn set_home(st: &SharedState, b: HomeBody) -> Result<(), String> {
     }
 }
 
+/// A group has another name now (None: it is gone): the server chosen for it goes with it.
+pub(crate) fn rename_group(st: &SharedState, from: &str, to: Option<&str>) -> Result<(), String> {
+    let same = |k: &String| k.eq_ignore_ascii_case(from);
+    if !homes(st).groups.keys().any(same) {
+        return Ok(());
+    }
+    crate::db::edit_json(&*st.db, HOMES, |h: &mut Homes| {
+        let of = h
+            .groups
+            .iter()
+            .find(|(k, _)| same(k))
+            .map(|(_, s)| s.clone());
+        h.groups.retain(|k, _| !same(k));
+        if let (Some(to), Some(s)) = (to, of) {
+            // Into a group that has a server of its own: that one counts.
+            if !h.groups.keys().any(|k| k.eq_ignore_ascii_case(to)) {
+                h.groups.insert(to.into(), s);
+            }
+        }
+        Ok::<_, String>(())
+    })?
+}
+
 async fn change(
     st: SharedState,
     f: impl FnOnce(&SharedState) -> Result<(), String> + Send + 'static,
@@ -477,6 +500,17 @@ pub(super) async fn spread_web(
     axum::extract::State(st): axum::extract::State<SharedState>,
 ) -> Result<axum::Json<serde_json::Value>, crate::api::ApiError> {
     let f = |h: &mut Homes| {
+        // With one of them off all PCs would get the others, and stay there.
+        let off: Vec<String> = LIVE.lock().as_ref().map_or_else(Vec::new, |l| {
+            let off = l.cluster.others().filter(|m| l.peers.absent(&m.id));
+            off.map(|m| m.name.clone()).collect()
+        });
+        if !off.is_empty() {
+            return Err(format!(
+                "{} is not there now: the PCs can be shared out when every server is on, or after it was removed",
+                off.join(", ")
+            ));
+        }
         h.auto.clear();
         Ok(())
     };

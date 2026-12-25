@@ -393,9 +393,13 @@ pub fn set_aside(p: &Path) -> Result<PathBuf, String> {
     };
     let beside = |p: &Path| p.parent().ok_or("no folder".to_string()).and_then(free);
     if let Ok(real) = std::fs::read_link(p) {
+        // Cut off in between, the files can still be found, and at worst `p` leads nowhere (files.rs `new_place`).
         let (to, link) = (beside(&real)?, beside(p)?);
-        std::fs::rename(&real, &to).map_err(on(&real))?;
         std::os::unix::fs::symlink(&to, &link).map_err(on(&link))?;
+        if let Err(e) = std::fs::rename(&real, &to) {
+            let _ = std::fs::remove_file(&link);
+            return Err(on(&real)(e));
+        }
         std::fs::remove_file(p).map_err(on(p))?;
         return Ok(link);
     }

@@ -328,12 +328,7 @@ impl Peers {
         self.all
             .iter()
             .filter(|(id, _)| !self.failing(id))
-            .any(|(id, e)| {
-                let now = [Link::Lan, Link::Direct]
-                    .iter()
-                    .any(|l| self.ago(id, *l).is_some_and(|t| t < NOW));
-                now && e.last.as_ref().is_some_and(|b| b.primary && b.lan)
-            })
+            .any(|(id, e)| self.now(id) && e.last.as_ref().is_some_and(|b| b.primary && b.lan))
     }
 
     /// Since when `id` does not say that it is the primary, to PCs that can reach it, or that it hears one. None = never
@@ -362,6 +357,12 @@ impl Peers {
     /// Heard now, and it hears this server too.
     pub fn both_ways(&self, id: &str) -> bool {
         !self.absent(id) && self.last(id).is_some_and(|b| b.hears)
+    }
+
+    /// Heard this moment, over any link.
+    pub fn now(&self, id: &str) -> bool {
+        let over = |l| self.ago(id, l).is_some_and(|t| t < NOW);
+        over(Link::Lan) || over(Link::Direct)
     }
 
     /// Heard over any link lately, whatever it says of itself.

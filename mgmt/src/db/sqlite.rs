@@ -657,7 +657,11 @@ impl Db for Sqlite {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .map_err(e)?;
-            Ok((key, Some(Report::License { mac, generation })))
+            Ok((key, Some(Report::License {
+                    mac,
+                    generation,
+                    machine: Some(machine_id),
+                })))
         })
     }
 
@@ -680,6 +684,7 @@ impl Db for Sqlite {
                 mac,
                 generation,
                 text: result.into(),
+                machine: Some(machine_id),
             });
             Ok(((), report))
         })

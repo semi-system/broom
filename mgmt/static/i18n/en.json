@@ -882,6 +882,7 @@
   "sv_code_help": "On the new server: Servers page, Join a cluster, with this address and this code:",
   "sv_minutes_left": "minutes left:",
   "sv_join_replaces": "In a cluster every server has the data of the primary: the machines, settings and accounts of this server are replaced. Afterwards sign in with an account of the primary. Join?",
+  "sv_join_in_use": "PCs that work with disks of this server now, and lose them:",
   "sv_joined": "Joined",
   "sv_remove_sure": "take this server out of the cluster? It goes on alone, with its DHCP server off.",
   "sv_removed": "removed",
@@ -937,5 +938,5 @@
   "sv_update_away": "Not there now, they stay as they are:",
   "sv_update_anyway": "Update all the same?",
   "upd_cluster_primary": "Here for all servers of the cluster: they are updated one after the other, this one last.",
-  "upd_cluster_secondary": "The primary updates all servers of the cluster: what is chosen here counts only when this server is alone or the primary."
+  "upd_cluster_secondary": "The primary updates all servers of the cluster: the automatic update and the schedule are chosen on its page."
 }

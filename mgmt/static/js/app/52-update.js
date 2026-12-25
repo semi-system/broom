@@ -18,8 +18,8 @@ async function loadUpdate(){clearTimeout(updTimer);if(!me.role)await loadMe();
   res.innerHTML=bits.join('<br>')+((r||s.note)?' <button class="btn btn-sm btn-link p-0 ms-2" data-click="updDismiss">'+esc(_t('dismiss','Dismiss'))+'</button>':'');
   const c=document.getElementById('upd_cluster');c.hidden=!s.cluster;
   c.textContent=s.cluster==='primary'?_t('upd_cluster_primary','Here for all servers of the cluster: they are updated one after the other, this one last.')
-    :s.cluster?_t('upd_cluster_secondary','The primary updates all servers of the cluster: what is chosen here counts only when this server is alone or the primary.'):'';
-  document.getElementById('upd_auto').checked=!!s.auto;
+    :s.cluster?_t('upd_cluster_secondary','The primary updates all servers of the cluster: the automatic update and the schedule are chosen on its page.'):'';
+  document.getElementById('upd_auto').checked=!!s.auto;document.getElementById('upd_auto').disabled=s.cluster==='secondary';
   if(curPage==='system')updTimer=setTimeout(loadUpdate,5000);}
 async function updCheck(){const m=document.getElementById('upd_msg');say(m,' ⏳ '+_t('asking_github','asking GitHub…'));
   try{await j('/api/update/check',mk({}));say(m,'');}catch(e){say(m,' ✗ '+e.message);}loadUpdate();}

@@ -310,8 +310,62 @@ async fn get(st: &SharedState, me: &Identity, w: &Want) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Layers of PCs that were deleted (on the primary, by an administrator).
+/// Bases here of PCs that belong to other servers now, when the two that keep them have them: golden, MAC.
+fn spare(st: &SharedState) -> Vec<(String, String)> {
+    let all = st.db.machines().unwrap_or_default();
+    let homes = tell::homes(st);
+    let (me, members, live) = {
+        let g = LIVE.lock();
+        let Some(l) = g.as_ref() else {
+            return Vec::new();
+        };
+        let live = l.cluster.others().filter(|m| !l.peers.absent(&m.id));
+        let live: HashSet<String> = live.map(|m| m.id.clone()).collect();
+        (l.cluster.me.clone(), l.cluster.members.clone(), live)
+    };
+    let theirs = tell::others(&live);
+    let mut out = Vec::new();
+    for s in served(st) {
+        for m in diskless::machines_of(&s.g, &all) {
+            let Some(mac) = mac12(&m.mac) else { continue };
+            let here = s.has.get(&mac);
+            if !here.is_some_and(|h| h.base.is_some() && !h.connected) {
+                continue;
+            }
+            let home = homes.of(&tell::mac_key(&m.mac), m.grp.as_deref());
+            let keep = route::keepers(&members, home);
+            let keep: Vec<&str> = keep.iter().map(|k| k.id.as_str()).collect();
+            if is_spare(&me, &keep, &theirs, &s.g.name, &mac) {
+                out.push((s.g.name.clone(), mac));
+            }
+        }
+    }
+    out
+}
+
+/// Server `me` does not have to keep the base: all of `keep` have a good one.
+fn is_spare(
+    me: &str,
+    keep: &[&str],
+    theirs: &[(String, tell::Own)],
+    golden: &str,
+    mac: &str,
+) -> bool {
+    let has = |id: &&str| {
+        let o = theirs.iter().find(|(i, _)| i == id);
+        o.is_some_and(|(_, o)| o.bases.iter().any(|b| b.golden == golden && b.mac == mac))
+    };
+    keep.len() > 1 && !keep.contains(&me) && keep.iter().all(has)
+}
+
+/// Layers of PCs that were deleted (on the primary, by an administrator), and bases that other servers keep now.
 fn sweep(st: &SharedState) {
+    for (golden, mac) in spare(st) {
+        match crate::iscsi::diskless_forget(&golden, &mac) {
+            Ok(()) => tracing::info!("cluster: {golden}: the base of {mac} is kept by others now"),
+            Err(e) => tracing::debug!("cluster: {golden}: base of {mac}: {e}"),
+        }
+    }
     let (Ok(all), Ok(wb)) = (st.db.machines(), diskless::dir_of(st, "writeback")) else {
         return;
     };

@@ -514,6 +514,11 @@ pub(crate) fn gc_superseded(st: &SharedState, name: &str) {
     drop_targets(st, name, Some(&iqn_of(st, name)), true);
 }
 
+/// The names of this image's targets.
+pub(crate) fn target_names(st: &SharedState, name: &str) -> Vec<String> {
+    targets_of(st, name).into_iter().map(|t| t.iqn).collect()
+}
+
 /// Every target of this image, in use or not (rollback rewrites the file a disk-cache target serves).
 pub(crate) fn drop_all_targets(st: &SharedState, name: &str) {
     drop_targets(st, name, None, false);

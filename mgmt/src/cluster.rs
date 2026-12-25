@@ -55,7 +55,7 @@ pub(crate) use data::{before_change, settle};
 use join::{Invite, Side};
 use link::{Answer, Ask, Identity};
 use state::{Cluster, Followed, Member, Role};
-pub(crate) use tell::{agent_elsewhere, answers_dhcp, order_for, pool_part, servers};
+pub(crate) use tell::{agent_elsewhere, answers_dhcp, order_for, pool_part, rename_group, servers};
 
 /// UDP: heartbeats. TCP: requests.
 const PORT: u16 = 7790;
@@ -432,8 +432,9 @@ fn begin(
     t.push(tokio::spawn(tell::watch(st.clone(), me.clone())));
     t.push(tokio::spawn(bases::fetch(st.clone(), me.clone())));
     t.push(tokio::spawn(role::watch(st.clone(), me.clone())));
-    if c.role() == Role::Secondary {
-        role::copy_from_primary(st, me);
+    match c.role() {
+        Role::Secondary => role::copy_from_primary(st, me),
+        Role::Primary => role::get_lacking(st, me),
     }
     *TROUBLE.lock() = None;
     on_stop();
@@ -709,8 +710,14 @@ async fn watch(st: SharedState) {
         let mut e = std::mem::take(&mut said);
         said = tokio::task::spawn_blocking(move || {
             look(&st, &mut e);
-            if due && let Err(e) = st.db.trim_journal() {
-                tracing::error!("cluster: {e}");
+            if due {
+                if let Err(e) = st.db.trim_journal() {
+                    tracing::error!("cluster: {e}");
+                }
+                if let Ok(l) = st.db.asides() {
+                    let named: Vec<String> = l.into_iter().map(|a| a.file).collect();
+                    tidy(&crate::home(), &named);
+                }
             }
             e
         })
@@ -1049,7 +1056,12 @@ async fn answer(st: SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 .map(|(mac, cmd)| crate::vnc::command(mac, cmd))
                 .collect(),
         ),
-        (Ask::Part { what, mine }, Some(_)) if what.kind == files::Kind::Base || !secondary() => {
+        (Ask::Thing { kind, name }, Some(_)) => {
+            tokio::task::spawn_blocking(move || files::thing(&st, kind, name))
+                .await
+                .unwrap_or_else(|e| Answer::No { why: e.to_string() })
+        }
+        (Ask::Part { what, mine }, Some(_)) if what.any || !secondary() => {
             tokio::task::spawn_blocking(move || files::piece(&st, &what, &mine))
                 .await
                 .unwrap_or_else(|e| Answer::No { why: e.to_string() })
@@ -1265,6 +1277,8 @@ fn describe(st: &SharedState) -> serde_json::Value {
         // The file joining keeps this server's database in.
         "keeps": free_name(),
         "machines": st.db.machines().map_or(0, |m| m.len()),
+        // PCs that work with this server's own disks: joining takes those away.
+        "in_use": pcs(st, own_addr(st)),
         "images": st.db.images().map_or(0, |i| i.len()) + crate::diskless::goldens(st).len(),
     });
     let own = st.db.head().unwrap_or_default();
@@ -1441,10 +1455,77 @@ async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Valu
     }
     // Before the code is used up: a port that is taken is found here.
     let s = sockets().await.map_err(bad)?;
+    let st2 = st.clone();
+    let before = tokio::task::spawn_blocking(move || own_disks(&st2)).await;
+    let (own_disks, targets) = before.map_err(ise)?;
     let name = join_now(&st, own, to, &code, s).await?;
+    let _ = tokio::task::spawn_blocking(move || drop_targets(&targets)).await;
     restart_net(&st).await; // its DHCP server, if it had one, ends here
+    if !own_disks.is_empty() {
+        let e = format!(
+            "Servers: what this server had before it joined stays in its folders, takes room there, and is on no page \
+             any more: {}. Delete by hand what nobody needs.",
+            own_disks.join(", ")
+        );
+        crate::notices::warn(&st, "cluster:before", &e);
+    }
     tracing::info!("cluster: joined the one of {to}; the database before it: {name}");
     Ok(Json(serde_json::json!({"ok": true, "kept": name})))
+}
+
+/// The disks and images this server has by itself: their folders, for the administrator, and the images' targets.
+fn own_disks(st: &SharedState) -> (Vec<String>, Vec<String>) {
+    let (mut out, mut targets) = (Vec::new(), Vec::new());
+    for i in st.db.images().unwrap_or_default() {
+        targets.extend(crate::publish::target_names(st, &i.name));
+        out.push(crate::images_dir().join(&i.name));
+    }
+    let dir = crate::diskless::dir_of(st, "golden").ok();
+    let goldens = crate::diskless::goldens(st).into_iter();
+    out.extend(goldens.filter_map(|g| Some(dir.as_ref()?.join(g.name))));
+    let games = crate::games::disks(st).into_iter();
+    out.extend(games.map(|d| crate::games::folder(&d.name)));
+    out.retain(|p| p.exists());
+    let out = out.iter().map(|p| p.display().to_string()).collect();
+    (out, targets)
+}
+
+/// After the joining nobody can start from those targets, and nothing here knows their names any more. One that a PC
+/// uses stays until the server restarts.
+fn drop_targets(names: &[String]) {
+    let all = crate::iscsi::list().unwrap_or_default();
+    for t in all
+        .iter()
+        .filter(|t| t.sessions == 0 && names.contains(&t.iqn))
+    {
+        crate::iscsi::remove(&t.iqn);
+    }
+}
+
+/// Most copies of the database that are kept from two servers that ran apart. Each is a whole one.
+const COPIES: usize = 10;
+
+/// The oldest copies beyond that go, but none that a list on the Servers page names.
+fn tidy(home: &std::path::Path, named: &[String]) {
+    let mut l: Vec<_> = std::fs::read_dir(home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let own = n.starts_with("set-aside") && n.ends_with(".db");
+            own && !named.contains(&n)
+        })
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    l.sort();
+    let old = l.len().saturating_sub(COPIES);
+    for (_, p) in l.into_iter().take(old) {
+        match std::fs::remove_file(&p) {
+            Ok(()) => tracing::info!("cluster: {}: an old copy, deleted", p.display()),
+            Err(e) => tracing::warn!("cluster: {}: {e}", p.display()),
+        }
+    }
 }
 
 /// The name of the next file `keep` writes: joining a second time must not take the place of the first one, which has

@@ -99,3 +99,30 @@ pub(crate) fn beat_from_x(seq: u64, f: impl FnOnce(&mut Beat)) {
     l.peers.listened(Instant::now());
     assert!(l.peers.hear(Packet::Beat(b), l.start));
 }
+
+#[test]
+fn only_the_newest_copies_from_a_split_stay() {
+    let d = std::env::temp_dir().join(format!("broom-tidy-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let file = |n: &str, age: u64| {
+        let f = std::fs::File::create(d.join(n)).unwrap();
+        let t = std::time::SystemTime::now() - Duration::from_secs(age);
+        f.set_modified(t).unwrap();
+    };
+    for n in 0..13 {
+        file(&format!("set-aside-{n}.db"), n * 100);
+    }
+    file("before-joining.db", 9_999);
+    file("bootrom.db", 9_999);
+    tidy(&d, &["set-aside-12.db".into()]);
+    let mut l: Vec<String> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    l.sort();
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!(l.len(), COPIES + 3);
+    let gone = |n: &str| !l.contains(&n.to_string());
+    assert!(gone("set-aside-10.db") && gone("set-aside-11.db"));
+    assert!(!gone("set-aside-12.db"), "a list names it");
+}

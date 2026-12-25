@@ -875,6 +875,7 @@
   "sv_code_help": "Trên server mới: trang Các server, mục Vào một nhóm server, nhập mã này cùng địa chỉ:",
   "sv_minutes_left": "số phút còn lại:",
   "sv_join_replaces": "Trong cụm, server nào cũng có dữ liệu của server chính: danh sách máy, cài đặt và tài khoản của server này sẽ bị thay thế. Sau đó hãy đăng nhập bằng tài khoản của server chính. Gia nhập?",
+  "sv_join_in_use": "PC đang dùng đĩa của server này và sẽ mất chúng:",
   "sv_joined": "Đã vào nhóm",
   "sv_remove_sure": "đưa server này ra khỏi nhóm? Nó chạy riêng, DHCP vẫn tắt.",
   "sv_removed": "đã đưa ra",
@@ -930,5 +931,5 @@
   "sv_update_away": "Đang vắng mặt, giữ nguyên bản cũ:",
   "sv_update_anyway": "Vẫn cập nhật?",
   "upd_cluster_primary": "Áp dụng cho mọi server trong cụm: cập nhật lần lượt từng server, server này sau cùng.",
-  "upd_cluster_secondary": "Server chính cập nhật mọi server trong cụm: lựa chọn ở đây chỉ có tác dụng khi server này chạy một mình hoặc là server chính."
+  "upd_cluster_secondary": "Server chính cập nhật mọi server trong cụm: chọn cập nhật tự động và lịch cập nhật trên trang của server chính."
 }

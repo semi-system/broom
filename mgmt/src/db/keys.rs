@@ -73,6 +73,9 @@ const KEYS: [(Kind, &[&str]); 3] = [
             "diskless_hw",
             "versions_min_free_pct",
             "versions_keep",
+            // The primary updates every server.
+            "update_auto",
+            "update_at",
         ],
     ),
     (
@@ -95,8 +98,6 @@ const KEYS: [(Kind, &[&str]); 3] = [
             "onboard_job",
             "https",
             "tls_meta",
-            "update_auto",
-            "update_at",
             "update_note",
             "update_bad",
             "zram_reserve_mb",

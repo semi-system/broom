@@ -165,3 +165,18 @@ fn the_whole_range_only_when_both_hear_each_other() {
         assert!(part());
     });
 }
+
+#[test]
+fn a_groups_server_goes_with_its_name() {
+    let st = super::super::files::tests::state();
+    let set = |v: serde_json::Value| st.db.set_config(HOMES, &v.to_string()).unwrap();
+    let groups = || serde_json::json!(homes(&st).groups);
+    set(serde_json::json!({"groups": {"Row1": "a", "vip": "b"}}));
+    rename_group(&st, "row1", Some("front")).unwrap();
+    assert_eq!(groups(), serde_json::json!({"front": "a", "vip": "b"}));
+    rename_group(&st, "front", Some("VIP")).unwrap();
+    assert_eq!(groups(), serde_json::json!({"vip": "b"}), "it had one");
+    rename_group(&st, "nobody", Some("x")).unwrap();
+    rename_group(&st, "vip", None).unwrap();
+    assert_eq!(groups(), serde_json::json!({}));
+}

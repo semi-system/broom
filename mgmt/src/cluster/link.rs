@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use super::copy::{self, Mine, Part};
-use super::files::{Have, Item, What};
+use super::files::{Have, Item, Kind, What};
 use super::state::List;
 use crate::db::{Dump, Entry, Head, Report};
 use crate::vnc::Screen;
@@ -93,11 +93,13 @@ pub enum Ask {
     /// What follows this change of the shared data: the last one the caller has.
     Changes(Head),
     /// What PCs told the caller.
-    Reports(Vec<Report>),
+    Reports(#[serde(deserialize_with = "crate::db::repl::known")] Vec<Report>),
     /// The disks and images the primary has; `have`: what the caller has.
     Things { have: Vec<Have> },
     /// A piece of one file of them.
     Part { what: What, mine: Mine },
+    /// One disk or image as the server asked has it: `Things` with nothing or that in its list.
+    Thing { kind: Kind, name: String },
     /// What only the server asked can say: the PCs' bases and agents it has.
     Own,
     /// Give the agents of these PCs (MAC) their commands: they are connected to the server asked.
@@ -290,8 +292,16 @@ const SIGN: Duration = Duration::from_secs(5);
 const MAX_FRAME: usize = 16 << 20;
 /// Screens passed on at the same time.
 static SCREENS: Semaphore = Semaphore::const_new(256);
-/// They are opened a few at a time: a wall of them must not use up the connections a server may have.
-static OPENING: Semaphore = Semaphore::const_new(4);
+/// They are opened a few at a time from each server: a wall of them must not use up the connections one may have, and
+/// one that hangs must not hold up those of the others.
+static OPENING: parking_lot::Mutex<Option<HashMap<SocketAddr, Arc<Semaphore>>>> =
+    parking_lot::Mutex::new(None);
+
+fn opening(at: SocketAddr) -> Arc<Semaphore> {
+    let mut g = OPENING.lock();
+    let of = g.get_or_insert_default().entry(at);
+    of.or_insert_with(|| Arc::new(Semaphore::new(4))).clone()
+}
 
 const THERE: u8 = 0;
 const PICTURE: u8 = 1;
@@ -371,7 +381,8 @@ pub async fn screen(
     pin: [u8; 32],
     ask: Ask,
 ) -> Result<Screen, String> {
-    let _one = OPENING.acquire().await.map_err(|e| e.to_string())?;
+    let turn = opening(to);
+    let _one = turn.acquire().await.map_err(|e| e.to_string())?;
     let r = within(TIMEOUT, async {
         let (mut s, _) = connect(me, to, Some(pin)).await?;
         send(&mut s, &ask).await?;

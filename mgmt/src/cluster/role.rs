@@ -117,7 +117,8 @@ pub(super) async fn watch(st: SharedState, me: Arc<Identity>) {
                     let l = blocking(&st, files::lacking_here).await.unwrap_or_default();
                     if !l.is_empty() {
                         e += &format!(
-                            " Not copied here in time, so PCs cannot use it until {old} is the primary again: {}.",
+                            " Not copied here in time, so PCs cannot use it until {old} is back and it is copied from \
+                             there: {}.",
                             l.join(", ")
                         );
                     }
@@ -239,6 +240,12 @@ async fn sure(st: &SharedState) -> Result<(), String> {
     Ok(())
 }
 
+/// Get what this primary has not whole, from now on.
+pub(super) fn get_lacking(st: &SharedState, me: &Arc<Identity>) {
+    let mut t = TASKS.lock();
+    t.push(tokio::spawn(files::get_lacking(st.clone(), me.clone())));
+}
+
 /// A primary's own disks and jobs (publish.rs). It can take long; nobody waits for it.
 fn serve_as_primary(st: &SharedState) {
     let st = st.clone();
@@ -271,6 +278,10 @@ async fn take_lead(st: &SharedState, term: u64) -> Result<(), String> {
     files::another_primary();
     tracing::warn!("cluster: this server is the primary now (term {term})");
     serve_as_primary(st);
+    let me = LIVE.lock().as_ref().and_then(|l| l.identity.clone());
+    if let Some(me) = me {
+        get_lacking(st, &me);
+    }
     Ok(())
 }
 
@@ -376,7 +387,8 @@ async fn give_way(
     whole: Vec<String>,
 ) -> Result<(), String> {
     let disks: Vec<String> = ahead.iter().map(|i| i.name.clone()).collect();
-    let n = blocking(st, move |st| {
+    stop_copying().await;
+    let r = blocking(st, move |st| {
         let file = match st.db.own_changes(common)?.is_empty() {
             true => String::new(),
             false => super::free_file("set-aside"),
@@ -399,7 +411,11 @@ async fn give_way(
         }
         r
     })
-    .await?;
+    .await;
+    if r.is_err() {
+        get_lacking(st, me);
+    }
+    let n = r?;
     data::nobody_has_it();
     files::another_primary();
     copy_from_primary(st, me);
@@ -416,8 +432,7 @@ async fn give_way(
     }
     if !whole.is_empty() {
         text += &format!(
-            " {who} does not have these whole: {}. PCs can use them when this server is the primary again (\"Make \
-             primary\" on the Servers page).",
+            " {who} does not have these whole, and copies them from this server now: {}.",
             whole.join(", ")
         );
     }

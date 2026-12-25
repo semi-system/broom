@@ -851,8 +851,16 @@ use std::sync::{Mutex, OnceLock};
 const KEY_AUTO: &str = "update_auto";
 const KEY_AT: &str = "update_at";
 const KEY_NOTE: &str = "update_note";
-/// The tag of the last release that was rolled back here. It outlives the message about it.
+/// The tag of the last release that was rolled back here, or that a server of the cluster did not get. It outlives the
+/// message about it.
 const KEY_BAD: &str = "update_bad";
+
+/// The automatic mode leaves release `tag` alone from now on.
+pub(crate) fn leave_alone(st: &SharedState, tag: &str) {
+    if let Err(e) = st.db.set_config(KEY_BAD, tag) {
+        tracing::error!("update: {e}");
+    }
+}
 
 pub fn routes() -> Router<SharedState> {
     Router::new()
@@ -972,7 +980,16 @@ impl Deps for Real {
     fn activity(&self) -> Vec<Busy> {
         let mut l = activity(&self.0);
         if crate::cluster::leads_others() {
-            l.extend(crate::cluster::update::busy());
+            let (busy, away) = crate::cluster::update::waits();
+            l.extend(busy);
+            // This one's restart would leave the PCs without a server, and the one that is off without the release.
+            if !away.is_empty() {
+                l.push(Busy {
+                    kind: "server that is off".into(),
+                    count: away.len(),
+                    detail: away.join(", "),
+                });
+            }
         }
         l
     }
@@ -1018,16 +1035,15 @@ pub(crate) async fn background(st: SharedState) {
         let s = cfg_settings(&st);
         let now = crate::now_secs();
         // A secondary is told by the primary.
-        if crate::cluster::secondary() {
-            // Or it would begin the moment this server becomes the primary, with the PCs of both on it.
-            if s.at.is_some_and(|at| now >= at) {
-                let note = "Scheduled update skipped: this server is a secondary, the primary updates all servers.";
-                let _ = st.db.set_config(KEY_AT, "");
-                let _ = st.db.set_config(KEY_NOTE, note);
-            }
+        if (!s.auto && s.at.is_none()) || crate::cluster::secondary() {
             continue;
         }
-        if !s.auto && s.at.is_none() {
+        // This server has just become the primary: the time was the other one's.
+        if crate::cluster::leads_others() && s.at.is_some_and(|at| now > at + SCHEDULE_PATIENCE) {
+            let _ = st.db.set_config(KEY_AT, "");
+            let note =
+                "Scheduled update skipped: its time went by while there was another primary.";
+            let _ = st.db.set_config(KEY_NOTE, note);
             continue;
         }
         let st2 = st.clone();
@@ -1208,6 +1224,12 @@ async fn settings(
         && at <= crate::now_secs()
     {
         return Err(bad("that time has already passed"));
+    }
+    if crate::cluster::secondary() {
+        let p = crate::cluster::primary_of().map_or("?".into(), |p| p.to_string());
+        return Err(bad(format!(
+            "the primary updates all servers: choose it there, {p}"
+        )));
     }
     if let Some(a) = b.auto {
         st.db

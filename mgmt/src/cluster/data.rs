@@ -180,7 +180,8 @@ pub(crate) async fn settle(st: &SharedState, before: Option<Head>, who: &str) {
     let _ = tokio::time::timeout(SETTLE, all).await;
 }
 
-/// Every live secondary has change `h`. One in the middle of a full copy, or not heard asking yet, is not waited for.
+/// Every live secondary has change `h`. One in the middle of a full copy, not heard asking yet, or not heard at this
+/// moment (it may just have died) is not waited for.
 fn have(h: Head) -> bool {
     let g = LIVE.lock();
     let Some(l) = g.as_ref() else {
@@ -191,6 +192,7 @@ fn have(h: Head) -> bool {
     l.cluster
         .others()
         .filter(|m| matches!(l.peers.state(&m.id), State::Live | State::LanDown))
+        .filter(|m| l.peers.now(&m.id))
         .filter_map(|m| of(&m.id).filter(|a| a.uid != 0))
         .all(|a| a.seq >= h.seq)
 }
@@ -300,6 +302,10 @@ async fn came(st: &SharedState, keys: Option<&[String]>) {
     if any(|_| true) {
         crate::boot::pc_menu_init(st);
         crate::boot::boot_debug_init(st);
+    }
+    // Secure Boot PCs need files that come with the stage bundle, as when the switch is turned on here (settings.rs).
+    if any(|k| k == "ipxe_signed") && st.db.get_config("ipxe_signed", "0") == "1" {
+        tokio::task::spawn_blocking(crate::publish::prepare_stage);
     }
     // TFTP and DNS run on every server. In a task of its own: this one ends when the role changes, and must not end
     // between the old listeners and the new ones.

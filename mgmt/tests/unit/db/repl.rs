@@ -771,6 +771,7 @@ fn what_no_administrator_did_is_marked() {
         mac: A.into(),
         generation: 1,
         text: "activated".into(),
+        machine: None,
     }])
     .unwrap();
     a.update_config_auto("homes", "", &mut |_| Ok(Some("{}".into())))
@@ -998,4 +999,51 @@ fn a_primary_that_waits_goes_on_with_its_history() {
     assert!(!follow(&a, &b));
     assert_eq!(tables(&a), tables(&b));
     assert_eq!(b.leases().unwrap().len(), 1);
+}
+
+/// A newer secondary tells what this version has not heard of: the rest arrives, and nothing waits behind it for ever.
+#[test]
+fn a_report_of_a_later_version_does_not_hold_up_the_rest() {
+    #[derive(Deserialize)]
+    struct Of(#[serde(deserialize_with = "known")] Vec<Report>);
+    let Of(l) = serde_json::from_str(
+        r#"[{"later_thing":{"mac":"x"}},{"released":{"mac":"m","ip":null,"expires":5}}]"#,
+    )
+    .unwrap();
+    let mac = "m".to_string();
+    assert_eq!(
+        l,
+        [Report::Released {
+            mac,
+            ip: None,
+            expires: 5
+        }]
+    );
+}
+
+/// The PC's network card was exchanged on the primary while the word that it has its key was still on the way.
+#[test]
+fn a_key_is_not_given_twice_after_a_new_network_card() {
+    let a = open();
+    let pc = |mac: &str| Machine {
+        mac: mac.into(),
+        ..Default::default()
+    };
+    let id = a.add_machine_row(&pc("aa:00:00:00:00:01")).unwrap();
+    a.set_license(id, Some("KEY")).unwrap();
+    let new = Machine {
+        id,
+        ..pc("aa:00:00:00:00:09")
+    };
+    a.update_machine(&new).unwrap();
+    let sent = |machine| Report::License {
+        mac: "aa:00:00:00:00:01".into(),
+        generation: 1,
+        machine,
+    };
+    let state = || a.machines().unwrap()[0].license_state.clone();
+    a.take_reports(&[sent(Some(id + 1))]).unwrap();
+    assert_eq!(state().as_deref(), Some("armed"));
+    a.take_reports(&[sent(Some(id))]).unwrap();
+    assert_eq!(state().as_deref(), Some("sent"));
 }

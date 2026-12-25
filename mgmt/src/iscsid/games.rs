@@ -134,7 +134,7 @@ pub fn fs_space(p: &Path) -> Option<(u64, u64)> {
 }
 
 /// The file system holding `dir` has less than `pct` % free.
-fn short(dir: &Path, pct: u8) -> bool {
+pub(crate) fn short(dir: &Path, pct: u8) -> bool {
     fs_space(dir)
         .is_some_and(|(free, size)| size > 0 && (free as u128) * 100 < (size as u128) * pct as u128)
 }
@@ -790,7 +790,7 @@ impl Registry {
                 return Err(format!("g{g} is in use by a machine"));
             }
             if let Some(k) = s.cfg.keep_from.filter(|k| *k < t) {
-                return Err(format!("g{k} is held for a group"));
+                return Err(format!("g{k} is held for a group or another server"));
             }
             s.merging = Some(t);
             Ok((t, (first.ver, first.ov.clone()), s.base_ver))

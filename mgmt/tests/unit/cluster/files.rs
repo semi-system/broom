@@ -287,3 +287,12 @@ fn what_a_new_primary_lacks_is_not_offered() {
     assert_eq!(lacking_here(&st).unwrap(), Vec::<String>::new());
     assert!(usable(&st, &img("old")));
 }
+
+#[test]
+fn the_servers_share_the_part_of_the_network_that_copies_may_take() {
+    let gigabit = 1000 * 1_000_000 / 8;
+    assert_eq!(share(Some(1000), 1), gigabit / 3);
+    assert_eq!(share(Some(1000), 3), gigabit / 9);
+    assert_eq!(share(None, 2), LAN / 2);
+    assert_eq!(share(Some(100), 50), 4 << 20, "it still gets on");
+}

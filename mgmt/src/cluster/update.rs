@@ -242,13 +242,8 @@ pub(crate) fn oldest() -> String {
         .unwrap_or_default()
 }
 
-/// What runs on the other servers now.
-pub(crate) fn busy() -> Vec<Busy> {
-    waits().0
-}
-
 /// What a restart of the others would cut off, and the names of those that are not there.
-pub(super) fn waits() -> (Vec<Busy>, Vec<String>) {
+pub(crate) fn waits() -> (Vec<Busy>, Vec<String>) {
     let (mut busy, mut away) = (Vec::new(), Vec::new());
     for s in others("", None).unwrap_or_default() {
         let name = super::name_of(&s.id);
@@ -323,6 +318,7 @@ async fn run(st: SharedState, me: Arc<Identity>, rel: Release) {
         tracing::info!("cluster: every server runs {}", rel.tag);
         return;
     };
+    crate::update::leave_alone(&st, &rel.tag);
     let text = format!(
         "Servers: updating to {} ended at {}: {why}. The servers that do not have it yet stay as they are.",
         rel.tag,

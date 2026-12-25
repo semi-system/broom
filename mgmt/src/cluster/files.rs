@@ -97,6 +97,9 @@ pub struct What {
     pub name: String,
     pub path: String,
     pub stamp: String,
+    /// From whoever has it, not only from the primary.
+    #[serde(default)]
+    pub any: bool,
 }
 
 type Key = (Kind, String);
@@ -141,6 +144,7 @@ pub(super) fn reset() {
 /// The files here that belong to a cluster this server is leaving.
 pub(super) fn forget() {
     reset();
+    let _one = COPIES.lock();
     for f in ["copies.json", "holds.json", LACKING] {
         let _ = std::fs::remove_file(super::dir().join(f));
     }
@@ -192,6 +196,10 @@ fn copies() -> Copies {
 /// The state `id` of `k` (None = no state) is one the cluster knows.
 fn note(k: &Key, id: Option<&str>) -> Result<(), String> {
     let _one = COPIES.lock();
+    // A step that was running while this server left its cluster: the file is gone, and stays so.
+    if LIVE.lock().is_none() && !cfg!(test) {
+        return Ok(());
+    }
     let mut c = copies();
     let k = text(k);
     if c.get(&k).map(String::as_str) == id {
@@ -399,16 +407,23 @@ fn here(st: &SharedState, k: &Key, name_new: bool) -> Option<Item> {
     }
 }
 
-/// Everything this server has whole. `lead`: it is the primary, so what it has counts.
+/// Everything this server has whole. `lead`: it is the primary, so what it has counts: all but what it lacks.
 fn items(st: &SharedState, lead: bool) -> Result<Vec<Item>, String> {
     let known: Copies = read_json(if lead { LACKING } else { "copies.json" });
     let keys = names(st)?.into_iter();
     let mut l: Vec<Item> = keys
         .filter_map(|k| {
             let i = here(st, &k, lead)?;
-            // A disk is served whatever version it has reached; a file is the whole one or not.
-            let same = known.get(&text(&k)) == Some(&i.id);
-            (i.disk.is_some() || same != lead).then_some(i)
+            let id = known.get(&text(&k));
+            let whole = match (&i.disk, lead) {
+                // Served whatever version it has reached.
+                (Some(_), false) => true,
+                // There was none at all: what is here now is being copied.
+                (Some(_), true) => id.is_none(),
+                // A file is the whole one or not.
+                (None, _) => (id == Some(&i.id)) != lead,
+            };
+            whole.then_some(i)
         })
         .collect();
     l.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
@@ -439,6 +454,42 @@ pub(super) fn note_lacking(st: &SharedState) -> Result<(), String> {
         }
     }
     write_json(LACKING, &out)
+}
+
+/// What this primary has not whole: once it is here, or deleted, it is forgotten.
+fn lacking(st: &SharedState) -> Result<Vec<Key>, String> {
+    let l: Copies = read_json(LACKING);
+    if l.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut keep = Copies::new();
+    let mut out = Vec::new();
+    for k in names(st)? {
+        let t = text(&k);
+        let Some(was) = l.get(&t) else { continue };
+        let row = match k.0 {
+            Kind::Image => st.db.image_by_name(&k.1)?,
+            _ => None,
+        };
+        // Published again here, or its files were exchanged.
+        let new = row.is_some_and(|i| image_now(st, &i).is_some_and(|i| i.id != *was));
+        if !new {
+            keep.insert(t, was.clone());
+            out.push(k);
+        }
+    }
+    if keep != l {
+        write_json(LACKING, &keep)?;
+    }
+    Ok(out)
+}
+
+fn not_lacking(k: &Key) -> Result<(), String> {
+    let mut l: Copies = read_json(LACKING);
+    match l.remove(&text(k)) {
+        Some(_) => write_json(LACKING, &l),
+        None => Ok(()),
+    }
 }
 
 /// The names of what this primary still has not whole.
@@ -474,8 +525,9 @@ pub(super) fn as_it_is(st: &SharedState) -> Result<Vec<Item>, String> {
         } else {
             here(st, &k, true).map(|i| (i.id, i.disk))
         };
-        let whole = |(id, disk): &(String, Option<Disk>)| {
-            disk.is_some() || lacking.get(&text(&k)) != Some(id)
+        let whole = |(id, disk): &(String, Option<Disk>)| match (disk, lacking.get(&text(&k))) {
+            (Some(_), was) => was.is_none(),
+            (None, was) => was != Some(id),
         };
         let (id, disk) = i.filter(whole).unwrap_or_default();
         out.push(Item {
@@ -522,11 +574,11 @@ fn ahead(mine: &[Item], theirs: &[Item], known: &Copies) -> Vec<Item> {
     mine.iter().filter(ahead).cloned().collect()
 }
 
-/// Take out of `ahead` the files that the other server (`theirs`) should have like this and has not whole: they are the
-/// cluster's, and stay so here. Their names.
+/// Take out of `ahead` what the other server (`theirs`) should have like this and has not whole: it is the cluster's,
+/// stays so here, and is copied there from here. Their names.
 pub(super) fn only_whole_here(ahead: &mut Vec<Item>, theirs: &[Item]) -> Vec<String> {
     let lacks = |i: &Item| find(theirs, i.kind, &i.name).is_some_and(|t| t.id.is_empty());
-    let whole = |i: &mut Item| i.disk.is_none() && i.id != BUSY && lacks(i);
+    let whole = |i: &mut Item| i.id != BUSY && lacks(i);
     ahead.extract_if(.., whole).map(|i| i.name).collect()
 }
 
@@ -596,6 +648,8 @@ pub(crate) fn keep_from(
     let others = role.and_then(|r| {
         let d = disk::read(&dir, img, false)?;
         match r {
+            // Another server that cannot take the versions must not fill this one's drive with them.
+            super::Role::Primary if is_low(&key(kind, name)) => None,
             super::Role::Primary => disk::hold(&d, &holders(&key(kind, name)), crate::now_secs()),
             // The same versions as the primary: a group can be held on any of them.
             super::Role::Secondary if retain => None,
@@ -615,6 +669,28 @@ pub(crate) fn keep_from(
 
 fn find<'a>(l: &'a [Item], kind: Kind, name: &str) -> Option<&'a Item> {
     l.iter().find(|i| i.kind == kind && i.name == name)
+}
+
+/// Disks of this primary whose drive has less room than the administrator wants free.
+static LOW: Mutex<Option<HashSet<Key>>> = Mutex::new(None);
+
+fn is_low(k: &Key) -> bool {
+    LOW.lock().as_ref().is_some_and(|l| l.contains(k))
+}
+
+/// Look at the drives. true = the daemon has to be told.
+fn note_low(st: &SharedState, list: &[Item]) -> bool {
+    let pct = crate::pins::min_free_pct(st);
+    let low: HashSet<Key> = (list.iter().filter(|i| i.disk.is_some()))
+        .filter(|i| {
+            let d = disk_at(st, i.kind, &i.name);
+            d.is_ok_and(|(dir, _)| crate::iscsid::games::short(&dir, pct))
+        })
+        .map(|i| key(i.kind, &i.name))
+        .collect();
+    let mut l = LOW.lock();
+    let was = l.replace(low.clone()).unwrap_or_default();
+    was != low
 }
 
 /// Push the disks' settings to the daemon: versions to keep, new versions, disks that are away.
@@ -715,6 +791,7 @@ pub(super) fn things(st: &SharedState, id: &str, have: Vec<Have>) -> Answer {
             tracing::error!("cluster: {e}");
         }
     }
+    let own = own_haves(st, &list);
     // Before the lists are locked: LIVE is never waited for with one of them in hand (nor the other way round).
     let (me, members) = {
         let g = LIVE.lock();
@@ -730,12 +807,47 @@ pub(super) fn things(st: &SharedState, id: &str, have: Vec<Have>) -> Answer {
         let all = g.get_or_insert_default();
         all.insert(id.to_string(), have);
         if let Some(me) = me {
-            all.insert(me, list.iter().map(have_of).collect());
+            all.insert(me, own);
         }
         all.retain(|id, _| members.contains(id));
         all.clone()
     };
     Answer::Things { list, have: all }
+}
+
+/// What the primary has (`list`), and what it is copying from the others.
+fn own_haves(st: &SharedState, list: &[Item]) -> Vec<Have> {
+    let mut out: Vec<Have> = list.iter().map(have_of).collect();
+    let l = lacking(st).unwrap_or_default();
+    out.extend(l.iter().map(progress));
+    out
+}
+
+/// `k`, which this server has not whole: how far the copy is, and what went wrong.
+fn progress(k: &Key) -> Have {
+    let now = NOW.lock().clone().filter(|n| n.0 == *k);
+    let wrong = WRONG.lock();
+    Have {
+        kind: k.0,
+        name: k.1.clone(),
+        id: String::new(),
+        from: 0,
+        ver: 0,
+        pct: now.map(|(_, done, all)| (done * 100 / all.max(1)).min(99) as u8),
+        why: wrong.as_ref().and_then(|w| w.get(k)).map(|w| w.1.clone()),
+    }
+}
+
+/// `kind`, `name` as this server has it, for a primary that lacks it.
+pub(super) fn thing(st: &SharedState, kind: Kind, name: String) -> Answer {
+    let l = items(st, !super::secondary());
+    match l {
+        Ok(l) => Answer::Things {
+            list: find(&l, kind, &name).cloned().into_iter().collect(),
+            have: HashMap::new(),
+        },
+        Err(why) => Answer::No { why },
+    }
 }
 
 /// The primary's own part of the list, also while nobody asks: which PC boots where depends on it.
@@ -744,9 +856,14 @@ pub(super) fn note_own(st: &SharedState, me: &str) {
         return;
     }
     if let Ok(l) = items(st, true) {
-        let have = l.iter().map(have_of).collect();
-        let mut g = HAVE.lock();
-        g.get_or_insert_default().insert(me.to_string(), have);
+        let have = own_haves(st, &l);
+        {
+            let mut g = HAVE.lock();
+            g.get_or_insert_default().insert(me.to_string(), have);
+        }
+        if note_low(st, &l) {
+            sync(st);
+        }
     }
 }
 
@@ -807,15 +924,7 @@ fn mine(st: &SharedState) -> Vec<Have> {
         let k = key(i.kind, &i.name);
         let n = out.iter().position(|h| h.kind == k.0 && h.name == k.1);
         let n = n.unwrap_or_else(|| {
-            out.push(Have {
-                kind: i.kind,
-                name: i.name.clone(),
-                id: String::new(),
-                from: 0,
-                ver: 0,
-                pct: None,
-                why: None,
-            });
+            out.push(progress(&k));
             out.len() - 1
         });
         let h = &mut out[n];
@@ -899,7 +1008,7 @@ pub(super) async fn fetch(st: SharedState, me: Arc<Identity>) {
                 if WRONG.lock().as_ref().is_some_and(wait) {
                     continue;
                 }
-                let r = get(&st, &me, &i).await;
+                let r = get(&st, &me, &i, None).await;
                 *NOW.lock() = None;
                 match r {
                     Ok(false) => {
@@ -915,11 +1024,11 @@ pub(super) async fn fetch(st: SharedState, me: Arc<Identity>) {
                         TELL.notify_one();
                         break; // the list may have changed meanwhile
                     }
+                    // The others of the list have their turn before it is tried again.
                     Err(Stop::Changed) => {
                         busy = true;
                         TELL.notify_one();
                         tokio::time::sleep(Duration::from_secs(1)).await;
-                        break;
                     }
                     Err(Stop::Wrong(e)) => {
                         let old = WRONG
@@ -937,6 +1046,92 @@ pub(super) async fn fetch(st: SharedState, me: Arc<Identity>) {
         if !busy {
             let _ = tokio::time::timeout(Duration::from_secs(5), WAKE.notified()).await;
         }
+    }
+}
+
+/// On a primary: fetch what it has not whole from a server that has it, for ever.
+pub(super) async fn get_lacking(st: SharedState, me: Arc<Identity>) {
+    let _ = blocking(&st, |st| {
+        finish_all(st);
+        Ok(())
+    })
+    .await;
+    loop {
+        let l = match super::secondary() {
+            true => Vec::new(),
+            false => blocking(&st, lacking).await.unwrap_or_default(),
+        };
+        for k in l {
+            let wait = |w: &HashMap<Key, (Instant, String)>| {
+                w.get(&k).is_some_and(|(t, _)| t.elapsed() < AGAIN)
+            };
+            if WRONG.lock().as_ref().is_some_and(wait) {
+                continue;
+            }
+            let Some(from) = who_has(&k) else { continue };
+            let r = get_from(&st, &me, &from, &k).await;
+            *NOW.lock() = None;
+            match r {
+                Ok(()) => {
+                    if let Some(w) = WRONG.lock().as_mut() {
+                        w.remove(&k);
+                    }
+                    tracing::info!("cluster: {} came from {}", text(&k), super::name_of(&from));
+                }
+                Err(Stop::Changed) => {}
+                Err(Stop::Wrong(e)) => {
+                    tracing::warn!("cluster: {} not copied: {e}", text(&k));
+                    let mut w = WRONG.lock();
+                    w.get_or_insert_default().insert(k, (Instant::now(), e));
+                }
+            }
+        }
+        tokio::time::sleep(ASK).await;
+    }
+}
+
+/// Another server that is there and has `k` whole.
+fn who_has(k: &Key) -> Option<String> {
+    let all = haves();
+    let has = |l: &Vec<Have>| {
+        l.iter()
+            .any(|h| (h.kind, &h.name) == (k.0, &k.1) && !h.id.is_empty())
+    };
+    let l = all.into_iter().filter(|(_, l)| has(l)).map(|(id, _)| id);
+    let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone())?;
+    l.into_iter().find(|id| *id != me && !super::away(id))
+}
+
+/// All of `k` from server `from`.
+async fn get_from(st: &SharedState, me: &Identity, from: &str, k: &Key) -> Result<(), Stop> {
+    loop {
+        let i = one_of(me, from, k).await?;
+        // A disk comes in steps: its file, then each version on it.
+        if !get(st, me, &i, Some(from)).await? {
+            break;
+        }
+        if i.kind != Kind::Golden && i.kind != Kind::Games {
+            break;
+        }
+    }
+    let k = k.clone();
+    blocking(st, move |st| {
+        not_lacking(&k)?;
+        sync(st);
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
+async fn one_of(me: &Identity, from: &str, k: &Key) -> Result<Item, Stop> {
+    let ask = || Ask::Thing {
+        kind: k.0,
+        name: k.1.clone(),
+    };
+    match data::ask_member(me, from, ask).await {
+        Ok((Answer::Things { mut list, .. }, _)) => list.pop().ok_or(Stop::Changed),
+        _ => Err(Stop::Changed),
     }
 }
 
@@ -968,19 +1163,34 @@ fn put_whole(st: &SharedState, k: &Key, dir: &Path, img: &str, same: bool) -> Re
     })
 }
 
-/// Bring `i` one step closer to what the primary has. false = nothing was missing.
-async fn get(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Stop> {
+/// Bring `i` one step closer to what the primary has, or, on a primary that lacks it, server `from`. false = nothing was
+/// missing.
+async fn get(st: &SharedState, me: &Identity, i: &Item, from: Option<&str>) -> Result<bool, Stop> {
+    // Its names are another server's: none leads out of its folders.
+    for f in &i.files {
+        place(st, i.kind, &i.name, &f.path)?;
+    }
     match i.kind {
-        Kind::Golden | Kind::Games => get_disk(st, me, i).await,
-        _ => get_files(st, me, i).await,
+        Kind::Golden | Kind::Games => get_disk(st, me, i, from).await,
+        _ => get_files(st, me, i, from).await,
     }
 }
 
-/// Bytes a second this server may fetch over the PCs' network: a third of it, the PCs come first.
+/// Bytes a second this server may fetch over the PCs' network: a third of it, the PCs come first. All servers but one
+/// fetch from that one: they share the third.
 fn lan_limit() -> u64 {
     let iface = super::HERE.lock().0.clone();
     let mbit = crate::sysmon::boot_link(&iface).and_then(|(_, s)| s);
-    mbit.map_or(LAN, |m| (m * 1_000_000 / 8 / 3).max(4 << 20))
+    let n = LIVE
+        .lock()
+        .as_ref()
+        .map_or(1, |l| l.cluster.others().count());
+    share(mbit, n)
+}
+
+fn share(mbit: Option<u64>, servers: usize) -> u64 {
+    let third = mbit.map_or(LAN, |m| m * 1_000_000 / 8 / 3);
+    (third / servers.max(1) as u64).max(4 << 20)
 }
 
 /// The PCs' network carries one copy at a time: a disk's and a base's together take no more than one of them.
@@ -1021,6 +1231,7 @@ pub(super) async fn copy_file(
         name: i.name.clone(),
         path: f.path.clone(),
         stamp,
+        any: server.is_some(),
     };
     let (mut from, limit, mut tries) = (0, lan_limit(), 0);
     while from < len.div_ceil(copy::BLOCK) {
@@ -1067,7 +1278,7 @@ pub(super) async fn copy_file(
         let o = out.clone();
         let came = blocking(st, move |_| copy::store(&o, len, &p)).await?;
         // What the page shows is the disks.
-        if server.is_none()
+        if i.kind != Kind::Base
             && let Some(n) = NOW.lock().as_mut()
         {
             n.1 += (next.min(len.div_ceil(copy::BLOCK)) - from) * copy::BLOCK;
@@ -1212,7 +1423,12 @@ fn aside(st: &SharedState, k: &Key, at: &Path) -> Result<(), String> {
     Ok(())
 }
 
-async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Stop> {
+async fn get_disk(
+    st: &SharedState,
+    me: &Identity,
+    i: &Item,
+    from: Option<&str>,
+) -> Result<bool, Stop> {
     let r = i.disk.clone().ok_or_else(|| "no disk".to_string())?;
     let (kind, name) = (i.kind, i.name.clone());
     let (dir, img) = disk_at(st, kind, &name)?;
@@ -1270,7 +1486,7 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             begin(i, &files);
             for f in &files {
                 let to = dir.join(f.path.replacen("layer-", "copy-", 1));
-                copy_file(st, me, None, i, f, f.stamp(), to).await?;
+                copy_file(st, me, from, i, f, f.stamp(), to).await?;
             }
             let id = r.id(v).to_string();
             blocking(st, move |st| {
@@ -1351,9 +1567,12 @@ async fn get_disk(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Sto
             let f = f.ok_or(Stop::Changed)?;
             begin(i, std::slice::from_ref(f));
             let to = dir.join("copy").join(img);
-            copy_file(st, me, None, i, f, f.len.to_string(), to).await?;
+            copy_file(st, me, from, i, f, f.len.to_string(), to).await?;
             // Merged into meanwhile: some blocks are of a later version. Once more, only those travel.
-            let now = fresh(st, me, kind, &name).await?;
+            let now = match from {
+                Some(from) => one_of(me, from, &k).await?,
+                None => fresh(st, me, kind, &name).await?,
+            };
             let nd = now.disk.as_ref().ok_or(Stop::Changed)?;
             if nd.merging || nd.base != r.base || nd.id(nd.base) != r.id(r.base) {
                 return Err(Stop::Changed);
@@ -1425,6 +1644,10 @@ async fn fresh(st: &SharedState, me: &Identity, kind: Kind, name: &str) -> Resul
 
 /// The folder of something this server does not have yet, on the drive its own settings choose.
 fn new_place(st: &SharedState, kind: Kind, name: &str, dir: &Path) -> Result<(), String> {
+    // A link to a folder that a power cut left behind after the folder was set aside (disk::set_aside).
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_symlink()) && !dir.exists() {
+        std::fs::remove_file(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     if std::fs::symlink_metadata(dir).is_err() {
         match kind {
             Kind::Golden => {
@@ -1454,7 +1677,12 @@ fn beside(p: &Path) -> PathBuf {
 }
 
 /// Images, ISO files, driver packages.
-async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, Stop> {
+async fn get_files(
+    st: &SharedState,
+    me: &Identity,
+    i: &Item,
+    from: Option<&str>,
+) -> Result<bool, Stop> {
     let k = key(i.kind, &i.name);
     let (i2, k2) = (i.clone(), k.clone());
     let there = blocking(st, move |st| {
@@ -1503,6 +1731,24 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
         return Ok(false);
     }
     begin(i, &i.files);
+    // All of it, before hours are spent on the first files.
+    let i2 = i.clone();
+    blocking(st, move |st| {
+        let mut need = 0;
+        for f in &i2.files {
+            let here = |p: &Path| info(p, String::new());
+            let old = here(&place(st, i2.kind, &i2.name, &f.path)?);
+            if old.is_none_or(|o| o.stamp() != f.stamp()) {
+                let has = here(&staged(st, &i2, f)?).map_or(0, |i| i.used);
+                need += f.used.min(f.len).saturating_sub(has);
+            }
+        }
+        let first = i2.files.iter().max_by_key(|f| f.len).ok_or("no files")?;
+        let at = staged(st, &i2, first)?;
+        let dir = at.ancestors().find(|d| d.is_dir()).ok_or("no folder")?;
+        crate::publish::need_space(dir, need, "the copy")
+    })
+    .await?;
     for f in &i.files {
         let at = place(st, i.kind, &i.name, &f.path)?;
         let to = staged(st, i, f)?;
@@ -1536,11 +1782,16 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
                     n.1 += f.len;
                 }
             }
-            false => copy_file(st, me, None, i, f, f.stamp(), to).await?,
+            false => copy_file(st, me, from, i, f, f.stamp(), to).await?,
         }
     }
     let i = i.clone();
+    let lead = from.is_some();
     let done = blocking(st, move |st| {
+        // Published here meanwhile: that one counts.
+        if lead && (st.job_running(&i.name) || !lacking(st)?.contains(&k)) {
+            return Ok(false);
+        }
         exchange(st, &i)?;
         // The database may be a moment ahead of the files, or behind them.
         let l = here(st, &k, false);
@@ -1565,13 +1816,21 @@ async fn get_files(st: &SharedState, me: &Identity, i: &Item) -> Result<bool, St
 fn staged(st: &SharedState, i: &Item, f: &Info) -> Result<PathBuf, String> {
     let at = place(st, i.kind, &i.name, &f.path)?;
     let Some((part, rest)) = f.path.split_once('/').filter(|_| i.kind == Kind::Image) else {
-        // The library may be a link to a file on a disk.
-        if i.kind == Kind::Iso
-            && std::fs::symlink_metadata(&at).is_err()
-            && let Some(d) = crate::volumes::choose(st, "iso", None)?
-        {
-            let dir = crate::volumes::folder_on(st, &d, "isos")?;
-            return Ok(beside(&dir.join(&i.name)));
+        // The library may be a link to a file on a disk. The same one until it is whole: the disk with the most room is
+        // another one while the copy fills this one.
+        static CHOSEN: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
+        if i.kind == Kind::Iso && std::fs::symlink_metadata(&at).is_err() {
+            let mut g = CHOSEN.lock();
+            let was = g.get_or_insert_default();
+            if let Some(p) = was.get(&i.name).filter(|p| p.exists()) {
+                return Ok(p.clone());
+            }
+            if let Some(d) = crate::volumes::choose(st, "iso", None)? {
+                let dir = crate::volumes::folder_on(st, &d, "isos")?;
+                let p = beside(&dir.join(&i.name));
+                was.insert(i.name.clone(), p.clone());
+                return Ok(p);
+            }
         }
         return Ok(beside(&std::fs::canonicalize(&at).unwrap_or(at)));
     };
@@ -1679,8 +1938,16 @@ fn clean(st: &SharedState, list: &[Item]) -> Result<(), String> {
                     .map_err(|e| e.to_string())
             }
         };
+        // Tried again with the next look; said once.
+        static SAID: Mutex<Option<HashSet<Key>>> = Mutex::new(None);
         if let Err(e) = r {
-            tracing::warn!("cluster: {t} is gone from the cluster; deleting it here: {e}");
+            if SAID.lock().get_or_insert_default().insert(k) {
+                tracing::warn!("cluster: {t} is gone from the cluster; deleting it here: {e}");
+            }
+            continue;
+        }
+        if let Some(s) = SAID.lock().as_mut() {
+            s.remove(&k);
         }
         note(&k, None)?;
         tracing::info!("cluster: {t} deleted, as on the primary");
@@ -1690,8 +1957,7 @@ fn clean(st: &SharedState, list: &[Item]) -> Result<(), String> {
 
 // ---------- the Servers page ----------
 
-/// Each thing and which of the servers `ids` have it, for GET /api/cluster. What the primary should have and only others
-/// have whole is there too.
+/// Each thing and which of the servers `ids` have it, for GET /api/cluster: also what the primary lacks itself.
 pub(super) fn status(primary: &str, ids: &[String]) -> serde_json::Value {
     let g = HAVE.lock();
     let Some(all) = g.as_ref() else {
@@ -1700,22 +1966,23 @@ pub(super) fn status(primary: &str, ids: &[String]) -> serde_json::Value {
     let Some(top) = all.get(primary) else {
         return serde_json::json!([]);
     };
-    let others = ids.iter().filter(|id| *id != primary);
-    let mut only: Vec<&Have> = Vec::new();
-    for h in others.filter_map(|id| all.get(id)).flatten() {
-        let same = |x: &&Have| x.kind == h.kind && x.name == h.name;
-        if !h.id.is_empty() && !top.iter().any(|x| same(&x)) && !only.iter().any(same) {
-            only.push(h);
+    let of = |id: &String, t: &Have| {
+        let l = all.get(id)?;
+        l.iter().find(|h| h.kind == t.kind && h.name == t.name)
+    };
+    let rows = top.iter().map(|t| {
+        // The one that counts: the primary's, or while it has none, that of a server that has it.
+        let whole = |h: &&Have| !h.id.is_empty();
+        let t = match t.id.is_empty() {
+            true => ids.iter().filter_map(|id| of(id, t)).find(whole),
+            false => None,
         }
-    }
-    let rows = top.iter().chain(only).map(|t| {
+        .unwrap_or(t);
         let on = ids.iter().map(|id| {
-            let h = all
-                .get(id)
-                .and_then(|l| l.iter().find(|h| h.kind == t.kind && h.name == t.name));
+            let h = of(id, t);
             serde_json::json!({
                 "server": id,
-                "ok": h.is_some_and(|h| h.id == t.id),
+                "ok": h.is_some_and(|h| h.id == t.id && !h.id.is_empty()),
                 "ver": h.filter(|h| !h.id.is_empty()).map(|h| h.ver),
                 "pct": h.and_then(|h| h.pct),
                 "why": h.and_then(|h| h.why.clone()),

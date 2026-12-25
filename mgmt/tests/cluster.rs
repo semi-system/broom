@@ -913,14 +913,21 @@ fn a_secondary_is_read_only() {
             "{}",
             r.text()
         );
+        // One setting for all servers, whichever is the primary.
+        let auto = json!({"auto": true});
+        let r = t.b.post("/api/update/settings", &auto);
+        assert!(r.status == 400 && r.text().contains(SRV), "{}", r.text());
+        ok(&t.a, "/api/update/settings", auto);
+        until("the setting on both", 5, || {
+            t.b.get("/api/update/status").json()["auto"] == true
+        });
+        ok(&t.a, "/api/update/settings", json!({"auto": false}));
         // Work that was running here when it joined can be ended here.
         for path in ["/api/vm/stop", "/api/onboard/cancel", "/api/diag/cancel"] {
             let r = t.b.post(path, &json!({}));
             assert!(!r.text().contains("primary"), "{path}: {}", r.text());
         }
         // The rest of its own.
-        let r = t.b.post("/api/update/settings", &json!({"auto": false}));
-        assert_eq!(r.status, 200, "{}", r.text());
         let r = t.b.post("/api/config/zram-reserve", &json!({"mb": 512}));
         assert_ne!(r.status, 409, "{}", r.text());
         t.copied(3);
@@ -2172,34 +2179,45 @@ fn the_role_stays_while_something_is_being_made() {
     });
 }
 
-/// The new primary lacks an image, and an administrator changed something there: the old one follows, still has the image
-/// and says so, and brings it back when it gets the role.
+/// The new primary lacks an image and a golden, and an administrator changed something there: the old one follows, and
+/// the new one gets them from it.
 #[test]
 fn an_image_only_the_old_primary_has_is_not_lost() {
     sandbox("an_image_only_the_old_primary_has_is_not_lost", || {
         let (mut t, mut g) = with_image("cl-only", "disk");
         std::thread::sleep(Duration::from_secs(3));
         publish_again(&t.a, &mut g, true);
+        let disk: Vec<u8> = (0..3u32 << 20).map(|i| (i / 777) as u8).collect();
+        golden(&t.a, &t.home_a, "w11", &disk);
         std::thread::sleep(Duration::from_millis(300));
         t.srv_a.take().unwrap().crash();
+        let w11 = t.home_b.0.join("goldens/w11/golden.img");
         assert!(image_at(&t.home_b) != g.disk, "the test came too late");
+        assert!(!w11.exists(), "the test came too late");
         until("a new primary", 50, || role(&t.b) == "primary");
+        assert!(t.b.get("/api/diskless").text().contains("w11"));
         add_pc(&t.b, 7);
         t.srv_a = Some(Server::start(&t.home_a));
         led_by(&t, SRV2, 40);
-        until("the old one has it", 30, || has(&t.b, "ubuntu", SRV));
-        assert!(!has(&t.b, "ubuntu", SRV2));
+        for what in ["ubuntu", "w11"] {
+            until(what, 60, || has(&t.b, what, SRV) && has(&t.b, what, SRV2));
+        }
+        assert!(image_at(&t.home_a) == g.disk && image_at(&t.home_b) == g.disk);
+        assert!(head(&w11, disk.len()) == disk);
+        // The PCs get it there, under the name the database has.
+        let iqn = iqn(&t.home_b);
+        let at = |n: &u32| Iscsi::login_at(SRV2, &format!("{iqn}:ubuntu.g{n}")).is_ok();
+        let n = (1..9).rev().find(at).expect("the image is served");
+        reads(SRV2, &format!("{iqn}:ubuntu.g{n}"), &g.disk[..1 << 20]);
         let said = t.a.get("/api/notices").text();
-        assert!(said.contains("does not have these whole: ubuntu"), "{said}");
+        assert!(!said.contains("aside"), "{said}");
+        // And it is one like any other from now on: the role goes back without a question.
+        t.copied(10);
         let c = cluster(&t.b);
         let l = c["servers"].as_array().unwrap();
         let id = json!({"id": l.iter().find(|s| s["addr"] == SRV).unwrap()["id"]});
         ok(&t.b, "/api/cluster/primary", id);
         led_by(&t, SRV, 40);
-        until("the image on both", 60, || {
-            has(&t.a, "ubuntu", SRV) && has(&t.a, "ubuntu", SRV2)
-        });
-        assert!(image_at(&t.home_a) == g.disk && image_at(&t.home_b) == g.disk);
         assert!(names(&t.a).contains(&"pc7".into()));
     });
 }
