@@ -138,7 +138,7 @@ fn only_a_primarys_own_list_is_news() {
     };
     let mut c = of("c", "a", 5);
     let asked = |c: &mut Cluster, from: &str, primary: &str, term| {
-        news(c, from, &of(from, primary, term).list())
+        news(c, from, &of(from, primary, term).list(), None)
     };
     assert_eq!(asked(&mut c, "a", "a", 5), Followed::Same);
     assert_eq!(asked(&mut c, "b", "b", 4), Followed::Same, "an earlier one");

@@ -934,6 +934,9 @@
   "sv_update_none": "Mọi server đang bật đã chạy bản",
   "sv_update_busy": "Đang chạy:",
   "sv_update_away": "Đang vắng mặt, giữ nguyên bản cũ:",
+  "pw_again": "Mật khẩu của bạn",
+  "pw_again_why": "Muốn thêm, gỡ server hoặc đổi server chính thì phải nhập mật khẩu của {0}. Mật khẩu có hiệu lực trong 5 phút.",
+  "pw_again_needed": "chưa thay đổi gì: cần nhập mật khẩu",
   "sv_update_anyway": "Vẫn cập nhật?",
   "upd_cluster_primary": "Áp dụng cho mọi server trong cụm: cập nhật lần lượt từng server, server này sau cùng.",
   "upd_cluster_secondary": "Server chính cập nhật mọi server trong cụm: chọn cập nhật tự động và lịch cập nhật trên trang của server chính."

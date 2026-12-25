@@ -248,6 +248,8 @@ pub trait Db: Send + Sync {
     /// Become a secondary of a server that has the changes up to `common`, and config `cluster` = `cluster`, as one
     /// step. What administrators changed since goes into a list (`asides`), which names `file`. → how many.
     fn step_down(&self, common: Option<Head>, file: &str, cluster: &str) -> DbResult<usize>;
+    /// On a secondary, before its data is replaced: what is in no other server's since `common` goes into such a list.
+    fn keep_aside(&self, common: Head, file: &str) -> DbResult<usize>;
     fn asides(&self) -> DbResult<Vec<Aside>>;
     fn aside_done(&self, id: i64) -> DbResult<()>;
     /// The last change of the shared data.

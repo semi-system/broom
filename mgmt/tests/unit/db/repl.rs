@@ -1047,3 +1047,26 @@ fn a_key_is_not_given_twice_after_a_new_network_card() {
     a.take_reports(&[sent(Some(id))]).unwrap();
     assert_eq!(state().as_deref(), Some("sent"));
 }
+
+/// On the side that gives way a PC used up its one-time boot: the other side hears of it.
+#[test]
+fn a_one_time_boot_that_was_used_up_is_told() {
+    let a = open();
+    a.set_mode(Mode::Leads).unwrap();
+    a.set_config(
+        "boot_once",
+        r#"{"3":{"until":50},"4":{"until":60},"5":{"until":70}}"#,
+    )
+    .unwrap();
+    let common = a.head().unwrap();
+    a.set_config("boot_once", r#"{"3":{"until":50},"4":{"until":60}}"#)
+        .unwrap(); // an administrator took that one back
+    a.once_used(3, 50).unwrap();
+    a.step_down(Some(common), "", "{}").unwrap();
+    let l = a.outbox(1 << 20).unwrap().1;
+    let used = Report::OnceUsed {
+        machine: 3,
+        until: 50,
+    };
+    assert_eq!(l, [used]);
+}

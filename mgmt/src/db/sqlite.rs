@@ -965,6 +965,10 @@ impl Db for Sqlite {
         Ok(n)
     }
 
+    fn keep_aside(&self, common: Head, file: &str) -> DbResult<usize> {
+        self.tx(|t| repl::keep_aside(t, Some(common), file))
+    }
+
     fn asides(&self) -> DbResult<Vec<Aside>> {
         repl::asides(&self.c())
     }

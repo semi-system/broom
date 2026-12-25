@@ -83,6 +83,9 @@ pub struct Said {
     failed: Option<(String, String)>,
     #[serde(default)]
     proving: bool,
+    /// `failed` is the release's own fault: it did not stay up. Otherwise it could not be got, this time.
+    #[serde(default)]
+    bad: bool,
     /// What a restart would cut off.
     #[serde(default)]
     busy: Vec<Busy>,
@@ -98,6 +101,7 @@ static FAILED: Mutex<Option<(String, String)>> = Mutex::new(None);
 pub(super) fn said(st: &SharedState) -> Said {
     let failed = FAILED.lock().clone();
     Said {
+        bad: failed.is_none() && crate::update::rolled_back().is_some(),
         version: crate::VERSION.into(),
         failed: failed.or_else(crate::update::rolled_back),
         proving: crate::update::proving(),
@@ -174,7 +178,12 @@ struct Run {
     at: Option<(String, Instant)>,
     /// Where it ended, and why.
     stopped: Option<(String, String)>,
+    /// When it began.
+    since: Instant,
 }
+
+/// One that ended for a reason that may be gone by now is tried again by itself after this long.
+const AGAIN: Duration = Duration::from_secs(6 * 3600);
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
 
@@ -288,9 +297,9 @@ pub(crate) fn start(st: &SharedState, rel: &Release, by_itself: bool) -> Result<
         let mut g = RUN.lock();
         match g.as_ref() {
             Some(r) if r.stopped.is_none() => return Err("an update is already running".into()),
-            Some(r) if by_itself && r.tag == rel.tag => {
+            Some(r) if by_itself && r.tag == rel.tag && r.since.elapsed() < AGAIN => {
                 return Err(format!(
-                    "updating all servers to {} has failed: see the Servers page, and try it again there",
+                    "updating all servers to {} has failed: it is tried again in some hours, or on the Servers page",
                     rel.tag
                 ));
             }
@@ -300,6 +309,7 @@ pub(crate) fn start(st: &SharedState, rel: &Release, by_itself: bool) -> Result<
             tag: rel.tag.clone(),
             at: None,
             stopped: None,
+            since: Instant::now(),
         });
     }
     // After `RUN` is set, as role.rs looks at that after `Handing`: one of the two sees the other.
@@ -318,7 +328,9 @@ async fn run(st: SharedState, me: Arc<Identity>, rel: Release) {
         tracing::info!("cluster: every server runs {}", rel.tag);
         return;
     };
-    crate::update::leave_alone(&st, &rel.tag);
+    if tell::of(&id).is_some_and(|o| o.update.bad) {
+        crate::update::leave_alone(&st, &rel.tag);
+    }
     let text = format!(
         "Servers: updating to {} ended at {}: {why}. The servers that do not have it yet stay as they are.",
         rel.tag,

@@ -41,6 +41,10 @@ pub struct Beat {
     pub proto: u32,
     pub cluster: String,
     pub id: String,
+    /// Who it is for: `heard` and `hears` are about that one. One that is not heard is looked for with a packet to
+    /// everybody.
+    #[serde(default)]
+    pub to: String,
     /// The sender's start number and its packet's number since: later packets have higher ones.
     pub start: u64,
     pub seq: u64,

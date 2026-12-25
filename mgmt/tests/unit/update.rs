@@ -696,3 +696,29 @@ fn schedule_runs_waits_and_gives_up() {
         Did::ScheduleDone
     ));
 }
+
+/// A server that is off holds the update up: that is said, once.
+#[test]
+fn an_update_that_waits_for_a_dead_server_is_told() {
+    let new = "2999-01-01T00-00-00Z";
+    let on = Settings {
+        auto: true,
+        at: None,
+    };
+    let off = |who: &str| Busy {
+        kind: OFF.into(),
+        detail: who.into(),
+        count: 1,
+    };
+    let (mut f, mut bg) = (Fake::new(new), Bg::default());
+    f.busy = busy_one();
+    assert_eq!(tick(&on, 10_000, &f, &mut bg), Did::Nothing, "only PCs");
+    f.busy.push(off("two"));
+    let waits = |who: &str| Did::Waits(new.into(), who.into());
+    assert_eq!(tick(&on, 10_060, &f, &mut bg), waits("two"));
+    assert_eq!(tick(&on, 10_120, &f, &mut bg), Did::Nothing, "told");
+    f.busy = vec![off("three")];
+    assert_eq!(tick(&on, 10_180, &f, &mut bg), waits("three"));
+    f.busy.clear();
+    assert_eq!(tick(&on, 10_240, &f, &mut bg), Did::Installed(new.into()));
+}

@@ -76,6 +76,7 @@ pub(crate) fn beat_from_x(seq: u64, f: impl FnOnce(&mut Beat)) {
         proto: beat::PROTO,
         cluster: "c".into(),
         id: "x".into(),
+        to: "me".into(),
         start: 1,
         seq,
         heard: l.start,

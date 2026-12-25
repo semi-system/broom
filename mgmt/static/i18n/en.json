@@ -941,6 +941,9 @@
   "sv_update_none": "Every server that is on runs",
   "sv_update_busy": "Running now:",
   "sv_update_away": "Not there now, they stay as they are:",
+  "pw_again": "Your password",
+  "pw_again_why": "Servers are only added, removed or put in charge with the password of {0}. It counts for 5 minutes.",
+  "pw_again_needed": "nothing was changed: the password is needed",
   "sv_update_anyway": "Update all the same?",
   "upd_cluster_primary": "Here for all servers of the cluster: they are updated one after the other, this one last.",
   "upd_cluster_secondary": "The primary updates all servers of the cluster: the automatic update and the schedule are chosen on its page."

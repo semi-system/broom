@@ -95,7 +95,7 @@ pub(super) async fn changes(st: SharedState, id: String, after: Head) -> Answer 
         tokio::pin!(woke);
         woke.as_mut().enable(); // from here on, before looking: a change in between is not missed
         if !mine(&id) {
-            return Answer::NotMember;
+            return super::not_member();
         }
         match blocking(&st, move |st| st.db.changes(after)).await {
             Ok(Changes::Copy) => {
@@ -273,6 +273,11 @@ async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong>
         .await
         .map_err(Wrong::Stored)?,
         Answer::Copy(d) => {
+            if after.uid != 0
+                && let Err(e) = keep_own(st, me).await
+            {
+                tracing::warn!("cluster: what only this server has could not be looked for: {e}");
+            }
             blocking(st, move |st| {
                 st.db.replace(&d)?;
                 note_head(st);
@@ -288,6 +293,41 @@ async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong>
         a => return Err(Wrong::Unreachable(format!("{a:?}"))),
     };
     came(st, keys.as_deref()).await;
+    Ok(())
+}
+
+/// The primary's data is about to replace this server's, which goes on otherwise than the primary's after some change:
+/// that primary took the role without what the one before had changed last, and this server knows it. It must not be
+/// lost without a word.
+async fn keep_own(st: &SharedState, me: &Identity) -> Result<(), String> {
+    let trail = blocking(st, |st| st.db.trail()).await?;
+    let disks = Vec::new();
+    let common = match ask(me, || Ask::Meet { trail, disks }).await?.0 {
+        Answer::Met { common, .. } => common,
+        a => return Err(format!("{a:?}")),
+    };
+    // None: it was away for so long that nobody can tell.
+    let Some(common) = common else { return Ok(()) };
+    let n = blocking(st, move |st| {
+        if st.db.own_changes(Some(common))?.is_empty() {
+            return Ok(0);
+        }
+        let file = super::free_file("set-aside");
+        let copy = crate::home().join(&file);
+        st.db.backup(&copy)?;
+        let n = st.db.keep_aside(common, &file);
+        if n != Ok(0) {
+            return n;
+        }
+        let _ = std::fs::remove_file(&copy); // it is in a list already
+        n
+    })
+    .await?;
+    if n > 0 {
+        let e = "Servers: the primary does not have the last changes that this server had from the primary before it. \
+                 The list is on the Servers page.";
+        crate::notices::warn(st, "cluster:role", e);
+    }
     Ok(())
 }
 

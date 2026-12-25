@@ -7,6 +7,7 @@ fn beat(id: &str, start: u64, seq: u64, link: Link) -> Beat {
         proto: PROTO,
         cluster: "c1".into(),
         id: id.into(),
+        to: String::new(),
         start,
         seq,
         heard: 0,

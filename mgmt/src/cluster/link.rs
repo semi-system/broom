@@ -16,6 +16,7 @@ use tokio_rustls::rustls::{self, pki_types::ServerName};
 
 use super::copy::{self, Mine, Part};
 use super::files::{Have, Item, Kind, What};
+use super::seal::Seal;
 use super::state::List;
 use crate::db::{Dump, Entry, Head, Report};
 use crate::vnc::Screen;
@@ -59,6 +60,12 @@ impl Identity {
         })
     }
 
+    /// The certificate (DER), and its key to sign with.
+    pub fn parts(&self) -> (&[u8], &dyn rustls::sign::SigningKey) {
+        let cert = self.key.cert.first().map_or(&[][..], |c| c.as_ref());
+        (cert, &*self.key.key)
+    }
+
     pub fn save(&self, dir: &Path) -> Result<(), String> {
         let e = |e: std::io::Error| format!("{}: {e}", dir.display());
         crate::tls::private_dir(dir).map_err(e)?;
@@ -88,6 +95,8 @@ pub enum Ask {
     },
     /// The member list.
     List,
+    /// The last list the server asked got from a primary, as that one signed it.
+    Seal,
     /// The caller leaves the cluster.
     Leave,
     /// What follows this change of the shared data: the last one the caller has.
@@ -134,10 +143,16 @@ pub enum Answer {
         cluster: String,
         key: String,
         list: List,
+        seal: Option<Seal>,
     },
-    List(List),
-    /// The primary does not know the caller (any more).
-    NotMember,
+    List(List, Option<Seal>),
+    Seal(Option<Seal>),
+    /// The primary does not know the caller (any more). Its own list goes back to the one with number `base`, when it
+    /// took the role (0 = it always had it) with `term`.
+    NotMember {
+        term: u64,
+        base: u64,
+    },
     Ok,
     /// None: nothing new for now.
     Changes(Vec<Entry>),
@@ -160,6 +175,7 @@ pub enum Answer {
         changes: usize,
         disks: Vec<Item>,
         list: List,
+        seal: Option<Seal>,
         /// The caller lost the role because it crashed again and again, not long ago: it does not take it back yet.
         #[serde(default)]
         failing: bool,

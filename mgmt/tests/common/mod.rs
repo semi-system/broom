@@ -16,6 +16,8 @@ pub const SRV: &str = "10.99.0.1";
 pub const CLI: &str = "10.99.0.2";
 /// The second server of `two_servers` (netns "srv2").
 pub const SRV2: &str = "10.99.0.3";
+/// A third one (`third_server`, netns "srv3").
+pub const SRV3: &str = "10.99.0.6";
 pub const SRV_IF: &str = "srv0";
 pub const CLI_IF: &str = "cli0";
 pub const PASSWORD: &str = "integration-test";
@@ -126,6 +128,18 @@ pub fn two_servers() {
          ip -n srv2 link set lo up
          ip -n srv2 addr add {SRV2}/24 dev {SRV_IF}
          ip -n srv2 link set {SRV_IF} up"
+    ));
+}
+
+/// A third one, after `two_servers`: its cable ends at p4 of the switch.
+pub fn third_server() {
+    sh(&format!(
+        "ip netns add srv3
+         ip -n srv3 link add {SRV_IF} type veth peer name p4 netns sw
+         ip -n sw link set p4 master lan up
+         ip -n srv3 link set lo up
+         ip -n srv3 addr add {SRV3}/24 dev {SRV_IF}
+         ip -n srv3 link set {SRV_IF} up"
     ));
 }
 
@@ -267,6 +281,13 @@ impl Server {
         s
     }
 
+    /// Start and wait, as the server at `at` (SRV, SRV2 or SRV3).
+    pub fn start_at(at: &'static str, home: &Home) -> Server {
+        let s = Server::spawn_at(at, home, &bin(), &[], &[]);
+        s.wait_up();
+        s
+    }
+
     /// Start and wait: the server of namespace `net` ("srv", "srv2"), which has another address now.
     pub fn start_moved(home: &Home, net: &str, at: &'static str) -> Server {
         let first = if net == "srv" { SRV } else { SRV2 };
@@ -302,7 +323,8 @@ impl Server {
             // Its own /run too: the iSCSI daemon's socket is there. The same one after a restart.
             let run = home.0.join("run");
             std::fs::create_dir_all(&run).unwrap();
-            cmd.args(["netns", "exec", "srv2", "sh", "-ec"])
+            let net = if at == SRV3 { "srv3" } else { "srv2" };
+            cmd.args(["netns", "exec", net, "sh", "-ec"])
                 .arg("mount --bind \"$0\" /run; exec \"$@\"")
                 .arg(run);
         }
@@ -432,8 +454,23 @@ pub mod pw {
     pub fn sign_in(user: &str, pw: &str) -> Result<super::Http, u16> {
         sign_in_via(super::Http::new(), user, pw)
     }
-    /// The same through `h` (e.g. an HTTPS client).
-    pub fn sign_in_via(mut h: super::Http, user: &str, pw: &str) -> Result<super::Http, u16> {
+    /// The password again, for what asks for it: the status.
+    pub fn again(h: &super::Http, user: &str, pw: &str) -> u16 {
+        match prove(h, user, pw) {
+            Ok(p) => h.post("/api/password/again", &p.body).status,
+            Err(status) => status,
+        }
+    }
+
+    /// What a password gives after the server's hello.
+    struct Proof {
+        body: serde_json::Value,
+        client: [u8; 32],
+        server: [u8; 32],
+        t: String,
+    }
+
+    fn prove(h: &super::Http, user: &str, pw: &str) -> Result<Proof, u16> {
         let cnonce =
             hex(&Sha256::digest(format!("{user}{pw}{:?}", std::time::Instant::now()))[..16]);
         let r = h.post(
@@ -449,25 +486,33 @@ pub mod pw {
             a["iter"].as_u64().unwrap() as u32,
             a["snonce"].as_str().unwrap().to_string(),
         );
-        let (c, st, sv) = keys(pw, &salt, iter);
+        let (client, st, server) = keys(pw, &salt, iter);
         let t = format!("broom-login|{user}|{cnonce}|{snonce}");
-        let proof = hex(&x(&c, &mac(&st, t.as_bytes())));
-        let r = h.post(
-            "/api/auth/login",
-            &serde_json::json!({"hs": a["hs"], "proof": proof}),
-        );
+        let proof = hex(&x(&client, &mac(&st, t.as_bytes())));
+        Ok(Proof {
+            body: serde_json::json!({"hs": a["hs"], "proof": proof}),
+            client,
+            server,
+            t,
+        })
+    }
+
+    /// The same through `h` (e.g. an HTTPS client).
+    pub fn sign_in_via(mut h: super::Http, user: &str, pw: &str) -> Result<super::Http, u16> {
+        let p = prove(&h, user, pw)?;
+        let r = h.post("/api/auth/login", &p.body);
         if r.status != 200 {
             return Err(r.status);
         }
         assert_eq!(
             r.json()["server_proof"],
-            hex(&mac(&sv, t.as_bytes())),
+            hex(&mac(&p.server, p.t.as_bytes())),
             "the server proves it holds the account"
         );
         h.take_cookie(&r);
         h.sk = Some(mac(
-            &c,
-            [b"session|".as_slice(), t.as_bytes()].concat().as_slice(),
+            &p.client,
+            [b"session|".as_slice(), p.t.as_bytes()].concat().as_slice(),
         ));
         Ok(h)
     }

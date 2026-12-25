@@ -16,6 +16,7 @@ use super::beat::State;
 use super::data::{self, blocking};
 use super::lead::{self, Do, Other, Outcome, View};
 use super::link::{Answer, Ask, Identity};
+use super::seal::Seal;
 use super::state::{Cluster, Followed, List, Role};
 use super::{BUSY, EDIT, HERE, LIVE, Live, files};
 use crate::SharedState;
@@ -309,17 +310,18 @@ pub(super) fn compared(
 ) -> Answer {
     let live = LIVE.lock();
     let l = live.as_ref();
-    let l = l.map(|l| (l.cluster.list(), l.peers.failing(id)));
+    let l = l.map(|l| (super::sealed(l), l.peers.failing(id)));
     drop(live);
     let r = l
         .ok_or(super::NOT_IN.to_string())
-        .and_then(|(list, failing)| {
+        .and_then(|((list, seal), failing)| {
             let Met { common, changes } = st.db.meet(trail)?;
             Ok(Answer::Met {
                 common,
                 changes: changes + files::ahead_of(st, disks)?.len(),
                 disks: files::as_it_is(st)?,
                 list,
+                seal,
                 failing,
             })
         });
@@ -332,14 +334,15 @@ async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Resu
     doubt(st).await?;
     let (trail, disks) = blocking(st, |st| Ok((st.db.trail()?, files::as_it_is(st)?))).await?;
     let ask = || Ask::Meet { trail, disks };
-    let (common, changes, disks, list, can) = match data::ask_member(me, id, ask).await?.0 {
+    let (common, changes, disks, list, seal, can) = match data::ask_member(me, id, ask).await?.0 {
         Answer::Met {
             common,
             changes,
             disks,
             list,
+            seal,
             failing,
-        } => (common, changes, disks, list, lan && !failing),
+        } => (common, changes, disks, list, seal, lan && !failing),
         Answer::No { why } => return Err(why),
         a => return Err(format!("{a:?}")),
     };
@@ -371,7 +374,7 @@ async fn meet(st: &SharedState, me: &Arc<Identity>, id: &str, lan: bool) -> Resu
             crate::notices::warn(st, "cluster:role", e);
         }
         Outcome::Wait => return Ok(false),
-        Outcome::Follow => give_way(st, me, common, list, ahead, whole).await?,
+        Outcome::Follow => give_way(st, me, common, (list, seal), ahead, whole).await?,
     }
     Ok(true)
 }
@@ -382,10 +385,12 @@ async fn give_way(
     st: &SharedState,
     me: &Arc<Identity>,
     common: Option<Head>,
-    list: List,
+    (list, seal): (List, Option<Seal>),
     ahead: Vec<files::Item>,
     whole: Vec<String>,
 ) -> Result<(), String> {
+    let own = LIVE.lock().as_ref().map(|l| l.cluster.list());
+    let servers = own.map_or_else(Vec::new, |own| only_in(&own, &list));
     let disks: Vec<String> = ahead.iter().map(|i| i.name.clone()).collect();
     stop_copying().await;
     let r = blocking(st, move |st| {
@@ -399,7 +404,7 @@ async fn give_way(
                 st.db.backup(&copy)?;
             }
             files::known_but(st, &ahead)?;
-            let follow = |c: &mut Cluster| match c.follow(&list) {
+            let follow = |c: &mut Cluster| match c.follow(&list, seal) {
                 Followed::Gone => Err("this server is not in the primary's list".into()),
                 _ => Ok(()),
             };
@@ -424,6 +429,12 @@ async fn give_way(
     if n > 0 {
         text += " What was changed here meanwhile did not go to the others: the list is on the Servers page.";
     }
+    if !servers.is_empty() {
+        text += &format!(
+            " The list of servers was another one here: {}. Set that again on the primary's page.",
+            servers.join(", ")
+        );
+    }
     if !disks.is_empty() {
         text += &format!(
             " These disks were made or changed only here, and stay in this server's folders: {}.",
@@ -437,10 +448,28 @@ async fn give_way(
         );
     }
     tracing::warn!("{text}");
-    if n > 0 || !disks.is_empty() || !whole.is_empty() {
+    if n > 0 || !disks.is_empty() || !whole.is_empty() || !servers.is_empty() {
         crate::notices::warn(st, "cluster:role", &text);
     }
     Ok(())
+}
+
+/// What the list `own` says otherwise than `theirs`, when it is no older one: for the administrator.
+fn only_in(own: &List, theirs: &List) -> Vec<String> {
+    if own.rev < theirs.rev && own.term < theirs.term {
+        return Vec::new();
+    }
+    let each = own.members.iter().filter_map(|m| {
+        let Some(t) = theirs.members.iter().find(|t| t.id == m.id) else {
+            return Some(format!("{} ({}) had joined", m.name, m.addr));
+        };
+        let link = |l: Option<std::net::Ipv4Addr>| l.map_or("none".into(), |l| l.to_string());
+        if t.weight != m.weight {
+            return Some(format!("{} had weight {}", m.name, m.weight));
+        }
+        (t.link != m.link).then(|| format!("{} had direct cable {}", m.name, link(m.link)))
+    });
+    each.collect()
 }
 
 // ---------- the administrator chooses another primary ----------
@@ -553,8 +582,8 @@ async fn hand_now(st: &SharedState, me: &Arc<Identity>, id: &str, term: u64) -> 
         .await?
         .0
     {
-        Answer::List(l) if l.primary == id && l.term == term => {
-            give_way(st, me, Some(head), l, Vec::new(), Vec::new()).await
+        Answer::List(l, seal) if l.primary == id && l.term == term => {
+            give_way(st, me, Some(head), (l, seal), Vec::new(), Vec::new()).await
         }
         Answer::No { why } => Err(why),
         a => Err(format!("{a:?}")),
@@ -563,7 +592,7 @@ async fn hand_now(st: &SharedState, me: &Arc<Identity>, id: &str, term: u64) -> 
 
 /// The primary, server `from`, gives this server its role.
 pub(super) async fn given(st: SharedState, from: String, term: u64, head: Head) -> Answer {
-    let r: Result<List, String> = async {
+    let r: Result<(List, Option<Seal>), String> = async {
         let wait = tokio::time::timeout(Duration::from_secs(5), BUSY.lock());
         let _one = wait.await.map_err(|_| "it is busy")?;
         let ok = LIVE
@@ -580,12 +609,12 @@ pub(super) async fn given(st: SharedState, from: String, term: u64, head: Head) 
             return Err("it does not have the last change".into());
         }
         take_lead(&st, term).await?;
-        let l = LIVE.lock().as_ref().map(|l| l.cluster.list());
+        let l = LIVE.lock().as_ref().map(super::sealed);
         l.ok_or_else(|| super::NOT_IN.into())
     }
     .await;
     match r {
-        Ok(l) => Answer::List(l),
+        Ok((l, seal)) => Answer::List(l, seal),
         Err(why) => Answer::No { why },
     }
 }

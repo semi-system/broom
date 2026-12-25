@@ -76,13 +76,46 @@ fn stranger(raw: &[u8], xid: u32, me: Ipv4Addr) -> Option<Ipv4Addr> {
     (offer && from != me).then_some(from)
 }
 
+/// Hears what comes to the port of the DHCP clients (68), also while this server's own client has it: beside the
+/// sockets, as those clients do themselves. Whole IP packets.
+fn listen() -> std::io::Result<tokio::net::UdpSocket> {
+    use socket2::{Domain, Protocol, SockFilter, Socket, Type};
+    let ip = i32::from((libc::ETH_P_IP as u16).to_be());
+    let s = Socket::new(Domain::PACKET, Type::DGRAM, Some(Protocol::from(ip)))?;
+    // Sorted out in the kernel: the PCs' disks are on the same network.
+    s.attach_filter(&[
+        SockFilter::new(0x30, 0, 0, 9),  // the protocol
+        SockFilter::new(0x15, 0, 6, 17), // UDP, else the end
+        SockFilter::new(0x28, 0, 0, 6),
+        SockFilter::new(0x45, 4, 0, 0x1fff), // not the rest of a longer packet
+        SockFilter::new(0xb1, 0, 0, 0),      // the IP header's length
+        SockFilter::new(0x48, 0, 0, 2),      // the port it goes to
+        SockFilter::new(0x15, 0, 1, 68),
+        SockFilter::new(0x06, 0, 0, 0xffff),
+        SockFilter::new(0x06, 0, 0, 0),
+    ])?;
+    s.set_nonblocking(true)?;
+    tokio::net::UdpSocket::from_std(s.into())
+}
+
+/// What a UDP packet carries, given with its IP header.
+fn inside(packet: &[u8]) -> Option<&[u8]> {
+    let ip = usize::from(packet.first()? & 0xf) * 4;
+    packet.get(ip + 8..)
+}
+
 /// Ask once. The other servers that answer.
 async fn ask(cfg: &Cfg, reply: bool) -> std::io::Result<Vec<Ipv4Addr>> {
-    let s = dhcp::udp(
-        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68),
-        &cfg.iface,
-        true,
-    )?;
+    let from = |port| {
+        dhcp::udp(
+            SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port),
+            &cfg.iface,
+            true,
+        )
+    };
+    let heard = listen()?;
+    // Taken by this server's own DHCP client: servers answer another port's question too.
+    let s = from(68).or_else(|_| from(0))?;
     let r = crate::auth::random32();
     let xid = u32::from_be_bytes([r[0], r[1], r[2], r[3]]).max(1);
     ASKED.store(xid, Ordering::Relaxed);
@@ -95,8 +128,8 @@ async fn ask(cfg: &Cfg, reply: bool) -> std::io::Result<Vec<Ipv4Addr>> {
     let mut out = Vec::new();
     let _ = tokio::time::timeout(WAIT, async {
         let mut buf = [0u8; 1500];
-        while let Ok((n, _)) = s.recv_from(&mut buf).await {
-            if let Some(a) = stranger(&buf[..n], xid, cfg.server)
+        while let Ok(n) = heard.recv(&mut buf).await {
+            if let Some(a) = inside(&buf[..n]).and_then(|b| stranger(b, xid, cfg.server))
                 && !out.contains(&a)
             {
                 out.push(a);
@@ -144,8 +177,7 @@ pub(crate) async fn watch(st: SharedState) {
                     }
                     said = l;
                 }
-                // This server's own network card gets its address by DHCP: the port is its client's.
-                Err(e) => tracing::debug!("dhcp: is there another server: {e}"),
+                Err(e) => tracing::warn!("dhcp: cannot look for another DHCP server: {e}"),
             }
         }
         tokio::time::sleep(LEAST).await;

@@ -735,6 +735,8 @@ pub(crate) struct Bg {
     pub checked: Option<u64>,
     /// A newer release found while the server was busy: installed as soon as it is idle.
     pub waiting: Option<Release>,
+    /// `Did::Waits` as it was told last.
+    pub told: Option<(String, String)>,
 }
 
 /// What the tick does about the world; the tests fake it.
@@ -762,8 +764,13 @@ pub(crate) enum Did {
     ScheduleDone,
     /// Still busy an hour after the time: the list of what was running.
     ScheduleGaveUp(String),
+    /// Auto update has this tag for servers of which some are off: which. Told once.
+    Waits(String, String),
     Error(String),
 }
+
+/// In `Deps::activity`: servers that are off.
+pub(crate) const OFF: &str = "server that is off";
 
 fn describe(b: &[Busy]) -> String {
     b.iter()
@@ -823,16 +830,25 @@ pub(crate) fn tick(s: &Settings, now: u64, d: &dyn Deps, bg: &mut Bg) -> Did {
             Ok(_) => {}
         }
     }
-    if let Some(rel) = bg.waiting.clone()
-        && d.activity().is_empty()
-    {
-        bg.waiting = None;
+    let Some(rel) = bg.waiting.clone() else {
+        return Did::Nothing;
+    };
+    let busy = d.activity();
+    if busy.is_empty() {
+        (bg.waiting, bg.told) = (None, None);
         return match d.install(&rel, true) {
             Ok(()) => Did::Installed(rel.tag),
             Err(e) => Did::Error(e),
         };
     }
-    Did::Nothing
+    // PCs are switched off again one day; a server that died is not, and would hold every update up for ever.
+    let off = busy.into_iter().find(|b| b.kind == OFF);
+    let now = off.map(|b| (rel.tag, b.detail));
+    if now.is_none() || now == bg.told {
+        return Did::Nothing;
+    }
+    bg.told = now.clone();
+    now.map_or(Did::Nothing, |(tag, who)| Did::Waits(tag, who))
 }
 
 // ---------- the web API and the background task ----------
@@ -985,7 +1001,7 @@ impl Deps for Real {
             // This one's restart would leave the PCs without a server, and the one that is off without the release.
             if !away.is_empty() {
                 l.push(Busy {
-                    kind: "server that is off".into(),
+                    kind: OFF.into(),
                     count: away.len(),
                     detail: away.join(", "),
                 });
@@ -1076,6 +1092,13 @@ pub(crate) async fn background(st: SharedState) {
                 note(format!(
                     "Scheduled update skipped: the server was still busy an hour after its time ({list})."
                 ));
+            }
+            Did::Waits(tag, who) => {
+                let e = format!(
+                    "Automatic update: {tag} waits, because {who} is off. Switch it on, or remove it on the Servers \
+                     page."
+                );
+                crate::notices::warn(&st, "update:waits", &e);
             }
             Did::Error(e) => {
                 tracing::warn!("update: {e}");

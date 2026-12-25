@@ -799,15 +799,7 @@ pub(super) fn name_changes(c: &Connection, after: i64, upto: i64, who: &str) -> 
 /// changes into a list, what PCs told this server into the outbox. The rows themselves stay until the other's copy.
 /// → how many changes are in the list. `file`: the copy of the database made before.
 pub(super) fn step_down(t: &Transaction, common: Option<Head>, file: &str) -> DbResult<usize> {
-    let list = own_changes(t, common)?;
-    if !list.is_empty() {
-        let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
-        t.execute(
-            "INSERT INTO aside(at,file,list) VALUES(unixepoch(),?1,?2)",
-            [file, &json],
-        )
-        .map_err(e)?;
-    }
+    let n = keep_aside(t, common, file)?;
     let new: Vec<(String, String)> = {
         let mut s = t
             .prepare("SELECT DISTINCT tbl,key FROM journal WHERE seq>?1 AND auto=1")
@@ -820,15 +812,71 @@ pub(super) fn step_down(t: &Transaction, common: Option<Head>, file: &str) -> Db
         r.collect::<Result<_, _>>().map_err(e)?
     };
     let wait: Vec<String> = waiting(t)?.iter().map(Report::what).collect();
+    let mut said_now = once_since(t, common)?;
     for (tbl, key) in new {
-        for r in said(t, &tbl, &key)? {
-            if !wait.contains(&r.what()) {
-                queue(t, &r)?;
-            }
-        }
+        said_now.extend(said(t, &tbl, &key)?);
+    }
+    for r in said_now.iter().filter(|r| !wait.contains(&r.what())) {
+        queue(t, r)?;
     }
     set_mode(t, Mode::Follows)?;
+    Ok(n)
+}
+
+/// What administrators changed here since `common`, into a list that names `file`. → how many.
+pub(super) fn keep_aside(t: &Transaction, common: Option<Head>, file: &str) -> DbResult<usize> {
+    let list = own_changes(t, common)?;
+    // Stepping down, and then the primary's copy: the same changes, looked for twice.
+    if asides(t)?.iter().any(|a| a.list == list) {
+        return Ok(0);
+    }
+    if !list.is_empty() {
+        let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+        t.execute(
+            "INSERT INTO aside(at,file,list) VALUES(unixepoch(),?1,?2)",
+            [file, &json],
+        )
+        .map_err(e)?;
+    }
     Ok(list.len())
+}
+
+/// The one-time boots that PCs used up here since `common`: what a PC's request took out of `boot_once`.
+fn once_since(t: &Transaction, common: Option<Head>) -> DbResult<Vec<Report>> {
+    let mut s = t
+        .prepare_cached(
+            "SELECT seq,row,auto FROM journal WHERE tbl='config' AND key='boot_once' ORDER BY seq",
+        )
+        .map_err(e)?;
+    let rows = s
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })
+        .map_err(e)?;
+    let all = |row: Option<String>| -> Cells {
+        let row: Option<Cells> = row.and_then(|r| serde_json::from_str(&r).ok());
+        let v = row.and_then(|r| Some(r.get("value")?.as_str()?.to_string()));
+        v.and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    };
+    let (mut before, mut out) = (Cells::new(), Vec::new());
+    for r in rows {
+        let (seq, row, auto) = r.map_err(e)?;
+        let now = all(row);
+        if auto && common.is_none_or(|c| seq > c.seq) {
+            for (id, o) in before.iter().filter(|(id, _)| !now.contains_key(*id)) {
+                if let (Ok(machine), Some(until)) = (id.parse(), o["until"].as_u64()) {
+                    out.push(Report::OnceUsed { machine, until });
+                }
+            }
+        }
+        before = now;
+    }
+    Ok(out)
 }
 
 /// The reports that would make row `key` of `tbl` what it is here.

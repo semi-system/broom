@@ -400,3 +400,11 @@ fn address_confirm_is_public_the_rest_is_not() {
         Need::Owner
     ));
 }
+
+#[test]
+fn a_password_that_was_given_counts_for_a_while() {
+    let all = std::collections::BTreeMap::from([("s".to_string(), 100)]);
+    assert!(super::gave_it(&all, "s", 99));
+    assert!(!super::gave_it(&all, "s", 100));
+    assert!(!super::gave_it(&all, "other", 1));
+}

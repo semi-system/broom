@@ -33,3 +33,16 @@ fn whose_question_it_is() {
     pc.chaddr[5] = 1;
     assert_eq!(of(&pc), Of::Nobody);
 }
+
+#[test]
+fn the_answer_is_behind_two_headers() {
+    let mut p = vec![0; 28];
+    p[0] = 0x45;
+    p.extend(b"dhcp");
+    assert_eq!(inside(&p), Some(&b"dhcp"[..]));
+    p[0] = 0x46; // with an option
+    p.extend(b"1234");
+    assert_eq!(inside(&p), Some(&b"1234"[..]));
+    assert_eq!(inside(&p[..20]), None);
+    assert_eq!(inside(&[]), None);
+}

@@ -136,14 +136,14 @@ fn a_secondary_follows_the_primarys_list() {
         ..p.clone()
     };
     assert_eq!(s.role(), Role::Secondary);
-    assert_eq!(s.follow(&p.list()), Followed::Same);
+    assert_eq!(s.follow(&p.list(), None), Followed::Same);
     p.edit("id2", 77, None, lan).unwrap();
-    assert_eq!(s.follow(&p.list()), Followed::Changed);
+    assert_eq!(s.follow(&p.list(), None), Followed::Changed);
     assert_eq!(s.member("id2").unwrap().weight, 77);
     assert_eq!((s.me.as_str(), s.start), ("id2", 9), "its own stay");
     p.remove("id2").unwrap();
     let before = s.clone();
-    assert_eq!(s.follow(&p.list()), Followed::Gone);
+    assert_eq!(s.follow(&p.list(), None), Followed::Gone);
     assert_eq!(s, before);
 }
 
@@ -157,7 +157,7 @@ fn a_restored_primary_is_followed_too() {
         me: "id2".into(),
         ..p
     };
-    assert_eq!(s.follow(&old.list()), Followed::Changed);
+    assert_eq!(s.follow(&old.list(), None), Followed::Changed);
     assert_eq!(s.member("id3").unwrap().weight, 25);
 }
 
@@ -168,4 +168,48 @@ fn start_never_goes_back() {
     assert_eq!(c.next_start(100), 501, "the clock went back");
     assert_eq!(c.next_start(900), 900, "a restored backup catches up");
     assert_eq!(c.next_start(900), 901);
+}
+
+/// Server b took the role with a list from before c joined; c shows it the first primary's word.
+#[test]
+fn a_list_that_was_missed() {
+    use super::super::{link::Identity, seal::seal};
+    let a = Identity::make("a").unwrap();
+    let who = |sha: [u8; 32]| crate::pwproof::hex(&sha);
+    let m = |n: u8, cert: String| Member {
+        id: cert[..16].to_string(),
+        name: format!("s{n}"),
+        addr: std::net::Ipv4Addr::new(10, 0, 0, n),
+        link: None,
+        weight: 0,
+        cert,
+    };
+    let of = |n: u8| m(n, who([n; 32]));
+    let mut first = Cluster::new("c".into(), "k".into(), m(1, who(a.sha)));
+    first.admit(of(2)).unwrap();
+    let mut b = Cluster {
+        me: of(2).id,
+        ..first.clone()
+    };
+    let old = seal(&a, &first.list()).unwrap();
+    first.admit(of(3)).unwrap();
+    let new = seal(&a, &first.list()).unwrap();
+    // As a secondary it just takes the later list.
+    let mut s = b.clone();
+    assert!(s.catch_up(&new) && s.member(&of(3).id).is_some());
+    assert!(!s.catch_up(&new) && !s.catch_up(&old));
+    // As the new primary it takes who is missing, once.
+    b.lead(2, 9);
+    let c = Cluster {
+        me: of(3).id,
+        ..first.clone()
+    };
+    assert!(c.missed(b.term, b.base), "not removed: it was not known");
+    assert!(!b.catch_up(&old));
+    assert!(b.catch_up(&new) && b.members.len() == 3);
+    assert_eq!(b.primary, of(2).id);
+    assert!(!c.missed(b.term, b.base));
+    // And when it removes that one, the old word does not bring it back.
+    b.remove(&of(3).id).unwrap();
+    assert!(!b.catch_up(&new) && b.members.len() == 2);
 }

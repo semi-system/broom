@@ -2,7 +2,8 @@
 const darkQ=matchMedia('(prefers-color-scheme: dark)');
 const setTheme=()=>document.documentElement.dataset.bsTheme=darkQ.matches?'dark':'light';
 setTheme();darkQ.addEventListener('change',setTheme);
-async function j(url,opt){const r=await fetch(url,opt);
+async function j(url,opt){let r=await fetch(url,opt);
+  if(r.status===428){await pwAgain();r=await fetch(url,opt);}
   if(r.status===401){location.replace('/login');throw new Error(_t('login_required','login required'));}
   if(!r.ok)throw new Error(await r.text());return r.json()}
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"'`]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]));

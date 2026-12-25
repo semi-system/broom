@@ -1,6 +1,7 @@
 // cluster/state.rs — what one server keeps of its cluster: who is in it, who is primary, its own name in it. The list of
 // members is the primary's: only the primary edits it, and each edit raises `rev`; the others follow it. No sockets
 // and no database here: cluster.rs saves it (config key `cluster`) and carries it between servers.
+use super::seal::Seal;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
@@ -54,6 +55,12 @@ pub struct Cluster {
     #[serde(default)]
     pub start: u64,
     pub members: Vec<Member>,
+    /// The last list a primary sent, with its signature.
+    #[serde(default)]
+    pub seal: Option<Seal>,
+    /// On a server that took the role: the number of the list it had then.
+    #[serde(default)]
+    pub base: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -83,6 +90,8 @@ impl Cluster {
                 weight: FIRST_WEIGHT,
                 ..me
             }],
+            seal: None,
+            base: 0,
         }
     }
 
@@ -115,6 +124,7 @@ impl Cluster {
     /// This server is the primary from now on (`unix`).
     pub fn lead(&mut self, term: u64, unix: u64) {
         self.primary = self.me.clone();
+        self.base = self.rev;
         self.term = term;
         self.since = unix;
     }
@@ -224,12 +234,53 @@ impl Cluster {
         Ok(true)
     }
 
+    /// The primary with `term`, which took the role with list `base`, does not know this server: it was removed, or that
+    /// one missed that it joined.
+    pub fn missed(&self, term: u64, base: u64) -> bool {
+        self.term < term && self.rev > base
+    }
+
+    /// Another server showed the list `s`, which this one never got: that of the primary it follows, or of the one it
+    /// took over from. true = something of it is new here.
+    pub fn catch_up(&mut self, s: &Seal) -> bool {
+        let cert = |id: &str| self.member(id).map(|m| m.cert.clone());
+        let Some(l) = s.open(cert) else { return false };
+        if !l.members.iter().any(|m| m.id == self.me) {
+            return false; // removed: the primary says so itself
+        }
+        if self.role() == Role::Secondary {
+            let newer = (l.term, l.rev) > (self.term, self.rev);
+            return newer && self.follow(&l, Some(s.clone())) == Followed::Changed;
+        }
+        if l.term >= self.term || l.rev <= self.base {
+            return false;
+        }
+        self.base = l.rev;
+        let mut new = false;
+        for m in l.members {
+            let taken = self
+                .members
+                .iter()
+                .any(|x| x.id == m.id || x.addr == m.addr);
+            if taken {
+                continue;
+            }
+            let used = self.members.iter().any(|x| x.weight == m.weight);
+            let weight = if used { self.next_weight() } else { m.weight };
+            self.members.push(Member { weight, ..m });
+            new = true;
+        }
+        self.rev = self.rev.max(l.rev) + 1;
+        new
+    }
+
     /// Take over the primary's list. Any difference counts, not only a higher number: the primary may have been put
     /// back from a backup.
-    pub fn follow(&mut self, l: &List) -> Followed {
+    pub fn follow(&mut self, l: &List, seal: Option<Seal>) -> Followed {
         if !l.members.iter().any(|m| m.id == self.me) {
             return Followed::Gone;
         }
+        self.seal = seal.or(self.seal.take());
         if *l == self.list() {
             return Followed::Same;
         }

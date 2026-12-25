@@ -47,18 +47,18 @@ fn two(test: &str) -> Two {
 
 impl Two {
     fn code(&self) -> String {
-        let r = self.a.post("/api/cluster/invite", &json!({}));
-        assert_eq!(r.status, 200, "{}", r.text());
-        assert_eq!(r.json()["seconds"], 600);
-        r.json()["code"].as_str().unwrap().to_string()
+        let r = ok(&self.a, "/api/cluster/invite", json!({}));
+        assert_eq!(r["seconds"], 600);
+        r["code"].as_str().unwrap().to_string()
     }
 
     fn join(&mut self) {
         let code = self.code();
-        let r = self
-            .b
-            .post("/api/cluster/join", &json!({"addr": SRV, "code": code}));
-        assert_eq!(r.status, 200, "{}\n{}", r.text(), self.home_a.log());
+        ok(
+            &self.b,
+            "/api/cluster/join",
+            json!({"addr": SRV, "code": code}),
+        );
         self.sign_in_again();
     }
 
@@ -511,8 +511,7 @@ fn a_secondary_outlives_its_primary() {
 
         // The primary is gone for good: the secondary leaves alone, and can be the room's DHCP server.
         t.srv_a.take().unwrap().crash();
-        let r = t.b.post("/api/cluster/leave", &json!({}));
-        assert_eq!(r.status, 200, "{}", r.text());
+        ok(&t.b, "/api/cluster/leave", json!({}));
         assert_eq!(cluster(&t.b)["in"], false);
         let dhcp = Dhcp::open();
         assert!(
@@ -587,7 +586,7 @@ fn a_cluster_without_its_files_can_be_left_and_made_again() {
                     .as_str()
                     .is_some_and(|t| t.contains("cert.pem"))
             });
-            assert_eq!(h.post("/api/cluster/leave", &json!({})).status, 200);
+            ok(&h, "/api/cluster/leave", json!({}));
             assert_eq!(h.post("/api/cluster/invite", &json!({})).status, 200);
             std::thread::sleep(Duration::from_secs(6)); // longer than the start's next try
             assert_eq!(cluster(&h)["trouble"], Value::Null);
@@ -942,7 +941,12 @@ fn a_secondary_is_read_only() {
 // ---------- disks ----------
 
 fn ok(h: &Http, path: &str, body: Value) -> Value {
-    let r = h.post(path, &body);
+    let mut r = h.post(path, &body);
+    // The server has started again since the sign-in.
+    if r.status == 428 {
+        assert_eq!(pw::again(h, "admin", PASSWORD), 200);
+        r = h.post(path, &body);
+    }
     assert_eq!(r.status, 200, "{path}: {}", r.text());
     r.json()
 }
@@ -2381,6 +2385,12 @@ fn two_dhcp_servers_are_noticed() {
         let on = json!({"mode": "full", "iface": SRV_IF, "server_ip": SRV2, "netmask": "255.255.255.0",
             "range_start": "10.99.0.100", "range_end": "10.99.0.200", "lease": "12h"});
         ok(&t.b, "/api/dhcp", on);
+        // The first one's network card got its address by DHCP: the client's port is taken there.
+        let mut client = std::process::Command::new("ip")
+            .args(["netns", "exec", "srv", "perl", "-MIO::Socket::INET", "-e"])
+            .arg("$s=IO::Socket::INET->new(LocalPort=>68,Proto=>'udp') or die; sleep 99")
+            .spawn()
+            .unwrap();
         t.srv_a = Some(Server::start(&t.home_a));
         t.a = login();
         for (h, other) in [(&t.a, SRV2), (&t.b, SRV)] {
@@ -2393,6 +2403,8 @@ fn two_dhcp_servers_are_noticed() {
             .into_iter()
             .filter(|l| l.starts_with("leases"));
         assert_eq!(leases.count(), 0, "the question took no address");
+        client.kill().unwrap();
+        client.wait().unwrap();
     });
 }
 
@@ -2419,5 +2431,277 @@ fn a_primary_without_its_cable_is_replaced() {
             (role(&t.a), role(&t.b)),
             ("secondary".into(), "primary".into())
         );
+    });
+}
+
+/// Three servers on one LAN, joined, the first one the primary.
+struct Three {
+    h: [Http; 3],
+    home: [Home; 3],
+    srv: [Option<Server>; 3],
+}
+
+const THREE: [&str; 3] = [SRV, SRV2, SRV3];
+
+impl Three {
+    fn new(test: &str) -> Three {
+        two_servers();
+        third_server();
+        let home = ["a", "b", "c"].map(|x| Home::new(&format!("{test}-{x}")));
+        let srv = [0, 1, 2].map(|n| Some(Server::start_at(THREE[n], &home[n])));
+        let h = [0, 1, 2].map(|n| admin_via(&home[n], &Http::at(THREE[n])));
+        configure_network(&h[0]);
+        for n in [1, 2] {
+            let own = json!({"mode": "off", "iface": SRV_IF, "server_ip": THREE[n], "netmask": "255.255.255.0"});
+            ok(&h[n], "/api/dhcp", own);
+            let code = ok(&h[0], "/api/cluster/invite", json!({}))["code"].clone();
+            let to = json!({"addr": SRV, "code": code});
+            ok(&h[n], "/api/cluster/join", to);
+        }
+        let mut t = Three { h, home, srv };
+        t.same(15);
+        for n in [1, 2] {
+            t.sign_in(n);
+        }
+        t.led_by(0, &[0, 1, 2], 10);
+        until("all hear each other", 15, || {
+            t.h.iter().all(|h| {
+                let c = cluster(h);
+                let l = c["servers"].as_array().unwrap();
+                l.len() == 3 && l.iter().all(|s| s["state"] == "live")
+            })
+        });
+        t
+    }
+
+    fn sign_in(&mut self, n: usize) {
+        self.h[n] = pw::sign_in_via(Http::at(THREE[n]), "admin", PASSWORD).unwrap();
+    }
+
+    fn crash(&mut self, n: usize) {
+        self.srv[n].take().unwrap().crash();
+    }
+
+    fn start(&mut self, n: usize) {
+        self.srv[n] = Some(Server::start_at(THREE[n], &self.home[n]));
+    }
+
+    /// The servers `of` agree that `n` is the primary.
+    fn led_by(&self, n: usize, of: &[usize], secs: u64) {
+        until(&format!("{} is the primary", THREE[n]), secs, || {
+            of.iter().all(|&i| {
+                let c = cluster(&self.h[i]);
+                let l = c["servers"].as_array().unwrap();
+                let lead = |s: &&Value| s["primary"] == true;
+                c["sure"] == true && l.iter().find(lead).unwrap()["addr"] == THREE[n]
+            })
+        });
+    }
+
+    /// The data of all three is the same.
+    fn same(&self, secs: u64) {
+        let of = |n: usize| shared(&self.home[n]);
+        let t = Instant::now();
+        while of(0) != of(1) || of(0) != of(2) {
+            let (a, b, c) = (of(0), of(1), of(2));
+            let d = format!("{}\n{}", differences(&a, &b), differences(&a, &c));
+            assert!(t.elapsed() < Duration::from_secs(secs), "{d}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Port `p` of the switch is out of the PCs' network; the server's own card notices nothing.
+fn unplugged(p: &str, yes: bool) {
+    let to = if yes { "nomaster" } else { "master lan" };
+    sh(&format!("ip -n sw link set {p} {to}"));
+}
+
+/// Two of three die, one after the other: the next one takes over each time, and at no moment two answer the PCs.
+#[test]
+fn the_last_of_three_goes_on() {
+    sandbox("the_last_of_three_goes_on", || {
+        let mut t = Three::new("three-last");
+        let disk: Vec<u8> = (0..3u32 << 20).map(|i| (i / 555) as u8).collect();
+        golden(&t.h[0], &t.home[0], "w11", &disk);
+        for n in 1..=6 {
+            add_pc(&t.h[0], n);
+        }
+        until("the golden on all", 60, || {
+            THREE.iter().all(|a| has(&t.h[0], "w11", a))
+        });
+        until("the PCs are shared out", 10, || {
+            let h = cluster(&t.h[0])["homes"]["homes"].clone();
+            h.as_object().is_some_and(|h| h.len() == 3)
+        });
+        // Every server names all three, each PC's own one first.
+        t.same(5);
+        for n in 1..=6 {
+            let mac = format!("02:00:00:00:01:{n:02x}");
+            let l = tries(SRV, &mac);
+            assert_eq!(l.len(), 3, "{l:?}");
+            assert_eq!((&l, &l), (&tries(SRV2, &mac), &tries(SRV3, &mac)));
+        }
+        let dhcp = Dhcp::open();
+        let alone = |who: &str| {
+            until("one server answers", 15, || {
+                let l = dhcp.offers(MAC, 9, Duration::from_millis(400));
+                l.len() == 1 && l[0].siaddr.to_string() == who
+            });
+        };
+        alone(SRV);
+        t.crash(0);
+        alone(SRV2);
+        t.led_by(1, &[1, 2], 60);
+        add_pc(&t.h[1], 7);
+        until("the third one has it", 5, || {
+            names(&t.h[2]).contains(&"pc7".into())
+        });
+        let first = tries(SRV3, "02:00:00:00:01:01");
+        assert_eq!(first.last().map(String::as_str), Some(SRV), "it is down");
+        t.crash(1);
+        alone(SRV3);
+        t.led_by(2, &[2], 60);
+        add_pc(&t.h[2], 8);
+        // They come back, the older primary first: both follow.
+        t.start(0);
+        t.start(1);
+        t.led_by(2, &[0, 1, 2], 40);
+        t.same(15);
+        assert_eq!(names(&t.h[0]).len(), 8);
+        alone(SRV3);
+        assert_eq!(cluster(&t.h[2])["homes"]["asides"], json!([]));
+    });
+}
+
+/// The primary is cut off from the other two. They go on; it gives way when it is back.
+#[test]
+fn two_of_three_go_on_without_the_primary() {
+    sandbox("two_of_three_go_on_without_the_primary", || {
+        let t = Three::new("three-cut");
+        add_pc(&t.h[0], 1);
+        t.same(5);
+        unplugged("p2", true);
+        t.led_by(1, &[1, 2], 60);
+        add_pc(&t.h[1], 2);
+        unplugged("p2", false);
+        t.led_by(1, &[0, 1, 2], 40);
+        t.same(15);
+        assert_eq!(names(&t.h[0]), ["pc1", "pc2"]);
+        // And on purpose, to the one that was never the primary.
+        let c = cluster(&t.h[1]);
+        let l = c["servers"].as_array().unwrap();
+        let id = &l.iter().find(|s| s["addr"] == SRV3).unwrap()["id"];
+        ok(&t.h[1], "/api/cluster/primary", json!({"id": id}));
+        t.led_by(2, &[0, 1, 2], 20);
+        add_pc(&t.h[2], 3);
+        t.same(10);
+    });
+}
+
+/// The second server is cut off while something is changed; then the other two die, and it is the only one. What it
+/// never heard of is not lost without a word when the third one comes back.
+#[test]
+fn a_change_only_the_third_one_knows_is_listed() {
+    sandbox("a_change_only_the_third_one_knows_is_listed", || {
+        let mut t = Three::new("three-third");
+        add_pc(&t.h[0], 1);
+        t.same(5);
+        unplugged("p3", true);
+        add_pc(&t.h[0], 2);
+        until("the third one has it", 5, || {
+            names(&t.h[2]).contains(&"pc2".into())
+        });
+        t.crash(0);
+        t.crash(2);
+        // The first one's machine is off as a whole: nothing on its way is sent again.
+        sh(&format!("ip -n srv link set {SRV_IF} down"));
+        unplugged("p3", false);
+        t.led_by(1, &[1], 90);
+        add_pc(&t.h[1], 3);
+        t.start(2);
+        t.led_by(1, &[1, 2], 40);
+        until("the third one follows", 15, || {
+            names(&t.h[2]) == ["pc1", "pc3"]
+        });
+        until("the change is in the list", 15, || {
+            let l = cluster(&t.h[1])["homes"]["asides"].clone();
+            let l = l.as_array().unwrap();
+            l.len() == 1 && l[0]["list"]["changes"][0]["name"] == "pc2"
+        });
+    });
+}
+
+/// The second server is off while a third one joins, and the primary dies before it is back: it learns of the third one
+/// all the same. Neither throws the other out, and one of them leads.
+#[test]
+fn a_server_that_joined_meanwhile_is_not_thrown_out() {
+    sandbox("a_server_that_joined_meanwhile_is_not_thrown_out", || {
+        let mut t = Three::new("three-new");
+        let id = |t: &Three, n: usize| {
+            let c = cluster(&t.h[0]);
+            let l = c["servers"].as_array().unwrap();
+            l.iter().find(|s| s["addr"] == THREE[n]).unwrap()["id"].clone()
+        };
+        // Out, and in again while the second one is off.
+        ok(&t.h[0], "/api/cluster/remove", json!({"id": id(&t, 2)}));
+        until("the third one is out", 25, || {
+            cluster(&t.h[2])["in"] == false
+        });
+        until("the second one knows", 10, || {
+            cluster(&t.h[1])["servers"].as_array().unwrap().len() == 2
+        });
+        t.srv[1].take().unwrap().stop();
+        let code = ok(&t.h[0], "/api/cluster/invite", json!({}))["code"].clone();
+        let to = json!({"addr": SRV, "code": code, "replace": true});
+        ok(&t.h[2], "/api/cluster/join", to);
+        t.sign_in(2);
+        t.crash(0);
+        t.start(1);
+        until("both know each other", 60, || {
+            [1, 2].iter().all(|&n| {
+                let c = cluster(&t.h[n]);
+                let l = c["servers"].as_array().unwrap();
+                let live = l.iter().filter(|s| s["state"] == "live").count();
+                l.len() == 3 && live == 2
+            })
+        });
+        // The one or the other, as neither saw the primary for long.
+        let lead = || [1, 2].into_iter().find(|&n| role(&t.h[n]) == "primary");
+        until("one of them leads", 100, || lead().is_some());
+        let n = lead().unwrap();
+        t.led_by(n, &[1, 2], 20);
+        add_pc(&t.h[n], 4);
+        until("the other one follows", 15, || {
+            names(&t.h[3 - n]).contains(&"pc4".into())
+        });
+        std::thread::sleep(Duration::from_secs(5));
+        t.led_by(n, &[1, 2], 5);
+    });
+}
+
+/// Servers in and out only with the owner's password: a browser that was left signed in is not enough.
+#[test]
+fn the_password_is_asked_for_again() {
+    sandbox("the_password_is_asked_for_again", || {
+        let mut t = two("cl-again");
+        // Just signed in: that was the password.
+        t.join();
+        led_by(&t, SRV, 5);
+        t.srv_a.take().unwrap().stop();
+        t.srv_a = Some(Server::start(&t.home_a));
+        led_by(&t, SRV, 20);
+        let id = json!({"id": cluster(&t.a)["servers"][1]["id"]});
+        for path in ["invite", "remove", "primary", "server", "leave", "update"] {
+            let r = t.a.post(&format!("/api/cluster/{path}"), &id);
+            assert_eq!(r.status, 428, "{path}: {}", r.text());
+        }
+        assert_eq!(cluster(&t.a)["servers"].as_array().unwrap().len(), 2);
+        // Everything else goes on as before.
+        add_pc(&t.a, 1);
+        assert_eq!(pw::again(&t.a, "admin", "not this one"), 403);
+        assert_eq!(t.a.post("/api/cluster/remove", &id).status, 428);
+        assert_eq!(pw::again(&t.a, "admin", PASSWORD), 200);
+        assert_eq!(t.a.post("/api/cluster/remove", &id).status, 200);
     });
 }

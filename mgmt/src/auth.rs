@@ -286,7 +286,7 @@ pub(crate) fn needs(method: &axum::http::Method, path: &str) -> Need {
             _ => Need::Any,
         },
         Method::POST => match path {
-            "/api/password" | "/api/auth/logout" => Need::Any,
+            "/api/password" | "/api/password/again" | "/api/auth/logout" => Need::Any,
             "/api/wake" => Need::Perm(&[Perm::Wake]),
             // on → Wake; restart / shut down → Power (power.rs).
             "/api/power" => Need::Perm(&[Perm::Wake, Perm::Power]),
@@ -349,6 +349,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/api/auth/logout", post(logout))
         // Not under /api/auth/ (public prefix): the guard requires a session for it.
         .route("/api/password", post(change_pw))
+        .route("/api/password/again", post(again))
 }
 
 pub(crate) use crate::pwproof::hex;
@@ -659,6 +660,14 @@ pub async fn guard(State(st): State<SharedState>, mut req: Request<Body>, next: 
         {
             return (StatusCode::CONFLICT, why).into_response();
         }
+        // Somebody at a browser that was left signed in must not take servers in or out.
+        if m == axum::http::Method::POST && crate::cluster::ASKS_AGAIN.contains(&&*path) {
+            let id = session_token(req.headers()).map(|t| session_id(&t));
+            let just = id.is_some_and(|id| gave_it(&GIVEN.lock(), &id, now()));
+            if !just {
+                return (StatusCode::PRECONDITION_REQUIRED, "password again").into_response();
+            }
+        }
         // A golden upload is many PUTs of one chunk: its start / done are logged instead.
         if m != axum::http::Method::GET
             && m != axum::http::Method::HEAD
@@ -757,7 +766,24 @@ fn new_session(st: &SharedState, u: &User, sk: &[u8; 32]) -> Result<String, ApiE
             t,
         )
         .map_err(ise)?;
+    note_given(&tok);
     Ok(tok)
+}
+
+/// How long a password that was given counts for what asks for it again.
+const GIVEN_SECS: u64 = 300;
+/// Session id → until when. Not kept over a restart: then it is asked for once more.
+static GIVEN: parking_lot::Mutex<std::collections::BTreeMap<String, u64>> =
+    parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
+fn gave_it(all: &std::collections::BTreeMap<String, u64>, id: &str, now: u64) -> bool {
+    all.get(id).is_some_and(|until| *until > now)
+}
+
+fn note_given(tok: &str) {
+    let mut g = GIVEN.lock();
+    g.retain(|_, until| *until > now());
+    g.insert(session_id(tok), now() + GIVEN_SECS);
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -982,6 +1008,36 @@ struct NewPw {
     cred: crate::pwproof::Sealed,
 }
 
+/// POST /api/password/again {hs, proof} — the signed-in account's password once more, by a fresh handshake: for five
+/// minutes this session may do what asks for it (428). → {server_proof}
+#[utoipa::path(post, path = "/api/password/again", tag = "Sign-in", request_body = ProofBody, responses((status = 200, body = serde_json::Value), (status = 403, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
+async fn again(
+    State(st): State<SharedState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Extension(w): axum::Extension<Who>,
+    headers: axum::http::HeaderMap,
+    Json(b): Json<ProofBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (u, server_proof, _) = finish(&st, peer.ip(), &b).map_err(own_password)?;
+    if u.name != w.name {
+        return Err((StatusCode::FORBIDDEN, "that is another account".into()));
+    }
+    if let Some(t) = session_token(&headers) {
+        note_given(&t);
+    }
+    Ok(Json(serde_json::json!({"server_proof": server_proof})))
+}
+
+/// `finish` for somebody who is signed in. 403, not 401: the web app treats 401 as "session expired" and jumps to the
+/// login page.
+fn own_password(e: ApiError) -> ApiError {
+    let why = match e.0 {
+        StatusCode::UNAUTHORIZED => "wrong current password".into(),
+        _ => e.1,
+    };
+    (StatusCode::FORBIDDEN, why)
+}
+
 /// POST /api/password {hs, proof, cred} — change your own password. Your other sessions end; this browser gets a
 /// fresh cookie (the handshake's session key) and stays in. → {server_proof}
 #[utoipa::path(post, path = "/api/password", tag = "Sign-in", request_body = NewPw, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
@@ -999,17 +1055,7 @@ async fn change_pw(
             proof: b.proof,
         },
     )
-    .map_err(|e| {
-        // 403, not 401: the web app treats 401 as "session expired" and jumps to the login page.
-        (
-            StatusCode::FORBIDDEN,
-            if e.0 == StatusCode::UNAUTHORIZED {
-                "wrong current password".into()
-            } else {
-                e.1
-            },
-        )
-    })?;
+    .map_err(own_password)?;
     if was.name != w.name {
         return Err((StatusCode::FORBIDDEN, "that is another account".into()));
     }
@@ -1056,7 +1102,7 @@ async fn logout(State(st): State<SharedState>, req: Request<Body>) -> impl IntoR
 
 /// This module's routes for the OpenAPI document (openapi.rs).
 #[derive(utoipa::OpenApi)]
-#[openapi(paths(status, setup, hello, login, logout, change_pw))]
+#[openapi(paths(status, setup, hello, login, logout, change_pw, again))]
 struct Api;
 
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {
