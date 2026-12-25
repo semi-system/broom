@@ -348,7 +348,9 @@ fn copies_that_are_not_whole_go() {
     }
     let left = || {
         let l = std::fs::read_dir(&d.0).unwrap();
-        let mut l: Vec<_> = l.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut l: Vec<_> = l
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
         l.sort();
         l
     };
