@@ -147,11 +147,9 @@ pub enum Answer {
     },
     List(List, Option<Seal>),
     Seal(Option<Seal>),
-    /// The primary does not know the caller (any more). Its own list goes back to the one with number `base`, when it
-    /// took the role (0 = it always had it) with `term`.
+    /// The caller is not in the primary's list. `gone`: it was removed; else the primary missed that it joined.
     NotMember {
-        term: u64,
-        base: u64,
+        gone: bool,
     },
     Ok,
     /// None: nothing new for now.

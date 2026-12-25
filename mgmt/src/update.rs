@@ -1036,6 +1036,12 @@ fn cfg_settings(st: &SharedState) -> Settings {
     }
 }
 
+/// The scheduled time `at` and its patience were over before this server became the primary at `since`: they were the
+/// other one's.
+fn went_by(at: u64, since: u64, now: u64) -> bool {
+    at < since && now > at + SCHEDULE_PATIENCE
+}
+
 /// Every minute: the automatic mode and the schedule.
 pub(crate) async fn background(st: SharedState) {
     let mut bg = Bg::default();
@@ -1054,9 +1060,13 @@ pub(crate) async fn background(st: SharedState) {
         if (!s.auto && s.at.is_none()) || crate::cluster::secondary() {
             continue;
         }
-        // This server has just become the primary: the time was the other one's.
-        if crate::cluster::leads_others() && s.at.is_some_and(|at| now > at + SCHEDULE_PATIENCE) {
-            let _ = st.db.set_config(KEY_AT, "");
+        // Broom's own doing, no administrator's: after a split it must not count as one.
+        let spent = || {
+            let _ = (st.db).update_config_auto(KEY_AT, "", &mut |_| Ok(Some(String::new())));
+        };
+        let since = crate::cluster::led_since();
+        if s.at.is_some_and(|at| went_by(at, since, now)) {
+            spent();
             let note =
                 "Scheduled update skipped: its time went by while there was another primary.";
             let _ = st.db.set_config(KEY_NOTE, note);
@@ -1072,9 +1082,6 @@ pub(crate) async fn background(st: SharedState) {
         bg = back;
         let note = |t: String| {
             let _ = st.db.set_config(KEY_NOTE, &t);
-        };
-        let spent = || {
-            let _ = st.db.set_config(KEY_AT, "");
         };
         match did {
             Did::Nothing => {}

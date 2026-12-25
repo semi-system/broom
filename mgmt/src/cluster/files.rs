@@ -421,7 +421,8 @@ fn items(st: &SharedState, lead: bool) -> Result<Vec<Item>, String> {
                 // There was none at all: what is here now is being copied.
                 (Some(_), true) => id.is_none(),
                 // A file is the whole one or not.
-                (None, _) => (id == Some(&i.id)) != lead,
+                (None, true) => !id.is_some_and(|was| still(was, &i)),
+                (None, false) => id == Some(&i.id),
             };
             whole.then_some(i)
         })
@@ -450,10 +451,38 @@ pub(super) fn note_lacking(st: &SharedState) -> Result<(), String> {
         let t = text(&k);
         let whole = |i: &Item| i.disk.is_some() || known.get(&t) == Some(&i.id);
         if !i.as_ref().is_some_and(whole) {
-            out.insert(t, i.map_or(String::new(), |i| i.id));
+            out.insert(t, i.map_or(String::new(), |i| mark(&i)));
         }
     }
     write_json(LACKING, &out)
+}
+
+/// How something that is not whole is known again in LACKING. An image by its files alone: a setting of it that changes
+/// does not make it whole.
+fn mark(i: &Item) -> String {
+    if i.kind != Kind::Image {
+        return i.id.clone();
+    }
+    let mut h = blake3::Hasher::new();
+    for f in &i.files {
+        h.update(format!("{} {}\n", f.path, f.stamp()).as_bytes());
+    }
+    h.finalize().to_hex()[..32].to_string()
+}
+
+/// `i` is as it was when it was not whole (`was`), or a power cut ended the exchange of its files.
+fn still(was: &str, i: &Item) -> bool {
+    mark(i) == was || (i.kind == Kind::Image && moving(&i.name).exists())
+}
+
+/// There while the files of image `name` are being exchanged.
+fn moving(name: &str) -> PathBuf {
+    crate::images_dir().join(name).join("moving")
+}
+
+/// Image `name` is being published on this server: whatever was being exchanged, its files are its own now.
+pub(crate) fn published(name: &str) {
+    let _ = std::fs::remove_file(moving(name));
 }
 
 /// What this primary has not whole: once it is here, or deleted, it is forgotten.
@@ -472,7 +501,7 @@ fn lacking(st: &SharedState) -> Result<Vec<Key>, String> {
             _ => None,
         };
         // Published again here, or its files were exchanged.
-        let new = row.is_some_and(|i| image_now(st, &i).is_some_and(|i| i.id != *was));
+        let new = row.is_some_and(|i| image_now(st, &i).is_some_and(|i| !still(was, &i)));
         if !new {
             keep.insert(t, was.clone());
             out.push(k);
@@ -504,7 +533,7 @@ pub(crate) fn usable(st: &SharedState, i: &crate::db::Image) -> bool {
     let Some(was) = l.get(&text(&key(Kind::Image, &i.name))) else {
         return true;
     };
-    image_now(st, i).is_some_and(|i| i.id != *was)
+    image_now(st, i).is_some_and(|i| !still(was, &i))
 }
 
 /// What a server that was or is the primary has, for another one of that kind: without the files. What it should have
@@ -513,21 +542,25 @@ pub(super) fn as_it_is(st: &SharedState) -> Result<Vec<Item>, String> {
     let lacking: Copies = read_json(LACKING);
     let mut out = Vec::new();
     for k in names(st)? {
+        let was = lacking.get(&text(&k));
         let i = if k.0 == Kind::Image {
             let job = st.jobs.lock().get(&k.1).cloned().unwrap_or_default();
             let busy = job.starts_with('⏳') && !job.starts_with(crate::publish::RESTORING);
             let row = st.db.image_by_name(&k.1)?;
             match row {
                 _ if busy => Some((BUSY.to_string(), None)),
-                Some(i) if i.boot_script.is_some() => image_now(st, &i).map(|i| (i.id, None)),
+                Some(i) if i.boot_script.is_some() => image_now(st, &i)
+                    .filter(|i| !was.is_some_and(|was| still(was, i)))
+                    .map(|i| (i.id, None)),
                 _ => continue,
             }
         } else {
             here(st, &k, true).map(|i| (i.id, i.disk))
         };
-        let whole = |(id, disk): &(String, Option<Disk>)| match (disk, lacking.get(&text(&k))) {
-            (Some(_), was) => was.is_none(),
-            (None, was) => was != Some(id),
+        let whole = |(id, disk): &(String, Option<Disk>)| match (k.0, disk) {
+            (Kind::Image, _) => true,
+            (_, Some(_)) => was.is_none(),
+            (_, None) => was != Some(id),
         };
         let (id, disk) = i.filter(whole).unwrap_or_default();
         out.push(Item {
@@ -1068,15 +1101,14 @@ pub(super) async fn get_lacking(st: SharedState, me: Arc<Identity>) {
             if WRONG.lock().as_ref().is_some_and(wait) {
                 continue;
             }
-            let Some(from) = who_has(&k) else { continue };
-            let r = get_from(&st, &me, &from, &k).await;
+            let r = get_whole(&st, &me, &k).await;
             *NOW.lock() = None;
             match r {
                 Ok(()) => {
                     if let Some(w) = WRONG.lock().as_mut() {
                         w.remove(&k);
                     }
-                    tracing::info!("cluster: {} came from {}", text(&k), super::name_of(&from));
+                    tracing::info!("cluster: {} is whole now", text(&k));
                 }
                 Err(Stop::Changed) => {}
                 Err(Stop::Wrong(e)) => {
@@ -1090,28 +1122,62 @@ pub(super) async fn get_lacking(st: SharedState, me: Arc<Identity>) {
     }
 }
 
-/// Another server that is there and has `k` whole.
-fn who_has(k: &Key) -> Option<String> {
-    let all = haves();
-    let has = |l: &Vec<Have>| {
-        l.iter()
-            .any(|h| (h.kind, &h.name) == (k.0, &k.1) && !h.id.is_empty())
-    };
-    let l = all.into_iter().filter(|(_, l)| has(l)).map(|(id, _)| id);
-    let me = LIVE.lock().as_ref().map(|l| l.cluster.me.clone())?;
-    l.into_iter().find(|id| *id != me && !super::away(id))
+#[derive(Debug, PartialEq)]
+enum Source {
+    Server(String),
+    /// Nobody has a later version than this server.
+    Done,
+    /// Who has it, or the latest version of it, is not there now.
+    Nobody,
 }
 
-/// All of `k` from server `from`.
-async fn get_from(st: &SharedState, me: &Identity, from: &str, k: &Key) -> Result<(), Stop> {
+/// Where this primary gets `k`, of which it has version `top`: `all` is what the other servers have, those that are
+/// `away` as they were heard last. The latest version counts: with an earlier one the server that has the latest would
+/// set it aside.
+fn source(k: &Key, top: Option<u64>, all: &Haves, away: impl Fn(&str) -> bool) -> Source {
+    let has = |l: &Vec<Have>| {
+        let whole = |h: &&Have| (h.kind, &h.name) == (k.0, &k.1) && !h.id.is_empty();
+        l.iter().find(whole).map(|h| h.ver)
+    };
+    let all = all.iter().filter_map(|(id, l)| Some((has(l)?, id)));
+    let last = all.clone().map(|(v, _)| v).max();
+    if top.is_some() && last.is_some() && last <= top {
+        return Source::Done;
+    }
+    match all.filter(|(_, id)| !away(id)).max() {
+        Some((v, id)) if top.is_none_or(|t| v > t) => Source::Server(id.clone()),
+        _ => Source::Nobody,
+    }
+}
+
+/// All of `k` from the others: a disk in steps, its file, then each version on it.
+async fn get_whole(st: &SharedState, me: &Identity, k: &Key) -> Result<(), Stop> {
+    let disk = matches!(k.0, Kind::Golden | Kind::Games);
     loop {
-        let i = one_of(me, from, k).await?;
-        // A disk comes in steps: its file, then each version on it.
-        if !get(st, me, &i, Some(from)).await? {
+        let k2 = k.clone();
+        let here = blocking(st, move |st| Ok(here(st, &k2, false).filter(|_| disk))).await?;
+        let top = here.and_then(|i| i.disk).map(|d| d.top);
+        let mut all = haves();
+        {
+            let g = LIVE.lock();
+            let c = &g.as_ref().ok_or(Stop::Changed)?.cluster;
+            all.retain(|id, _| c.others().any(|m| m.id == *id));
+        }
+        let from = match source(k, top, &all, super::away) {
+            Source::Server(id) => id,
+            Source::Done => break,
+            Source::Nobody => return Err(Stop::Changed),
+        };
+        let i = one_of(me, &from, k).await?;
+        if i.disk.as_ref().map(|d| d.top) < top {
+            return Err(Stop::Changed); // it has gone back since it was heard
+        }
+        let more = get(st, me, &i, Some(&from)).await?;
+        if !disk {
             break;
         }
-        if i.kind != Kind::Golden && i.kind != Kind::Games {
-            break;
+        if !more {
+            return Err(Stop::Changed); // the same
         }
     }
     let k = k.clone();
@@ -1150,6 +1216,12 @@ fn finish_all(st: &SharedState) {
 
 /// The copy of disk `k` in `dir` is whole: it takes the disk's place. Refused while a PC uses the old one.
 fn put_whole(st: &SharedState, k: &Key, dir: &Path, img: &str, same: bool) -> Result<(), String> {
+    // A change of role does not end what the tasks of the role before are just doing.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
+    if disk::pending(dir).is_none() {
+        return Ok(());
+    }
     not_served(st, k, || {
         // First: a PC's layers of the old disk must not be read on the new one, whenever the power goes.
         if !same {
@@ -1896,6 +1968,7 @@ fn exchange(st: &SharedState, i: &Item) -> Result<(), String> {
         return Ok(());
     }
     let dir = crate::images_dir().join(&i.name);
+    crate::versions::write_durable(&moving(&i.name), b"").map_err(e(&dir))?;
     let new = dir.join("copy");
     let mut moves = vec![(new.join("orig"), dir.join("orig"))];
     for part in ["boot", "win"] {
@@ -1914,7 +1987,8 @@ fn exchange(st: &SharedState, i: &Item) -> Result<(), String> {
     let (from, to) = (new.join("image.img"), dir.join("image.img"));
     std::fs::rename(&from, &to).map_err(e(&from))?;
     let _ = std::fs::remove_dir_all(&new);
-    crate::versions::sync_fs(&dir)
+    crate::versions::sync_fs(&dir)?;
+    std::fs::remove_file(moving(&i.name)).map_err(e(&dir))
 }
 
 /// Something that is whole now: PCs can get it.

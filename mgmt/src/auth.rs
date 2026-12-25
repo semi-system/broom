@@ -661,12 +661,11 @@ pub async fn guard(State(st): State<SharedState>, mut req: Request<Body>, next: 
             return (StatusCode::CONFLICT, why).into_response();
         }
         // Somebody at a browser that was left signed in must not take servers in or out.
-        if m == axum::http::Method::POST && crate::cluster::ASKS_AGAIN.contains(&&*path) {
-            let id = session_token(req.headers()).map(|t| session_id(&t));
-            let just = id.is_some_and(|id| gave_it(&GIVEN.lock(), &id, now()));
-            if !just {
-                return (StatusCode::PRECONDITION_REQUIRED, "password again").into_response();
-            }
+        if m == axum::http::Method::POST
+            && crate::cluster::ASKS_AGAIN.contains(&&*path)
+            && let Err(e) = just_given(req.headers())
+        {
+            return e.into_response();
         }
         // A golden upload is many PUTs of one chunk: its start / done are logged instead.
         if m != axum::http::Method::GET
@@ -775,6 +774,15 @@ const GIVEN_SECS: u64 = 300;
 /// Session id → until when. Not kept over a restart: then it is asked for once more.
 static GIVEN: parking_lot::Mutex<std::collections::BTreeMap<String, u64>> =
     parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
+/// 428 when this session's password was not given lately: the page asks for it and tries again.
+pub(crate) fn just_given(h: &axum::http::HeaderMap) -> Result<(), ApiError> {
+    let id = session_token(h).map(|t| session_id(&t));
+    match id.is_some_and(|id| gave_it(&GIVEN.lock(), &id, now())) {
+        true => Ok(()),
+        false => Err((StatusCode::PRECONDITION_REQUIRED, "password again".into())),
+    }
+}
 
 fn gave_it(all: &std::collections::BTreeMap<String, u64>, id: &str, now: u64) -> bool {
     all.get(id).is_some_and(|until| *until > now)

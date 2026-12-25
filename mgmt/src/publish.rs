@@ -131,6 +131,7 @@ pub fn run_publish(st: &SharedState, name: &str, steps: &mut Steps) -> Result<St
         .image_by_name(name)?
         .ok_or(format!("image '{name}' not found in DB"))?;
     let (id, os) = (img.id, img.os.clone());
+    crate::cluster::files::published(name);
     // publish_iscsi refuses this anyway: before a rebuild below, not minutes after it.
     if from_disk(st, &img) && image_in_use(st, name) {
         return Err(IN_USE.into());

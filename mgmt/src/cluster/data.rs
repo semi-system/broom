@@ -95,7 +95,9 @@ pub(super) async fn changes(st: SharedState, id: String, after: Head) -> Answer 
         tokio::pin!(woke);
         woke.as_mut().enable(); // from here on, before looking: a change in between is not missed
         if !mine(&id) {
-            return super::not_member();
+            let g = LIVE.lock();
+            let c = g.as_ref().map(|l| super::not_member(&l.cluster, &id));
+            return c.unwrap_or_else(|| no(super::NOT_IN.into()));
         }
         match blocking(&st, move |st| st.db.changes(after)).await {
             Ok(Changes::Copy) => {
@@ -233,6 +235,17 @@ pub(super) async fn pull(st: SharedState, me: Arc<Identity>) {
                 tracing::debug!("cluster: data: {e}");
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
+            Err(Wrong::Own(e)) => {
+                tracing::error!("cluster: what only this server has cannot be kept: {e}");
+                if !std::mem::replace(&mut told, true) {
+                    let e = format!(
+                        "Servers: this server has changes that the primary does not have, and they cannot be kept in a \
+                         file: {e}. It does not follow the primary's data until they can."
+                    );
+                    crate::notices::warn(&st, "cluster:data", &e);
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
             Err(Wrong::Stored(e)) => {
                 tracing::error!("cluster: the primary's data cannot be stored: {e}");
                 if whole && !std::mem::replace(&mut told, true) {
@@ -249,16 +262,16 @@ pub(super) async fn pull(st: SharedState, me: Arc<Identity>) {
 enum Wrong {
     Unreachable(String),
     Stored(String),
+    /// What only this server has could not be put in a file.
+    Own(String),
 }
 
 /// One question to the primary, and its answer stored. `whole`: all of it, not only what is new.
 async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong> {
-    let after = match whole {
-        true => Head::default(),
-        false => blocking(st, |st| st.db.head())
-            .await
-            .map_err(Wrong::Unreachable)?,
-    };
+    let own = blocking(st, |st| st.db.head())
+        .await
+        .map_err(Wrong::Unreachable)?;
+    let after = if whole { Head::default() } else { own };
     let keys = match ask(me, || Ask::Changes(after))
         .await
         .map_err(Wrong::Unreachable)?
@@ -273,10 +286,9 @@ async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong>
         .await
         .map_err(Wrong::Stored)?,
         Answer::Copy(d) => {
-            if after.uid != 0
-                && let Err(e) = keep_own(st, me).await
-            {
-                tracing::warn!("cluster: what only this server has could not be looked for: {e}");
+            // Not without that: it would be lost.
+            if own.uid != 0 {
+                keep_own(st, me).await?;
             }
             blocking(st, move |st| {
                 st.db.replace(&d)?;
@@ -299,12 +311,13 @@ async fn next(st: &SharedState, me: &Identity, whole: bool) -> Result<(), Wrong>
 /// The primary's data is about to replace this server's, which goes on otherwise than the primary's after some change:
 /// that primary took the role without what the one before had changed last, and this server knows it. It must not be
 /// lost without a word.
-async fn keep_own(st: &SharedState, me: &Identity) -> Result<(), String> {
-    let trail = blocking(st, |st| st.db.trail()).await?;
+async fn keep_own(st: &SharedState, me: &Identity) -> Result<(), Wrong> {
+    let trail = blocking(st, |st| st.db.trail()).await.map_err(Wrong::Own)?;
     let disks = Vec::new();
-    let common = match ask(me, || Ask::Meet { trail, disks }).await?.0 {
+    let met = ask(me, || Ask::Meet { trail, disks }).await;
+    let common = match met.map_err(Wrong::Unreachable)?.0 {
         Answer::Met { common, .. } => common,
-        a => return Err(format!("{a:?}")),
+        a => return Err(Wrong::Unreachable(format!("{a:?}"))),
     };
     // None: it was away for so long that nobody can tell.
     let Some(common) = common else { return Ok(()) };
@@ -314,15 +327,14 @@ async fn keep_own(st: &SharedState, me: &Identity) -> Result<(), String> {
         }
         let file = super::free_file("set-aside");
         let copy = crate::home().join(&file);
-        st.db.backup(&copy)?;
-        let n = st.db.keep_aside(common, &file);
-        if n != Ok(0) {
-            return n;
+        let n = (st.db.backup(&copy)).and_then(|_| st.db.keep_aside(common, &file));
+        if !n.as_ref().is_ok_and(|n| *n > 0) {
+            let _ = std::fs::remove_file(&copy); // it is in a list already, or tried again
         }
-        let _ = std::fs::remove_file(&copy); // it is in a list already
         n
     })
-    .await?;
+    .await
+    .map_err(Wrong::Own)?;
     if n > 0 {
         let e = "Servers: the primary does not have the last changes that this server had from the primary before it. \
                  The list is on the Servers page.";

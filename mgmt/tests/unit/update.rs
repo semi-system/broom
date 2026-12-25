@@ -722,3 +722,16 @@ fn an_update_that_waits_for_a_dead_server_is_told() {
     f.busy.clear();
     assert_eq!(tick(&on, 10_240, &f, &mut bg), Did::Installed(new.into()));
 }
+
+/// The time of a schedule was over before this server became the primary: only then was it the other one's.
+#[test]
+fn a_schedule_that_was_the_other_primarys() {
+    let late = 1000 + SCHEDULE_PATIENCE + 1;
+    assert!(went_by(1000, late - 1, late));
+    assert!(
+        !went_by(1000, 0, late),
+        "it always was the primary: it was busy"
+    );
+    assert!(!went_by(1000, 900, late));
+    assert!(!went_by(1000, 1500, 2000), "there is still time");
+}

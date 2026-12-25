@@ -36,6 +36,9 @@ pub struct List {
     pub since: u64,
     pub rev: u64,
     pub members: Vec<Member>,
+    /// The ids of the servers that were removed.
+    #[serde(default)]
+    pub gone: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -55,20 +58,22 @@ pub struct Cluster {
     #[serde(default)]
     pub start: u64,
     pub members: Vec<Member>,
+    /// The ids of the servers that were removed. One that is in neither list joined without this server's knowledge.
+    #[serde(default)]
+    pub gone: Vec<String>,
     /// The last list a primary sent, with its signature.
     #[serde(default)]
     pub seal: Option<Seal>,
-    /// On a server that took the role: the number of the list it had then.
-    #[serde(default)]
-    pub base: u64,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Followed {
     Same,
     Changed,
-    /// This server is not in the list any more.
+    /// This server was removed.
     Gone,
+    /// The list is from before this server joined.
+    Unknown,
 }
 
 const FIRST_WEIGHT: u8 = 100;
@@ -90,8 +95,8 @@ impl Cluster {
                 weight: FIRST_WEIGHT,
                 ..me
             }],
+            gone: Vec::new(),
             seal: None,
-            base: 0,
         }
     }
 
@@ -118,13 +123,13 @@ impl Cluster {
             since: self.since,
             rev: self.rev,
             members: self.members.clone(),
+            gone: self.gone.clone(),
         }
     }
 
     /// This server is the primary from now on (`unix`).
     pub fn lead(&mut self, term: u64, unix: u64) {
         self.primary = self.me.clone();
-        self.base = self.rev;
         self.term = term;
         self.since = unix;
     }
@@ -152,12 +157,17 @@ impl Cluster {
         if self.member(&self.me).is_some_and(|x| x.addr == m.addr) {
             return Err(format!("{} is this server's own address", m.addr));
         }
-        if let Some(x) = self.members.iter_mut().find(|x| x.addr == m.addr) {
-            *x = Member {
-                weight: x.weight,
-                link: x.link,
+        self.gone.retain(|id| *id != m.id);
+        if let Some(i) = self.members.iter().position(|x| x.addr == m.addr) {
+            let (id, new) = (self.members[i].id.clone(), m.id != self.members[i].id);
+            self.members[i] = Member {
+                weight: self.members[i].weight,
+                link: self.members[i].link,
                 ..m
             };
+            if new {
+                self.went(id);
+            }
         } else {
             if self.members.len() >= 254 {
                 return Err("the cluster is full".into());
@@ -175,7 +185,14 @@ impl Cluster {
         }
         let i = self.at(id)?;
         self.rev += 1;
+        self.went(id.to_string());
         Ok(self.members.remove(i))
+    }
+
+    fn went(&mut self, id: String) {
+        if !self.gone.contains(&id) {
+            self.gone.push(id);
+        }
     }
 
     fn at(&self, id: &str) -> Result<usize, String> {
@@ -234,35 +251,28 @@ impl Cluster {
         Ok(true)
     }
 
-    /// The primary with `term`, which took the role with list `base`, does not know this server: it was removed, or that
-    /// one missed that it joined.
-    pub fn missed(&self, term: u64, base: u64) -> bool {
-        self.term < term && self.rev > base
-    }
-
     /// Another server showed the list `s`, which this one never got: that of the primary it follows, or of the one it
     /// took over from. true = something of it is new here.
     pub fn catch_up(&mut self, s: &Seal) -> bool {
         let cert = |id: &str| self.member(id).map(|m| m.cert.clone());
         let Some(l) = s.open(cert) else { return false };
-        if !l.members.iter().any(|m| m.id == self.me) {
-            return false; // removed: the primary says so itself
+        if l.gone.contains(&self.me) {
+            return false; // the primary says so itself
         }
         if self.role() == Role::Secondary {
             let newer = (l.term, l.rev) > (self.term, self.rev);
             return newer && self.follow(&l, Some(s.clone())) == Followed::Changed;
         }
-        if l.term >= self.term || l.rev <= self.base {
-            return false;
+        // Both lists together. Whoever was removed on either side stays out, however old the word is that has it.
+        let before = (self.members.len(), self.gone.len());
+        for id in l.gone {
+            self.members.retain(|m| m.id != id);
+            self.went(id);
         }
-        self.base = l.rev;
         let mut new = false;
         for m in l.members {
-            let taken = self
-                .members
-                .iter()
-                .any(|x| x.id == m.id || x.addr == m.addr);
-            if taken {
+            let of = |x: &Member| x.id == m.id || x.addr == m.addr;
+            if self.gone.contains(&m.id) || self.members.iter().any(of) {
                 continue;
             }
             let used = self.members.iter().any(|x| x.weight == m.weight);
@@ -270,7 +280,10 @@ impl Cluster {
             self.members.push(Member { weight, ..m });
             new = true;
         }
-        self.rev = self.rev.max(l.rev) + 1;
+        new |= before != (self.members.len(), self.gone.len());
+        if new {
+            self.rev = self.rev.max(l.rev) + 1;
+        }
         new
     }
 
@@ -278,7 +291,10 @@ impl Cluster {
     /// back from a backup.
     pub fn follow(&mut self, l: &List, seal: Option<Seal>) -> Followed {
         if !l.members.iter().any(|m| m.id == self.me) {
-            return Followed::Gone;
+            return match l.gone.contains(&self.me) {
+                true => Followed::Gone,
+                false => Followed::Unknown,
+            };
         }
         self.seal = seal.or(self.seal.take());
         if *l == self.list() {
@@ -289,6 +305,7 @@ impl Cluster {
         self.since = l.since;
         self.rev = l.rev;
         self.members = l.members.clone();
+        self.gone = l.gone.clone();
         Followed::Changed
     }
 }

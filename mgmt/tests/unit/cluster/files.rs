@@ -281,11 +281,60 @@ fn what_a_new_primary_lacks_is_not_offered() {
     assert_eq!(said("whole"), id);
     st.set_job("whole", "⏳ upload".into());
     assert_eq!(said("whole").as_deref(), Some(BUSY));
-    // Made again here.
+    // A setting of it does not make it whole.
+    let k = key(Kind::Image, "old");
+    st.db.set_published(row.id, "x", "h3", false).unwrap();
+    assert_eq!(lacking_here(&st).unwrap(), ["old"]);
+    assert!(!usable(&st, &img("old")));
+    // Nor do files of which a power cut left one half exchanged.
     std::fs::write(dir("old").join("image.img"), "newer").unwrap();
+    std::fs::write(moving("old"), "").unwrap();
+    assert_eq!(names(all(&st).unwrap()), Vec::<String>::new());
+    assert_eq!(lacking(&st).unwrap(), [k]);
+    assert_eq!(said("old").as_deref(), Some(""));
+    assert!(!usable(&st, &img("old")));
+    // Made again here.
+    published("old");
     assert_eq!(names(all(&st).unwrap()), ["old"]);
     assert_eq!(lacking_here(&st).unwrap(), Vec::<String>::new());
     assert!(usable(&st, &img("old")));
+}
+
+/// Server a has the last Save of a disk, c an earlier one, and this new primary nothing.
+#[test]
+fn a_new_primary_takes_the_latest_version() {
+    let k = key(Kind::Games, "steam");
+    let of = |ver: u64| {
+        vec![Have {
+            kind: Kind::Games,
+            name: "steam".into(),
+            id: format!("g{ver}"),
+            from: 0,
+            ver,
+            pct: None,
+            why: None,
+        }]
+    };
+    let all: Haves = [("a".to_string(), of(5)), ("c".to_string(), of(3))].into();
+    let from = |top, away: &[&str]| source(&k, top, &all, |id| away.contains(&id));
+    let server = |s: &str| Source::Server(s.into());
+    assert_eq!(from(None, &[]), server("a"));
+    assert_eq!(from(Some(3), &[]), server("a"), "c's was here first");
+    assert_eq!(from(Some(5), &[]), Source::Done);
+    // While a is off: c's is better than none, but it is not all there is.
+    assert_eq!(from(None, &["a"]), server("c"));
+    assert_eq!(from(Some(3), &["a"]), Source::Nobody);
+    assert_eq!(from(Some(4), &["a"]), Source::Nobody, "never back to c's");
+    assert_eq!(
+        source(&k, Some(3), &Haves::new(), |_| false),
+        Source::Nobody
+    );
+    let c: Haves = [("c".to_string(), of(3))].into();
+    assert_eq!(
+        source(&k, Some(3), &c, |_| false),
+        Source::Done,
+        "a was removed"
+    );
 }
 
 #[test]

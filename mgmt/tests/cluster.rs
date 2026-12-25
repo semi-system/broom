@@ -2478,6 +2478,27 @@ impl Three {
         t
     }
 
+    /// The id of server `n`, as the first one knows it.
+    fn id(&self, n: usize) -> Value {
+        let c = cluster(&self.h[0]);
+        let mut l = c["servers"].as_array().unwrap().iter();
+        l.find(|s| s["addr"] == THREE[n]).unwrap()["id"].clone()
+    }
+    /// The third one, which is in no cluster, joins the first one's.
+    fn join_third(&mut self) {
+        let code = ok(&self.h[0], "/api/cluster/invite", json!({}))["code"].clone();
+        let join = json!({"addr": SRV, "code": code, "replace": true});
+        ok(&self.h[2], "/api/cluster/join", join);
+        self.sign_in(2);
+    }
+    /// It is taken out first: a new server, at the same address.
+    fn join_third_again(&mut self) {
+        ok(&self.h[0], "/api/cluster/remove", json!({"id": self.id(2)}));
+        until("the third one is out", 25, || {
+            cluster(&self.h[2])["in"] == false
+        });
+        self.join_third();
+    }
     fn sign_in(&mut self, n: usize) {
         self.h[n] = pw::sign_in_via(Http::at(THREE[n]), "admin", PASSWORD).unwrap();
     }
@@ -2684,6 +2705,110 @@ fn a_server_that_joined_meanwhile_is_not_thrown_out() {
     });
 }
 
+/// The third server is installed anew and joins again while the second one is off; the first one dies, and the second
+/// one leads with its old list. Nobody removed the new one: it takes the place of what it was.
+#[test]
+fn a_server_installed_anew_stays_with_a_primary_that_missed_it() {
+    sandbox(
+        "a_server_installed_anew_stays_with_a_primary_that_missed_it",
+        || {
+            let mut t = Three::new("cl-anew");
+            t.crash(1);
+            t.join_third_again();
+            t.crash(2);
+            t.crash(0);
+            t.start(1);
+            until("the second one leads", 120, || role(&t.h[1]) == "primary");
+            t.start(2);
+            t.led_by(1, &[1, 2], 60);
+            let c = cluster(&t.h[1]);
+            assert_eq!(c["servers"].as_array().unwrap().len(), 3);
+        },
+    );
+}
+
+/// The third one joined while the second one was off, and is off itself while the second one leads, changes the list
+/// and gives the role back. The primary's list does not have it then, and it is still no stranger.
+#[test]
+fn a_server_that_two_primaries_missed_is_not_thrown_out() {
+    sandbox(
+        "a_server_that_two_primaries_missed_is_not_thrown_out",
+        || {
+            let mut t = Three::new("cl-missed2");
+            ok(&t.h[0], "/api/cluster/remove", json!({"id": t.id(2)}));
+            until("the third one is out", 25, || {
+                cluster(&t.h[2])["in"] == false
+            });
+            until("the second one knows", 10, || {
+                cluster(&t.h[1])["servers"].as_array().unwrap().len() == 2
+            });
+            t.srv[1].take().unwrap().stop();
+            t.join_third();
+            t.srv[2].take().unwrap().stop();
+            t.crash(0);
+            t.start(1);
+            until("the second one leads", 120, || role(&t.h[1]) == "primary");
+            t.start(0);
+            until("the first one follows", 60, || role(&t.h[0]) == "secondary");
+            t.sign_in(1);
+            let first = cluster(&t.h[1])["servers"].clone();
+            let first = first.as_array().unwrap().iter().find(|s| s["addr"] == SRV);
+            let id = json!({"id": first.unwrap()["id"]});
+            until("the first one has the role again", 60, || {
+                t.h[1].post("/api/cluster/primary", &id).status == 200
+            });
+            t.start(2);
+            t.led_by(0, &[0, 1, 2], 60);
+        },
+    );
+}
+
+/// The new primary has nothing of a disk. One server has an older version of it, another one the last Save.
+#[test]
+fn a_new_primary_gets_the_last_save_not_an_older_one() {
+    sandbox("a_new_primary_gets_the_last_save_not_an_older_one", || {
+        let mut t = Three::new("cl-latest");
+        let pcs = add_pcs(1);
+        let m = json!({"mac": pcs[0].mac, "ip": pcs[0].ip.to_string(), "hostname": "pc01"});
+        let id = ok(&t.h[0], "/api/machines", m)["id"].as_i64().unwrap();
+        let iqn = iqn(&t.home[0]);
+        t.same(5);
+        t.srv[1].take().unwrap().stop();
+        t.srv[2].take().unwrap().stop();
+        let steam = json!({"name": "steam", "size_gb": 1, "letter": "G"});
+        ok(&t.h[0], "/api/games/disk", steam);
+        // Enough that the copy takes a while.
+        sh(&format!(
+            "head -c 700M /dev/urandom | dd of={}/games/steam/games.img bs=1M conv=notrunc status=none iflag=fullblock",
+            t.home[0].0.display()
+        ));
+        t.start(2);
+        until("version 0 on the third one", 90, || {
+            has(&t.h[0], "steam", SRV3)
+        });
+        t.srv[2].take().unwrap().stop();
+        let new = pattern(1 << 20, 7);
+        save_games_at((&t.h[0], SRV), &iqn, (&pcs[0], id), "steam", 0, &new);
+        // The second one gets the data, and the first one dies while the disk is on its way.
+        t.start(1);
+        until("the data is on the second one", 20, || {
+            shared(&t.home[0]) == shared(&t.home[1])
+        });
+        t.crash(0);
+        t.led_by(1, &[1], 120);
+        add_pc(&t.h[1], 5); // so that the first one follows
+        t.start(2);
+        t.start(0);
+        t.led_by(1, &[0, 1, 2], 60);
+        for a in THREE {
+            until("the last Save everywhere", 120, || {
+                on(&t.h[1], "steam", a)["ver"] == 1 && has(&t.h[1], "steam", a)
+            });
+        }
+        assert_eq!(cluster(&t.h[1])["homes"]["kept"], json!([]));
+    });
+}
+
 /// Servers in and out only with the owner's password: a browser that was left signed in is not enough.
 #[test]
 fn the_password_is_asked_for_again() {
@@ -2700,6 +2825,15 @@ fn the_password_is_asked_for_again() {
             let r = t.a.post(&format!("/api/cluster/{path}"), &id);
             assert_eq!(r.status, 428, "{path}: {}", r.text());
         }
+        // Nor by way of an owner's account made here; staff cannot do any of it.
+        let user = |name: &str, role: &str| {
+            let cred = pw::seal(&t.a.sk.unwrap(), name, "their-own-pass");
+            let r = json!({"name": name, "role": role, "cred": cred});
+            t.a.post("/api/users", &r).status
+        };
+        assert_eq!((user("eve", "owner"), user("eve", "staff")), (428, 200));
+        let up = json!({"name": "eve", "role": "owner"});
+        assert_eq!(t.a.post("/api/users", &up).status, 428);
         assert_eq!(cluster(&t.a)["servers"].as_array().unwrap().len(), 2);
         // Everything else goes on as before.
         add_pc(&t.a, 1);
@@ -2724,6 +2858,9 @@ impl Firmware {
             .args(["-display", "none", "-monitor", "none", "-no-reboot"])
             .arg("-serial")
             .arg(format!("file:{}", home.0.join("screen.log").display()))
+            .args(["-debugcon"])
+            .arg(format!("file:{}", home.0.join("bios.log").display()))
+            .args(["-global", "isa-debugcon.iobase=0x402"])
             .args(["-accel", "kvm", "-accel", "tcg"])
             .args(["-netdev", "tap,id=n,ifname=pcfw,script=no,downscript=no"]);
         match uefi {
@@ -2786,8 +2923,22 @@ fn a_pcs_firmware_starts_from_the_server_that_is_left() {
                 let home = if home == 0 { &t.home_a } else { &t.home_b };
                 let before = starts(home);
                 let fw = Firmware::on(pc, uefi, home);
-                let took = until(who, 240, || starts(home) > before);
-                eprintln!("from {who} after {took:?}");
+                let t = Instant::now();
+                while starts(home) == before {
+                    if t.elapsed() > Duration::from_secs(240) {
+                        // Nobody can look at its screen in CI.
+                        for f in ["qemu.log", "bios.log", "screen.log", "server.log"] {
+                            let l = std::fs::read(home.0.join(f)).unwrap_or_default();
+                            let l = String::from_utf8_lossy(&l);
+                            let l: Vec<&str> = l.lines().rev().take(60).collect();
+                            eprintln!("--- {f}");
+                            l.iter().rev().for_each(|l| eprintln!("{l}"));
+                        }
+                        panic!("the PC did not start from {who}");
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                eprintln!("from {who} after {:?}", t.elapsed());
                 drop(fw);
             }
         },

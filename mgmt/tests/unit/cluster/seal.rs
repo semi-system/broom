@@ -16,6 +16,7 @@ fn list(primary: &Identity) -> List {
             weight: 100,
             cert,
         }],
+        gone: Vec::new(),
     }
 }
 

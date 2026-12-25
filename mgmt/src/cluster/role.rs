@@ -405,7 +405,9 @@ async fn give_way(
             }
             files::known_but(st, &ahead)?;
             let follow = |c: &mut Cluster| match c.follow(&list, seal) {
-                Followed::Gone => Err("this server is not in the primary's list".into()),
+                Followed::Gone | Followed::Unknown => {
+                    Err("this server is not in the primary's list".into())
+                }
                 _ => Ok(()),
             };
             swap(st, false, follow, |c| st.db.step_down(common, &file, c))
@@ -469,7 +471,9 @@ fn only_in(own: &List, theirs: &List) -> Vec<String> {
         }
         (t.link != m.link).then(|| format!("{} had direct cable {}", m.name, link(m.link)))
     });
-    each.collect()
+    let out = theirs.members.iter().filter(|m| own.gone.contains(&m.id));
+    each.chain(out.map(|m| format!("{} ({}) had been removed", m.name, m.addr)))
+        .collect()
 }
 
 // ---------- the administrator chooses another primary ----------

@@ -130,9 +130,12 @@ pub(crate) fn secondary() -> bool {
     LIVE.lock().as_ref().is_some_and(|l| !leads(l))
 }
 
-/// The list as this server has it, and when it is the primary its signature.
+/// The list as this server has it, with its signature, or that of the primary it is from.
 fn sealed(l: &Live) -> (state::List, Option<seal::Seal>) {
     let list = l.cluster.list();
+    if l.cluster.role() == Role::Secondary {
+        return (list, l.cluster.seal.clone());
+    }
     let own = l.identity.as_ref().filter(|_| leads(l));
     let s = own.and_then(|me| {
         let s = seal::seal(me, &list);
@@ -141,16 +144,14 @@ fn sealed(l: &Live) -> (state::List, Option<seal::Seal>) {
     (list, s)
 }
 
-/// The answer to a server that is not in the list.
-fn not_member() -> Answer {
-    let g = LIVE.lock();
-    let of = g.as_ref().map(|l| (l.cluster.term, l.cluster.base));
-    let (term, base) = of.unwrap_or_default();
-    Answer::NotMember { term, base }
+/// The answer to a server that is not in the list, whose certificate has SHA-256 `cert`.
+fn not_member(c: &Cluster, cert: &str) -> Answer {
+    let gone = c.gone.iter().any(|id| cert.starts_with(id.as_str()));
+    Answer::NotMember { gone }
 }
 
-/// Servers that send heartbeats of this cluster and are not in this one's list: where, and the number of their list.
-static UNKNOWN: Mutex<Option<HashMap<String, (Ipv4Addr, u64)>>> = Mutex::new(None);
+/// Servers that send heartbeats of this cluster, are not in this one's list and were not removed: where they are.
+static UNKNOWN: Mutex<Option<HashMap<String, Ipv4Addr>>> = Mutex::new(None);
 
 /// Server `id` is not there now.
 fn away(id: &str) -> bool {
@@ -162,6 +163,13 @@ pub(crate) fn leads_others() -> bool {
     LIVE.lock()
         .as_ref()
         .is_some_and(|l| leads(l) && l.cluster.members.len() > 1)
+}
+
+/// When this primary took the role from another server (unix seconds). 0 = it always had it, or it has not.
+pub(crate) fn led_since() -> u64 {
+    let g = LIVE.lock();
+    let l = g.as_ref().filter(|l| leads(l));
+    l.map_or(0, |l| l.cluster.since)
 }
 
 /// On a secondary: the primary's address.
@@ -704,17 +712,14 @@ fn hear(key: &[u8; 32], cluster: &str, raw: &[u8]) {
     let mut g = LIVE.lock();
     let Some(l) = g.as_mut() else { return };
     if l.cluster.member(id).is_none() {
-        // A removed one has an older list. A newer one: this server missed that it joined (seal.rs).
-        if let Packet::Beat(b) = &p {
+        // This server missed that it joined (seal.rs).
+        if let Packet::Beat(b) = &p
+            && !l.cluster.gone.contains(id)
+        {
             let mut u = UNKNOWN.lock();
             let u = u.get_or_insert_default();
-            // What this server's own list goes back to.
-            let own = match l.cluster.role() {
-                Role::Primary if l.cluster.base > 0 => l.cluster.base,
-                _ => l.cluster.rev,
-            };
-            if b.rev > own && u.len() < 64 {
-                u.insert(b.id.clone(), (b.addr, b.rev));
+            if u.len() < 64 {
+                u.insert(b.id.clone(), b.addr);
             }
         }
         return;
@@ -953,9 +958,10 @@ fn pcs(st: &SharedState, own: Option<Ipv4Addr>) -> u32 {
 /// ASK_AGAIN each server that is not heard is asked: a primary does not send to one it removed.
 async fn follow(st: SharedState, me: Arc<Identity>) {
     let mut asked: Option<Instant> = None;
+    let mut met = HashMap::new();
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        meet_unknown(&st, &me).await;
+        meet_unknown(&st, &me, &mut met).await;
         let ids = to_ask(asked);
         if ids.is_empty() {
             continue;
@@ -973,14 +979,7 @@ async fn follow(st: SharedState, me: Arc<Identity>) {
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
                 }
-                Ok(Ok((Answer::NotMember { term, base }, _))) => {
-                    let g = LIVE.lock();
-                    if g.as_ref().is_some_and(|l| l.cluster.missed(term, base)) {
-                        tracing::debug!("cluster: {id} does not know this server yet");
-                        continue;
-                    }
-                    Ok(Followed::Gone)
-                }
+                Ok(Ok((Answer::NotMember { gone: true }, _))) => Ok(Followed::Gone),
                 Ok(Ok((a, _))) => {
                     tracing::debug!("cluster: {id}: {a:?}");
                     continue;
@@ -998,25 +997,36 @@ async fn follow(st: SharedState, me: Arc<Identity>) {
                     return;
                 }
                 Ok(Followed::Changed) => tracing::info!("cluster: new list of servers"),
-                Ok(Followed::Same) => {}
+                Ok(Followed::Same | Followed::Unknown) => {}
                 Err(e) => tracing::error!("cluster: {e}"),
             }
         }
     }
 }
 
-/// Server `id` sent `l`. Only a primary's own list counts, only a secondary takes one, and never an earlier primary's.
+/// Server `id` sent `l`. Only a secondary takes one, and never an earlier primary's. From another secondary only a later
+/// one than its own: the role may have gone to a server that this one does not know.
 fn news(c: &mut Cluster, id: &str, l: &state::List, seal: Option<seal::Seal>) -> Followed {
-    if c.role() == Role::Primary || l.primary != id || l.term < c.term {
+    let good = match l.primary == id {
+        true => l.term >= c.term,
+        false => (l.term, l.rev) > (c.term, c.rev),
+    };
+    if c.role() == Role::Primary || !good {
         return Followed::Same;
     }
     c.follow(l, seal)
 }
 
-/// Ask the servers this one does not know for the primary's word that they belong to the cluster.
-async fn meet_unknown(st: &SharedState, me: &Identity) {
+/// Ask the servers this one does not know for the primary's word that they belong to the cluster. `met`: when each was
+/// asked last.
+async fn meet_unknown(st: &SharedState, me: &Identity, met: &mut HashMap<String, Instant>) {
     let l = UNKNOWN.lock().take().unwrap_or_default();
-    for (id, (at, _)) in l {
+    met.retain(|_, t| t.elapsed() < ASK_AGAIN);
+    for (id, at) in l {
+        if met.contains_key(&id) {
+            continue;
+        }
+        met.insert(id.clone(), Instant::now());
         let ask = link::call(me, (at, PORT).into(), None, |_| Ask::Seal);
         let a = tokio::time::timeout(ASK_FOR, ask).await;
         let Ok(Ok((Answer::Seal(Some(s)), _))) = a else {
@@ -1056,8 +1066,13 @@ fn to_ask(asked: Option<Instant>) -> Vec<String> {
     if asked.is_some_and(|t| t.elapsed() < ASK_AGAIN) {
         return Vec::new();
     }
-    let silent = c.others().filter(|m| !l.peers.heard(&m.id));
-    silent.map(|m| m.id.clone()).collect()
+    // Nobody it hears is the primary, but one has a later list: from a primary this server does not know.
+    let later = |id: &str| {
+        let b = l.peers.last(id);
+        c.role() == Role::Secondary && b.is_some_and(|b| (b.term, b.rev) > (c.term, c.rev))
+    };
+    let ask = c.others().filter(|m| !l.peers.heard(&m.id) || later(&m.id));
+    ask.map(|m| m.id.clone()).collect()
 }
 
 /// The certificate and addresses of server `id`.
@@ -1197,7 +1212,7 @@ fn answer_short(st: &SharedState, who: [u8; 32], ask: Ask) -> Answer {
                 Err(e) => no(e),
             }
         }
-        _ if leads && caller.is_none() => not_member(),
+        _ if leads && caller.is_none() => not_member(&c, &cert),
         _ => no("this server is not the primary".into()),
     }
 }
@@ -1708,8 +1723,8 @@ async fn join_now(
                 rev: list.rev,
                 start: 0,
                 members: list.members,
+                gone: list.gone,
                 seal,
-                base: 0,
             }
         }
         Answer::No { why } => return Err(bad(why)),

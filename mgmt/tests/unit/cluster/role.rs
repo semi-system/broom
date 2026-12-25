@@ -142,8 +142,12 @@ fn only_a_primarys_own_list_is_news() {
     };
     assert_eq!(asked(&mut c, "a", "a", 5), Followed::Same);
     assert_eq!(asked(&mut c, "b", "b", 4), Followed::Same, "an earlier one");
-    assert_eq!(asked(&mut c, "b", "a", 6), Followed::Same, "of another one");
+    assert_eq!(asked(&mut c, "b", "a", 5), Followed::Same, "no later one");
     assert_eq!(c.primary, "a");
+    // The role went on to one that c may not even know: another server tells it.
+    let mut d = c.clone();
+    assert_eq!(asked(&mut d, "a", "b", 6), Followed::Changed);
+    assert_eq!((d.primary.as_str(), d.term), ("b", 6));
     assert_eq!(asked(&mut c, "b", "b", 6), Followed::Changed);
     assert_eq!((c.primary.as_str(), c.term), ("b", 6));
     // A primary compares first (`meet`).

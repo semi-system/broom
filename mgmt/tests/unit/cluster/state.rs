@@ -204,12 +204,106 @@ fn a_list_that_was_missed() {
         me: of(3).id,
         ..first.clone()
     };
-    assert!(c.missed(b.term, b.base), "not removed: it was not known");
+    assert!(!b.gone.contains(&c.me), "not removed: it was not known");
     assert!(!b.catch_up(&old));
     assert!(b.catch_up(&new) && b.members.len() == 3);
     assert_eq!(b.primary, of(2).id);
-    assert!(!c.missed(b.term, b.base));
-    // And when it removes that one, the old word does not bring it back.
+    // And when it removes that one, the old word does not bring it back: it is told that it was removed.
     b.remove(&of(3).id).unwrap();
     assert!(!b.catch_up(&new) && b.members.len() == 2);
+}
+
+mod signed {
+    use super::super::super::{link::Identity, seal::seal};
+    use super::*;
+
+    fn m(n: u8, cert: String) -> Member {
+        Member {
+            id: cert[..16].to_string(),
+            cert,
+            ..server(n)
+        }
+    }
+
+    fn of(n: u8) -> Member {
+        m(n, crate::pwproof::hex(&[n; 32]))
+    }
+
+    /// Server a, its cluster with b and c, and b's copy of that.
+    fn abc() -> (Identity, Cluster, Cluster) {
+        let a = Identity::make("a").unwrap();
+        let mut first = Cluster::new("c".into(), "k".into(), m(1, crate::pwproof::hex(&a.sha)));
+        first.admit(of(2)).unwrap();
+        first.admit(of(3)).unwrap();
+        let b = Cluster {
+            me: of(2).id,
+            ..first.clone()
+        };
+        (a, first, b)
+    }
+
+    /// c was installed anew and joined again at its address while b was off; a died; b leads.
+    #[test]
+    fn a_server_that_was_installed_anew_takes_its_old_place() {
+        let (a, mut first, mut b) = abc();
+        first.edit(&of(3).id, 40, None, lan).unwrap();
+        let again = Member {
+            addr: of(3).addr,
+            ..of(33)
+        };
+        first.admit(again.clone()).unwrap();
+        b.lead(2, 9);
+        assert!(b.catch_up(&seal(&a, &first.list()).unwrap()));
+        assert!(b.member(&of(3).id).is_none() && b.members.len() == 3);
+        assert_eq!(b.member(&again.id).unwrap().weight, 40);
+        assert_eq!(b.gone, [of(3).id]);
+    }
+
+    /// Nobody removed c: whoever leads by now, and with whatever term, it is not told so, and its word gets it in.
+    #[test]
+    fn only_a_removed_server_is_told_so() {
+        let (a, first, mut b) = abc();
+        b.members.pop(); // it was off when c joined
+        b.rev -= 1;
+        let word = seal(&a, &first.list()).unwrap();
+        b.lead(2, 9);
+        b.edit(&of(2).id, 77, None, lan).unwrap();
+        // The role went back to a, which had taken b's list.
+        let mut a = Cluster {
+            me: first.me.clone(),
+            ..b.clone()
+        };
+        a.lead(3, 10);
+        for mut p in [b, a] {
+            assert!(!p.gone.contains(&of(3).id));
+            assert!(p.catch_up(&word) && p.member(&of(3).id).is_some());
+            assert!(!p.catch_up(&word), "once");
+        }
+    }
+
+    /// b leads and its administrator removes c, which is off and has a later list than b had.
+    #[test]
+    fn an_old_word_does_not_bring_a_removed_server_back() {
+        let (a, mut first, mut b) = abc();
+        first.edit(&of(3).id, 40, None, lan).unwrap();
+        let word = seal(&a, &first.list()).unwrap();
+        b.lead(2, 9);
+        b.remove(&of(3).id).unwrap();
+        assert!(!b.catch_up(&word) && b.member(&of(3).id).is_none());
+        // One that joins again is a member like any other.
+        b.admit(of(3)).unwrap();
+        assert!(b.gone.is_empty());
+    }
+
+    /// A list from before this server joined says nothing about it.
+    #[test]
+    fn a_list_from_before_is_not_followed() {
+        let (_, first, mut b) = abc();
+        let mut old = first.list();
+        old.members.retain(|m| m.id != b.me);
+        assert_eq!(b.follow(&old, None), Followed::Unknown);
+        assert_eq!(b.members.len(), 3);
+        old.gone.push(b.me.clone());
+        assert_eq!(b.follow(&old, None), Followed::Gone);
+    }
 }
