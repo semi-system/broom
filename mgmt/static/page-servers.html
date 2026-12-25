@@ -28,6 +28,11 @@
     <div id="sv_alist"></div>
     <div><span id="sv_amsg" class="msg"></span></div>
   </div>
+  <details class="card card-body mb-3" id="sv_kept" hidden>
+    <summary data-i18n="sv_kept">Files that were set aside</summary>
+    <p class="small mt-2 mb-2" data-i18n="sv_kept_help">Versions that only one server had when another one's counted, and disks from before a server joined. Nothing uses them. Delete by hand what nobody needs.</p>
+    <div id="sv_klist"></div>
+  </details>
   <div class="card card-body mb-3" id="sv_in" hidden>
     <div class="table-responsive"><table class="table table-sm table-hover align-middle" id="sv_list">
       <thead><tr><th data-i18n="server">Server</th><th data-i18n="address">Address</th><th data-i18n="weight">Weight</th><th data-i18n="role">Role</th><th data-i18n="state">State</th><th data-i18n="sv_data">Data</th><th data-i18n="sv_direct_cable">Direct cable</th><th data-i18n="sv_pcs">PCs</th><th data-i18n="version">Version</th><th></th></tr></thead>

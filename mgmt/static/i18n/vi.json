@@ -915,6 +915,8 @@
   "sv_asks": "Server này từng là server chính. Nó đang hỏi các server khác xem hiện có server chính nào khác không; trong lúc đó chưa thay đổi được gì ở đây.",
   "sv_asides": "Thay đổi được để riêng",
   "sv_asides_help": "Có một lúc hai server cùng làm chính vì không liên lạc được với nhau. Các thay đổi dưới đây được làm trên server nay là server phụ và không sang các server khác. Cái nào còn cần thì hãy làm lại.",
+  "sv_kept": "File được để riêng",
+  "sv_kept_help": "Các phiên bản chỉ một server có trong khi bản của server khác được dùng, và đĩa có từ trước khi server gia nhập. Không có gì dùng tới chúng. Cái nào không cần thì xóa bằng tay.",
   "sv_setting": "Cài đặt",
   "sv_changes": "số thay đổi:",
   "sv_who": "Ai",

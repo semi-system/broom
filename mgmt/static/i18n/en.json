@@ -922,6 +922,8 @@
   "sv_asks": "This server was the primary. It asks the others first whether there is another one now; until then nothing can be changed here.",
   "sv_asides": "Changes that were set aside",
   "sv_asides_help": "For a while two servers were the primary, because they could not reach each other. The changes below were made on the one that is a secondary now, and did not go to the others. Make those you still need again.",
+  "sv_kept": "Files that were set aside",
+  "sv_kept_help": "Versions that only one server had when another one's counted, and disks from before a server joined. Nothing uses them. Delete by hand what nobody needs.",
   "sv_setting": "Setting",
   "sv_changes": "changes:",
   "sv_who": "Who",

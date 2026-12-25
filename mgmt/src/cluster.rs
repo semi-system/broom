@@ -1299,6 +1299,14 @@ fn admit(
         if first && !crate::diskless::goldens(st).is_empty() {
             crate::notices::warn(st, "cluster:goldens", OLD_GOLDENS);
         }
+        if !first && !st.db.machines().unwrap_or_default().is_empty() {
+            let e = format!(
+                "Servers: {} joined. The PCs stay with the servers they have: press \"Share the PCs out again\" on the \
+                 Servers page to give it some.",
+                m.name
+            );
+            crate::notices::warn(st, "cluster:spread", &e);
+        }
         Ok(l)
     })();
     match done {

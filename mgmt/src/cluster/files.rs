@@ -1436,30 +1436,31 @@ async fn get_disk(
     let dir = dir2;
     let k = key(kind, &name);
     // An exchange that was cut off: this server has no such disk until it is done.
-    let waits = disk::pending(&dir);
+    let dir2 = dir.clone();
+    let waits = blocking(st, move |_| Ok(disk::pending(&dir2))).await?;
     if let Some(p) = waits.clone().filter(|p| p.moving) {
         blocking(st, move |st| put_whole(st, &k, &dir, img, p.same)).await?;
         return Ok(true);
     }
+    let need = disk::need(l.as_ref(), &r);
     // Files that nobody will ask for again.
-    let stale = |keep: Option<u64>| {
-        if let Err(e) = disk::no_copy(&dir) {
-            tracing::warn!("cluster: {name}: {e}");
-        }
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let n = e.file_name().to_string_lossy().into_owned();
-            if n.strip_prefix("copy-")
-                .is_some_and(|v| v.parse().ok() != keep)
-            {
-                let _ = std::fs::remove_dir_all(e.path());
-            }
-        }
+    let keep = match need {
+        Need::Layers(v, _) => Some(Some(v)),
+        Need::Nothing | Need::Back(_) => Some(None),
+        Need::Whole { .. } => None,
     };
-    match disk::need(l.as_ref(), &r) {
+    if let Some(keep) = keep {
+        let (dir, name) = (dir.clone(), name.clone());
+        blocking(st, move |_| {
+            stale(&dir, &name, keep);
+            Ok(())
+        })
+        .await?;
+    }
+    match need {
         Need::Nothing => {
             let l = l.unwrap_or_default();
             note(&k, Some(&i.id))?;
-            stale(None);
             if l.size < r.size {
                 let p = dir.join(img);
                 blocking(st, move |st| {
@@ -1473,7 +1474,6 @@ async fn get_disk(
             Ok(false)
         }
         Need::Layers(v, _) => {
-            stale(Some(v));
             let files: Vec<Info> = i
                 .files
                 .iter()
@@ -1507,7 +1507,6 @@ async fn get_disk(
             Ok(true)
         }
         Need::Back(v) => {
-            stale(None);
             blocking(st, move |st| {
                 not_served(st, &k, || {
                     layers_after(&layers_at(st, k.0, &k.1)?, v)?;
@@ -1585,6 +1584,43 @@ async fn get_disk(
             Ok(true)
         }
     }
+}
+
+/// Copies in `dir` that are not whole go, but for version `keep`'s.
+fn stale(dir: &Path, name: &str, keep: Option<u64>) {
+    if let Err(e) = disk::no_copy(dir) {
+        tracing::warn!("cluster: {name}: {e}");
+    }
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let copy = n.strip_prefix("copy-");
+        if copy.is_some_and(|v| v.parse().ok() != keep) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// What was set aside here and nobody deleted yet: versions of disks that only this server had, and disks and images
+/// from before it joined. Their paths, for the Servers page.
+pub(super) fn kept(st: &SharedState) -> Vec<String> {
+    const MOST: usize = 100;
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut tops: HashSet<PathBuf> = [crate::images_dir().join(".aside")].into();
+    for (kind, name) in names(st).unwrap_or_default() {
+        if let Ok((dir, _)) = disk_at(st, kind, &name) {
+            tops.extend(dir.parent().map(|p| p.join(".aside")));
+            dirs.push(dir.join("aside"));
+        } else if let Ok(p) = place(st, kind, &name, "image/image.img") {
+            tops.extend((kind != Kind::Image).then(|| p.with_file_name(".aside")));
+        }
+    }
+    dirs.extend(tops);
+    let all = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok());
+    let all = all.flatten().flatten().filter(|e| e.file_name() != "on");
+    let mut out: Vec<String> = all.map(|e| e.path().display().to_string()).collect();
+    out.sort();
+    out.truncate(MOST);
+    out
 }
 
 /// The primary's disk grew: so does this one, empty at its end. PCs that use it keep the size they saw.

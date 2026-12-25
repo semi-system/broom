@@ -61,6 +61,9 @@ pub struct Own {
     /// What was changed there while another server was the primary too.
     #[serde(default)]
     pub asides: Vec<Lost>,
+    /// Files that were set aside there (files::kept).
+    #[serde(default)]
+    pub kept: Vec<String>,
 }
 
 /// What each server said last and when, this one included. A server that died stays as it was.
@@ -108,6 +111,7 @@ fn own(st: &SharedState) -> Own {
         update: super::update::said(st),
         why: super::bases::why(),
         asides: role::asides(st),
+        kept: files::kept(st),
     }
 }
 
@@ -584,8 +588,16 @@ pub(super) fn status(st: &SharedState) -> serde_json::Value {
         of.map(move |a| serde_json::json!({"server": id, "list": a}))
     });
     let asides: Vec<_> = asides.collect();
+    let kept = told
+        .iter()
+        .flatten()
+        .filter(|(_, (o, _))| !o.kept.is_empty());
+    let kept: Vec<_> = kept
+        .map(|(id, (o, _))| serde_json::json!({"server": id, "files": o.kept}))
+        .collect();
     serde_json::json!({
         "asides": asides,
+        "kept": kept,
         "homes": n,
         "groups": h.groups,
         "pcs": h.pcs,

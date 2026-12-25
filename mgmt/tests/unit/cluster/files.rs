@@ -296,3 +296,64 @@ fn the_servers_share_the_part_of_the_network_that_copies_may_take() {
     assert_eq!(share(None, 2), LAN / 2);
     assert_eq!(share(Some(100), 50), 4 << 20, "it still gets on");
 }
+
+/// What the primary deleted and could not be deleted here is tried again: it must not stay as this server's own.
+#[test]
+fn a_deletion_that_fails_is_tried_again() {
+    let own = "cluster::files::tests::a_deletion_that_fails_is_tried_again";
+    if !super::super::tests::alone(own) {
+        return;
+    }
+    let st = state();
+    let k = key(Kind::Iso, "x.iso");
+    let at = place(&st, Kind::Iso, "x.iso", "file").unwrap();
+    std::fs::create_dir_all(&at).unwrap(); // no file: it cannot be removed like one
+    note(&k, Some("a")).unwrap();
+    clean(&st, &[]).unwrap();
+    assert!(copies().contains_key(&text(&k)));
+    std::fs::remove_dir(&at).unwrap();
+    std::fs::write(&at, "x").unwrap();
+    clean(&st, &[]).unwrap();
+    assert!(!at.exists() && copies().is_empty());
+}
+
+/// Versions stay for another server that lacks them, but not when they fill this one's drive.
+#[test]
+fn a_full_drive_keeps_nothing_for_others() {
+    let own = "cluster::files::tests::a_full_drive_keeps_nothing_for_others";
+    if !super::super::tests::alone(own) {
+        return;
+    }
+    let st = state();
+    let dir = crate::games::folder("steam");
+    for v in 1..=2 {
+        std::fs::create_dir_all(dir.join(format!("layer-{v}"))).unwrap();
+    }
+    std::fs::write(dir.join("games.img"), "x").unwrap();
+    super::super::tests::in_a_cluster(|| {
+        let keep = || keep_from(&st, Kind::Games, "steam", None, false);
+        assert_eq!(keep(), Some(0), "server x has nothing of it yet");
+        *LOW.lock() = Some([key(Kind::Games, "steam")].into());
+        assert_eq!(keep(), None);
+        let pinned = keep_from(&st, Kind::Games, "steam", Some(1), false);
+        assert_eq!(pinned, Some(1), "a group is held on it here");
+    });
+}
+
+#[test]
+fn copies_that_are_not_whole_go() {
+    let d = Dir::new("stale");
+    for n in ["copy", "copy-4", "copy-5", "layer-3"] {
+        std::fs::create_dir_all(d.0.join(n)).unwrap();
+    }
+    let left = || {
+        let l = std::fs::read_dir(&d.0).unwrap();
+        let mut l: Vec<_> = l.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        l.sort();
+        l
+    };
+    stale(&d.0, "x", Some(5));
+    assert_eq!(left(), ["copy-5", "layer-3"]);
+    stale(&d.0, "x", None);
+    assert_eq!(left(), ["layer-3"]);
+}

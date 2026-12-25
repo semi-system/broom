@@ -62,7 +62,7 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   $('sv_codebox').hidden=!svCode;
   if(svCode){$('sv_codetext').textContent=svCode;
     $('sv_codeleft').textContent=_t('sv_code_help','On the new server: Servers page, Join a cluster, with this address and this code:')+' '+d.addr+' · '+_t('sv_minutes_left','minutes left:')+' '+Math.ceil(d.code_left/60);}
-  if(!d.in){$('sv_disks').hidden=$('sv_homes').hidden=$('sv_asides').hidden=true;svClose();return;}
+  if(!d.in){$('sv_disks').hidden=$('sv_homes').hidden=$('sv_asides').hidden=$('sv_kept').hidden=true;svClose();return;}
   $('sv_more').hidden=!lead;$('sv_primary').hidden=d.role==='primary';
   $('sv_leave').hidden=d.role==='primary'&&others.length>0;
   $('sv_asks').hidden=d.sure;svUpdating(d,lead&&others.length>0);
@@ -79,6 +79,8 @@ function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('
   $('sv_disks').hidden=!disks.length;
   document.querySelector('#sv_disks tbody').innerHTML=disks.map(svDisk).join('');
   svHomes(d,lead);svAsides(d.homes?.asides||[]);
+  const kept=d.homes?.kept||[];$('sv_kept').hidden=!kept.length;
+  $('sv_klist').innerHTML=kept.map(k=>`<div class="small mb-2"><b>${esc(svName(k.server))}</b>${k.files.map(f=>`<div class="mono text-break">${esc(f)}</div>`).join('')}</div>`).join('');
   if(svEditId&&!svById(svEditId))svClose();}
 // Changes made on a server while another one was the primary too: they did not go to the others (cluster/role.rs).
 const SV_WHAT={machines:()=>_t('machine','Machine'),images:()=>_t('sv_k_image','Image'),drivers:()=>_t('sv_k_driver','Driver package'),config:()=>_t('sv_setting','Setting')};

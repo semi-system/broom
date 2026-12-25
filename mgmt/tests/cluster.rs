@@ -1228,6 +1228,10 @@ fn what_a_server_had_before_is_kept() {
         );
         let n = t.b.get("/api/notices").text();
         assert!(n.contains(".aside"), "said to the admin: {n}");
+        until("the files on the page", 10, || {
+            let k = cluster(&t.a)["homes"]["kept"].to_string();
+            k.contains("goldens/.aside/w11")
+        });
     });
 }
 
@@ -2704,4 +2708,88 @@ fn the_password_is_asked_for_again() {
         assert_eq!(pw::again(&t.a, "admin", PASSWORD), 200);
         assert_eq!(t.a.post("/api/cluster/remove", &id).status, 200);
     });
+}
+
+/// A PC on the servers' LAN, as firmware sees it: QEMU, its network card on the switch. `uefi`: OVMF's two files.
+struct Firmware(std::process::Child);
+
+impl Firmware {
+    fn on(pc: &Pc, uefi: Option<(&str, &str)>, home: &Home) -> Firmware {
+        let card = format!(
+            "virtio-net-pci,netdev=n,mac={},romfile=,bootindex=0",
+            pc.mac
+        );
+        let mut q = std::process::Command::new("ip");
+        q.args(["netns", "exec", "sw", "qemu-system-x86_64", "-m", "512"])
+            .args(["-display", "none", "-monitor", "none", "-no-reboot"])
+            .arg("-serial")
+            .arg(format!("file:{}", home.0.join("screen.log").display()))
+            .args(["-accel", "kvm", "-accel", "tcg"])
+            .args(["-netdev", "tap,id=n,ifname=pcfw,script=no,downscript=no"]);
+        match uefi {
+            Some((code, vars)) => {
+                let own = home.0.join("vars.fd");
+                std::fs::copy(vars, &own).unwrap();
+                let flash = |f: &str, ro| format!("if=pflash,format=raw,file={f}{ro}");
+                q.args(["-drive", &flash(code, ",readonly=on")])
+                    .args(["-drive", &flash(own.to_str().unwrap(), "")])
+                    // Without random numbers this firmware does no network boot.
+                    .args(["-machine", "q35", "-device", "virtio-rng-pci"])
+                    .args(["-device", &card]);
+            }
+            // The card's own PXE ROM starts undionly.kpxe.
+            None => {
+                q.args(["-boot", "n", "-device"])
+                    .arg(format!("e1000,netdev=n,mac={}", pc.mac));
+            }
+        }
+        let out = std::fs::File::create(home.0.join("qemu.log")).unwrap();
+        q.stdout(out.try_clone().unwrap()).stderr(out);
+        Firmware(q.spawn().unwrap())
+    }
+}
+
+impl Drop for Firmware {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The real loaders in a real firmware: a PC starts from its own server, and from the other one once that is dead.
+/// Only with QEMU: BROOM_FIRMWARE=bios, or the paths of OVMF_CODE and OVMF_VARS with a ':' between.
+#[test]
+fn a_pcs_firmware_starts_from_the_server_that_is_left() {
+    let Ok(f) = std::env::var("BROOM_FIRMWARE") else {
+        eprintln!("skipped: BROOM_FIRMWARE is not set (see above)");
+        return;
+    };
+    sandbox(
+        "a_pcs_firmware_starts_from_the_server_that_is_left",
+        move || {
+            let mut t = two("cl-firmware");
+            let (pcs, _) = room(&mut t);
+            let pc = &pcs[0];
+            sh("ip netns exec sw ip tuntap add pcfw mode tap
+            ip -n sw link set pcfw master lan up");
+            let uefi = f.split_once(':');
+            let starts = |home: &Home| {
+                let log = home.log();
+                let l = log.lines().filter(|l| l.contains(&pc.name));
+                l.filter(|l| l.contains("diskless") || l.contains("golden"))
+                    .count()
+            };
+            for (home, who) in [(0, "its own"), (1, "the other one")] {
+                if home == 1 {
+                    t.srv_a.take().unwrap().crash();
+                }
+                let home = if home == 0 { &t.home_a } else { &t.home_b };
+                let before = starts(home);
+                let fw = Firmware::on(pc, uefi, home);
+                let took = until(who, 240, || starts(home) > before);
+                eprintln!("from {who} after {took:?}");
+                drop(fw);
+            }
+        },
+    );
 }
