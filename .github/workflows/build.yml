@@ -9,13 +9,14 @@
 # runs last: packs the assets, pins both bundles in the release binary, checks every file, publishes.
 name: build
 
-# Docs, Markdown and screenshots only → no build, no release.
+# Docs, Markdown and screenshots only → no build, no release. A pull request with only those still starts this workflow,
+# and its jobs are skipped (job docs-only): main takes a pull request only with a passed "test", GitHub counts a skipped job
+# as passed, and one that never started as still to come.
 on:
   push:
     branches: [main]
     paths-ignore: ['docs/**', '**.md']
   pull_request:
-    paths-ignore: ['docs/**', '**.md']
   workflow_dispatch:
 
 concurrency:
@@ -26,9 +27,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Whether a pull request changes only docs and Markdown (the paths-ignore of the push above). Unsure or failed: no,
+  # and everything runs.
+  docs-only:
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: read
+    outputs:
+      only: ${{ steps.files.outputs.only }}
+    steps:
+      - id: files
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+        run: |
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)')
+          printf '%s\n' "$files"
+          if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then echo only=true >> "$GITHUB_OUTPUT"; fi
+
   # RustSec advisories for the locked dependencies. Its own job: a new advisory turns the run red without holding back
   # the release of an unrelated push.
   audit:
+    needs: docs-only
+    if: ${{ !cancelled() && needs.docs-only.outputs.only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -42,6 +65,8 @@ jobs:
   # winpe/broom-report.c ("Add hardware": what Windows PE runs to report a PC's network cards) → broom-report.exe, with
   # mingw-w64. Goes into broom-assets.zip (package job); no binary of it is in the repository.
   winpe:
+    needs: docs-only
+    if: ${{ !cancelled() && needs.docs-only.outputs.only != 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -61,6 +86,8 @@ jobs:
   # compiler PowerShell 5.1's Add-Type uses: the clients load it instead of compiling the C# themselves. Goes into
   # broom-assets.zip (package job); a local build ships the source only.
   fw:
+    needs: docs-only
+    if: ${{ !cancelled() && needs.docs-only.outputs.only != 'true' }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -83,6 +110,8 @@ jobs:
   # release's broom-assets.zip) — so it needs neither iPXE nor the bundles to build, and starts with the run. The
   # bundles' pins are appended to it by the package job.
   release-bin:
+    needs: docs-only
+    if: ${{ !cancelled() && needs.docs-only.outputs.only != 'true' }}
     runs-on: ubuntu-24.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/mgmt/target
@@ -129,6 +158,8 @@ jobs:
   # Debug binary (iPXE + web UI + scripts embedded) + unit tests + clippy. The debug binary makes the bundles (stage,
   # package jobs).
   test:
+    needs: docs-only
+    if: ${{ !cancelled() && needs.docs-only.outputs.only != 'true' }}
     runs-on: ubuntu-24.04
     env:
       # build.sh defaults to ~/broom-target; keep it inside the workspace so rust-cache can restore it.
