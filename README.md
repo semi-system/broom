@@ -310,8 +310,11 @@ PC down.
   `serverhook=<exit code>`; a step has 10 minutes, and a failing one never blocks the base.
 - **Windows on a disk that starts fresh at every boot:** that script also sets Windows for it. Always: no automatic
   BitLocker device encryption (Windows 11 turns it on by itself on a PC with a TPM), no hibernation, System Restore,
-  scheduled defrag, search index, SysMain or crash dump, no "last access" time written for every file read, and ping
-  allowed. On the machines, while each builds its base: no Windows Update (its policy, and the update orchestrator's
+  scheduled defrag, search index, SysMain or crash dump, no "last access" time written for every file read, ping
+  allowed, and a short wait for the network at boot: Windows started from the network otherwise idles about 40 s at
+  every boot (lab: ready after 32 s instead of 68; in the log as `netwait=short`). Machines that already have their
+  base get it with the next Save of the golden, or *Set up again*.
+  On the machines, while each builds its base: no Windows Update (its policy, and the update orchestrator's
   service off), no browser updating itself (the updater services and tasks of Edge and Chrome off) and no driver search
   on Windows Update either — they would start over after every wipe (gigabytes written and downloaded at each boot) —
   the games drives before the desktop (below), and the pagefile set on the Diskless page (*Where things are kept*;
