@@ -605,6 +605,13 @@ fn https_admin() {
             script.text().contains("broom\\base-hook.ps1"),
             "a machine building its base runs the golden's own hook"
         );
+        assert!(
+            script
+                .text()
+                .contains(r"$qos = 'SYSTEM\CurrentControlSet\Services\Psched'")
+                && script.text().contains("DelayForNetworkAtBoot 3"),
+            "Windows does not wait 40 s for the network at every boot; a delay of 0 makes it hang"
+        );
 
         // HTTPS, trusting exactly that certificate (by the server's IP): sign in there; the cookie is Secure.
         let tls = Http::tls(&cert);
