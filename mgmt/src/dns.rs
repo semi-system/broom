@@ -136,6 +136,8 @@ fn compute(st: &SharedState) -> Allowed {
     let ip4 = |s: &str| s.parse::<Ipv4Addr>().ok();
     let mut clients: Vec<Client> = Vec::new();
     let mut known = HashSet::new();
+    // A server that died says nothing more: its PCs have the time a PC that starts has.
+    let grace = std::time::Duration::from_secs((grace_min(st) * 60).max(30));
     for m in st.db.machines().unwrap_or_default() {
         let mac = m.mac.to_lowercase();
         let mut ips: Vec<Ipv4Addr> = m.ip.as_deref().and_then(ip4).into_iter().collect();
@@ -148,7 +150,7 @@ fn compute(st: &SharedState) -> Allowed {
         ips.extend(pxe_ip.get(&mac).and_then(|i| ip4(i)));
         clients.push(Client {
             ips,
-            agent: crate::vnc::connected(&mac),
+            agent: crate::vnc::connected(&mac) || crate::cluster::agent_elsewhere(&mac, grace),
             exempt_group: m
                 .grp
                 .as_ref()

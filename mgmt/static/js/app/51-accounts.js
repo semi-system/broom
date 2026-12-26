@@ -4,7 +4,9 @@ async function loadMe(){try{me=await j('/api/auth/status');}catch(e){return;}
   // owner / the role's name: CSS shows the owner's controls to the owner, and each [data-perm] to who has it.
   document.body.dataset.role=me.role||'';
   document.body.dataset.perms=(me.perms||[]).join(' ');
-  const w=document.getElementById('whoami');if(w)w.textContent=me.user?`${me.user} · ${me.role}`:'';}
+  const w=document.getElementById('whoami');if(w)w.textContent=me.user?`${me.user} · ${me.role}`:'';
+  // A secondary of a cluster (cluster.rs): what is changed there is refused.
+  const f=document.getElementById('followbar');if(f){f.hidden=!me.primary;if(me.primary)f.querySelector('a').href=location.protocol+'//'+me.primary+'/';}}
 async function loadUsers(){if(!me.role)await loadMe();
   const tb=document.querySelector('#users tbody');if(!tb||me.role!=='owner')return;
   const [u,ro]=await Promise.all([j('/api/users'),j('/api/roles')]);

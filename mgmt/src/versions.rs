@@ -165,7 +165,7 @@ fn snapshot_at(root: &Path, img: &Path, name: &str, label: &str) -> Result<Manif
 }
 
 /// Flush everything written on the filesystem holding `dir` (one call instead of an fsync per file).
-fn sync_fs(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_fs(dir: &Path) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     let d = File::open(dir).map_err(e("open storage"))?;
     // SAFETY: valid fd; syncfs only flushes.

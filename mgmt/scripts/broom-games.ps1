@@ -32,6 +32,12 @@ $list = $null
 if ($LinesFile) { $list = [IO.File]::ReadAllText($LinesFile) }
 $until = (Get-Date).AddSeconds($WaitS)
 while ($null -eq $list -and (Get-Date) -lt $until) {
+  # The task that runs this before the logon names the server a machine's base was made on. With several servers the
+  # machine may run from another one now: the one its disk comes from.
+  try {
+    $on = @(Get-NetTCPConnection -RemotePort 3260 -State Established -ErrorAction Stop | ForEach-Object { $_.RemoteAddress })
+    if ($on.Count -and $on -notcontains $Srv) { $Srv = $on[0] }
+  } catch { }
   try {
     $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri "http://$Srv/api/games/for"
     $list = $r.Content

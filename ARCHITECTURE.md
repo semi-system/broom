@@ -8,7 +8,7 @@ One Linux host runs two processes. The **management service** decides what each 
 The **iSCSI daemon** serves remote disks. A Windows PC can run from a local SSD after
 booting. A fully diskless PC relies on the daemon throughout the session.
 
-[Boot sequence](#client-boot-sequence) · [Storage modes](#storage-and-write-isolation) · [Failure scenarios](#what-happens-when-a-service-stops) · [HA proposal](#proposed-multi-server-architecture) · [Module map](#module-map)
+[Boot sequence](#client-boot-sequence) · [Storage modes](#storage-and-write-isolation) · [Failure scenarios](#what-happens-when-a-service-stops) · [Several servers](#several-servers) · [Module map](#module-map)
 
 ## System overview
 
@@ -204,7 +204,7 @@ per-machine setup layer used by the system disk.
 | Management process memory ([AppState](mgmt/src/main.rs)) | Publish progress, recent PXE observations and version locks |
 
 The [database interface](mgmt/src/db/mod.rs) isolates SQL behind the `Db` trait.
-[SQLite](mgmt/src/db/sqlite.rs) is the only implemented backend. Recovering a machine's
+[SQLite](mgmt/src/db/sqlite/mod.rs) is the only implemented backend. Recovering a machine's
 disk requires both the metadata and the disk files it references.
 
 ### What happens when a service stops?
@@ -228,53 +228,41 @@ It skips entries whose backing file is missing or whose file stamp has changed.
 [Game disks](mgmt/src/iscsid/games.rs) and [diskless targets](mgmt/src/iscsid/golden.rs)
 use separate configuration files.
 
-## Proposed multi-server architecture
+## Several servers
 
-**Under discussion.** [Issue #19](https://github.com/semi-system/broom/issues/19)
-identifies stateless management as preparation for high availability (HA) and multi-server
-operation.
+Servers join on the Servers page ([design](docs/superpowers/specs/2026-12-24-ha-design.md),
+[issue #19](https://github.com/semi-system/broom/issues/19)). One is the primary: it answers DHCP and takes changes.
+Two servers are enough. A server that is in no cluster opens no port for this and works as before.
 
-### Stateless management
+- **Data.** Every server keeps its own SQLite copy. Triggers write each change into a journal, which the others follow
+  ([db/sqlite/repl.rs](mgmt/src/db/sqlite/repl.rs), [cluster/copies/journal.rs](mgmt/src/cluster/copies/journal.rs)).
+  [db/keys.rs](mgmt/src/db/keys.rs) says which settings are shared.
+- **Disks.** Goldens, games disks, images, ISO files and driver packages are copied block by block
+  ([cluster/files.rs](mgmt/src/cluster/files.rs)).
+- **PCs.** DHCP and iPXE name the servers in the PC's own order: its server first, then the others. A PC's own set-up
+  is kept on two servers ([cluster/route.rs](mgmt/src/cluster/route.rs), [cluster/bases.rs](mgmt/src/cluster/bases.rs)).
+- **The primary dies.** Another server answers DHCP after 6 seconds, and becomes the primary after 30: the one with the
+  latest data, and between equals the one with the higher weight
+  ([cluster/copies/lead.rs](mgmt/src/cluster/copies/lead.rs)).
+- **Two primaries** that could not hear each other compare what was changed, and one gives way
+  ([cluster/role.rs](mgmt/src/cluster/role.rs)).
 
-The goal is for another management instance to take over using durable state it can
-access or reconstruct. The [database discussion](https://github.com/semi-system/broom/issues/19#issuecomment-7671880963)
-proposes retaining SQLite for standalone installations and using the existing driver
-interface for a network database. Backend selection remains open.
+[cluster.rs](mgmt/src/cluster.rs) has the list of the other files.
 
-A replacement instance would also need to locate the correct disk versions, reconcile
-interrupted jobs and coordinate concurrent operations. For example, two publishers on
-different hosts could each acquire their own local version lock. A multi-server design
-must establish which publisher can commit a change and how another instance detects
-an incomplete publish.
+### Another database
 
-### Failover and load distribution
+What is only right where each server has a copy of the database is in [cluster/copies.rs](mgmt/src/cluster/copies.rs)
+and its folder: the copying, the choice of the primary, and what happens to changes made on two sides. The rest of the
+cluster uses only what that one file offers. [db/copies.rs](mgmt/src/db/copies.rs) is what the database does for it.
 
-The HA draft (`docs/ha-lb.md`) aims to get affected PCs back into the OS through
-**a fresh PXE boot**. A storage host failure can end an active game or iSCSI session.
+A database that all servers share, such as PostgreSQL, needs:
 
-During normal operation, Broom would assign each PC to a storage node at PXE time,
-initially by machine group. Clients would send disk I/O directly to their assigned node.
+- an implementation of `Db`, without `Db::copies`. That is enough for one server.
+- for several servers, a file beside `cluster/copies.rs` that answers the same questions, and the choice between the two.
+  There is nothing to copy or to compare, and the primary can be chosen with the help of the database.
+- an answer for the time when the database cannot be reached: PCs must still start.
 
-Recovery would proceed in three steps.
-
-1. Prevent the previous owner from writing, even if a network partition leaves both hosts running.
-2. Verify that the replacement has the correct image version and matching machine layers.
-3. Transfer the service address, such as a virtual IP, and allow affected PCs to reboot.
-
-Surviving nodes need enough network, storage and cache capacity for the PCs expected
-to remain in service. Two VMs on one host share the risk of losing that host.
-
-### Open decisions and validation
-
-- Which management records require shared storage, and which runtime values can be rebuilt?
-- How will nodes replicate or share disk data, enforce a single writer and safely rejoin
-  after a partition?
-- What triggers a new PXE boot after failover? Does an operator need to restart the PC?
-- Which session writes must survive a failure, and how much recovery time and data loss are acceptable?
-
-Validate host power loss, network partition and return of the previous owner. For each
-case, measure time until clients reach the OS, verify the recovered disk version and
-check that only one node accepted writes to each private disk.
+Until then a server with such a database cannot join others and says so.
 
 ## Module map
 
@@ -347,6 +335,7 @@ The [process diagram](#process-boundary) shows how clients reach the daemon dire
 | The server's own static address | [hostnet.rs](mgmt/src/hostnet.rs) |
 | Network boot | [dhcp.rs](mgmt/src/dhcp.rs), [tftp.rs](mgmt/src/tftp.rs), [boot.rs](mgmt/src/boot.rs), [ipxe/](mgmt/ipxe/) |
 | Image preparation | [capture.rs](mgmt/src/capture.rs), [publish.rs](mgmt/src/publish.rs), [winstage/](mgmt/src/winstage/) |
+| Several servers | [cluster.rs](mgmt/src/cluster.rs), [cluster/](mgmt/src/cluster/) |
 | Storage and writeback | [iscsi.rs](mgmt/src/iscsi.rs), [iscsid/](mgmt/src/iscsid/), [volumes.rs](mgmt/src/volumes.rs) |
 | Client integration | [scripts/](mgmt/scripts/), [winpe/](mgmt/winpe/), [vnc.rs](mgmt/src/vnc.rs) |
 | Tests | [Boot](mgmt/tests/boot.rs), [service lifecycle](mgmt/tests/lifecycle.rs), [storage](mgmt/tests/unit/iscsid/) |

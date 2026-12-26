@@ -17,8 +17,9 @@ use axum::{
     http::{StatusCode, header},
     response::IntoResponse,
 };
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::sync::LazyLock;
 use tracing::{info, warn};
 
@@ -173,7 +174,7 @@ pub async fn render(
         let timeout_s = crate::db::num(&*st.db, "boot_timeout", 3u64).min(3600);
         // A machine waiting in the new-machines group is not "registered" for its disks: they are never partitioned
         // without asking (the stage asks on its screen), as for an unknown PC — until an admin moves it to its group.
-        return script(menu_script(
+        let menu = menu_script(
             &images,
             timeout_s,
             host.as_deref(),
@@ -181,7 +182,8 @@ pub async fn render(
             m.is_some() && !waiting,
             secure_boot(&st),
             waiting.then_some(WAITING_NOTE),
-        ));
+        );
+        return script(menu_failover(menu, &me_first()));
     }
     // No menu on the PCs: it boots what the server holds for it.
     let who = host.clone().unwrap_or_else(|| mac.clone());
@@ -233,13 +235,8 @@ pub async fn render(
     if let Some(i) = sel {
         grant(&mac, &i.chain);
     }
-    script(boot_script(
-        sel,
-        host.as_deref(),
-        lic,
-        m.is_some() && !waiting,
-        note,
-    ))
+    let page = boot_script(sel, host.as_deref(), lic, m.is_some() && !waiting, note);
+    script(whole_urls(page, &me_first()))
 }
 
 /// What machine `m` (None: a PC not in the Machines table) can boot, with the automatic one marked: the diskless
@@ -262,6 +259,12 @@ async fn entries(st: &SharedState, m: Option<&Machine>) -> Vec<MenuImage> {
         images = dl.chain(images).collect();
     }
     images
+}
+
+/// The images on machine `m`'s menu, and whether each is its automatic one.
+pub(crate) fn images_of(st: &SharedState, m: &Machine) -> Vec<(String, bool)> {
+    let l = menu_images(st.db.images().unwrap_or_default(), Some(m)).into_iter();
+    l.map(|i| (i.name, i.is_default)).collect()
 }
 
 /// The end of the chain of a golden's installer entry (diskless::menu_entries).
@@ -314,6 +317,121 @@ pub(crate) fn pc_menu_init(st: &SharedState) {
 /// For autoexec.ipxe (tftp.rs), which every PC runs before it asks /boot.ipxe.
 pub(crate) fn pc_menu_off() -> bool {
     MENU_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+// ---------- the Broom servers a PC asks ----------
+
+/// What a PC boots, as the server asked sees it: that server's own menu, never a way to another server.
+pub(crate) const MENU: &str = "/boot.ipxe";
+/// The PC's servers, in the order it tries them. Any server answers it.
+pub(crate) const ROUTE: &str = "/route.ipxe";
+/// What every request for these pages tells of the PC.
+const WHO: &str = "?mac=${net0/mac}&ip=${net0/ip}";
+
+/// (this server, every server by weight), as the script builders read it (many have no database at hand): set with
+/// every start of the DHCP / TFTP listeners, nothing before.
+static SERVERS: RwLock<(Option<Ipv4Addr>, Vec<Ipv4Addr>)> = RwLock::new((None, Vec::new()));
+
+pub(crate) fn set_servers(me: Ipv4Addr, all: Vec<Ipv4Addr>) {
+    *SERVERS.write() = (Some(me), all);
+}
+
+/// Every server, the highest weight first.
+pub(crate) fn servers() -> Vec<Ipv4Addr> {
+    crate::cluster::servers().map_or_else(|| SERVERS.read().1.clone(), |(all, _)| all)
+}
+
+/// The same with this server first: it is alive, the PC has just heard from it.
+pub(crate) fn me_first() -> Vec<Ipv4Addr> {
+    let (me, one) = SERVERS.read().clone();
+    let (all, down) = crate::cluster::servers().unwrap_or((one, Vec::new()));
+    order(me, &all, &down)
+}
+
+/// The order in which a PC tries `servers` (by weight): its own server (`home`) first, those known to be `down` last.
+pub(crate) fn order(
+    home: Option<Ipv4Addr>,
+    servers: &[Ipv4Addr],
+    down: &[Ipv4Addr],
+) -> Vec<Ipv4Addr> {
+    let mut l = servers.to_vec();
+    l.sort_by_key(|s| (down.contains(s), Some(*s) != home)); // stable: by weight among equals
+    l
+}
+
+/// `page` of each server in turn, until one answers. `--timeout` is in milliseconds without progress: a server that
+/// is off or hangs costs 3 seconds. `opts`: "" or more options of `chain`, each followed by a space.
+pub(crate) fn chains(servers: &[Ipv4Addr], page: &str, opts: &str) -> String {
+    servers
+        .iter()
+        .map(|s| format!("chain --timeout 3000 {opts}http://{s}{page}{WHO}"))
+        .collect::<Vec<_>>()
+        .join(" || ")
+}
+
+/// The end of a page (a menu, a PC's one entry, /route.ipxe): the PC asks the servers what to boot. One server: the
+/// one the script came from, with the `opts` given. Several: when none answers it starts over, and a script that ended
+/// well ends this one too (the `exit`: the local disk's turn). Always in place of the script running now: iPXE on a
+/// legacy BIOS hangs after a few scripts kept behind one another (seen in QEMU after 3 to 6 menus), and a PC may fail for hours.
+pub(crate) fn ask(servers: &[Ipv4Addr], page: &str, opts: &str) -> String {
+    if servers.len() < 2 {
+        return format!("chain {opts}{MENU}{WHO}\n");
+    }
+    format!(
+        ":ask\n{} || goto asked\nexit\n\
+         :asked\necho Broom: no server answers - trying again\nsleep 5 ||\ngoto ask\n",
+        chains(servers, page, REPLACE)
+    )
+}
+
+/// The boot menu: an entry that fails asks the servers again, as this one may be gone since the menu was drawn. (`goto
+/// start` alone, after the shell, still draws the menu.)
+fn menu_failover(script: String, servers: &[Ipv4Addr]) -> String {
+    let end = match servers.len() {
+        // One server: its menu as it is now, or the one on the screen when it does not answer.
+        0 | 1 => format!(":ask\nchain {REPLACE}{MENU}{WHO} || goto start\n"),
+        _ => ask(servers, ROUTE, ""),
+    };
+    whole_urls(
+        script.replace("|| goto start\n", "|| goto ask\n") + &end,
+        servers,
+    )
+}
+
+/// With the server, the first of `servers`, in every address of `script`: an iPXE of 2022, in a network card's ROM, no
+/// longer knows it once a script has taken the place of another one.
+fn whole_urls(script: String, servers: &[Ipv4Addr]) -> String {
+    let Some(me) = servers.first() else {
+        return script;
+    };
+    let whole = |s: String, c: &str| s.replace(&format!("\n{c}/"), &format!("\n{c}http://{me}/"));
+    whole(whole(script, "chain "), &format!("chain {REPLACE}"))
+}
+
+fn route_script(servers: &[Ipv4Addr]) -> String {
+    format!("#!ipxe\n{}", ask(servers, MENU, REPLACE))
+}
+
+/// `chain` in place of the script running now.
+pub(crate) const REPLACE: &str = "--autofree --replace ";
+
+/// The end of a PC's page with no menu: it asks the servers again, in place of the script running now (a PC that waits
+/// asks for hours: no script is kept behind another).
+fn ask_again() -> String {
+    ask(&me_first(), ROUTE, REPLACE)
+}
+
+/// The end of a script that a menu entry, or a PC's page with no menu, started and that could not boot: the failure goes
+/// back to the page that started it, which asks the servers again (see `ask` for why this script does not do it itself).
+pub(crate) const NOT_BOOTED: &str = "exit 1\n";
+
+/// GET /route.ipxe — which servers this PC asks for its boot menu, and in which order.
+#[utoipa::path(get, path = "/route.ipxe", tag = "Boot", params(("mac" = Option<String>, Query), ("ip" = Option<String>, Query)), responses((status = 200, body = String, content_type = "text/plain")))]
+pub async fn route(State(st): State<SharedState>, Query(q): Q) -> impl IntoResponse {
+    let (mac, _) = client_ids(&q);
+    let l = tokio::task::spawn_blocking(move || crate::cluster::order_for(&st, &mac)).await;
+    let l = l.ok().flatten();
+    script(route_script(&l.unwrap_or_else(servers)))
 }
 
 // ---------- "Boot debug screen" (Settings page) ----------
@@ -457,10 +575,8 @@ pub(crate) fn with_download_status(bs: &str) -> String {
         }
     }
     if added {
-        out.push_str(
-            ":dlfail\necho Boot file download failed\nsleep 5\n\
-             chain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n",
-        );
+        out.push_str(":dlfail\necho Boot file download failed\nsleep 5\n");
+        out.push_str(NOT_BOOTED);
     }
     out
 }
@@ -546,9 +662,9 @@ fn set_once(st: &SharedState, id: i64, what: Option<&str>) -> Result<(), String>
 
 /// The next start of machine `id`, taken: it is this start.
 fn take_once(st: &SharedState, id: i64) -> Option<String> {
-    let o = once_of(st, id)?;
-    let mine = |m: &mut HashMap<String, Once>| m.remove(&id.to_string()).is_some();
-    match change(st, ONCE_KEY, mine) {
+    // Only the primary has what the others need: the PC boots as always here, and does it at its next start.
+    let o = once_of(st, id).filter(|o| o.what == "shell" || !crate::cluster::secondary())?;
+    match st.db.once_used(id, o.until) {
         Ok(true) => Some(o.what),
         Ok(false) => None, // it asked twice at the same moment
         Err(e) => {
@@ -809,7 +925,8 @@ pub async fn start(
             grp.as_deref().unwrap_or("none")
         );
         return script(format!(
-            "#!ipxe\necho Image '{name}' is not for this machine's group\nsleep 3\nchain /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n"
+            "#!ipxe\necho Image '{name}' is not for this machine's group\nsleep 3\n{}",
+            NOT_BOOTED
         ));
     }
     let boot = img
@@ -871,7 +988,8 @@ pub async fn start(
             );
             format!(
                 "#!ipxe\necho Image '{name}' is not published yet (no boot_script)\nsleep 3\n\
-                 chain /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n"
+                 {}",
+                NOT_BOOTED
             )
         }
     })
@@ -892,7 +1010,19 @@ pub async fn capture(State(st): State<SharedState>, Query(q): Q) -> impl IntoRes
 
 /// The script of Capture / deploy: the menu's [C], or a machine's next start set on the Devices page.
 fn capture_script(st: &SharedState, mac: &str, ip: &str) -> String {
-    let back = "sleep 5\nchain /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n";
+    // From the menu it is an entry; with no menu it is the PC's page for this start.
+    let end = if pc_menu(st) {
+        NOT_BOOTED.to_string()
+    } else {
+        ask(&me_first(), ROUTE, "")
+    };
+    let back = format!("sleep 5\n{end}");
+    if let Some(p) = crate::cluster::primary_of().filter(|_| crate::cluster::secondary()) {
+        return format!(
+            "#!ipxe\nchain --timeout 3000 http://{p}/boot/capture{WHO} && exit ||\n\
+             echo Capture needs the primary server ({p}), which does not answer\n{back}"
+        );
+    }
     let stage = crate::tftp_dir().join("broom-stage");
     if !stage.join("vmlinuz").is_file() || !stage.join("stage.img").is_file() {
         warn!("client {mac} - ip {ip}: Capture, but the Windows stage is not installed yet");
@@ -914,7 +1044,8 @@ fn capture_script(st: &SharedState, mac: &str, ip: &str) -> String {
 /// The iPXE command line, set for a machine's next start (Devices page): `exit` there goes on with its normal boot.
 fn shell_script() -> String {
     format!(
-        "#!ipxe\necho Broom: iPXE shell, asked for this start in the web admin. Type exit to boot.\nshell\n{ASK_AGAIN}"
+        "#!ipxe\necho Broom: iPXE shell, asked for this start in the web admin. Type exit to boot.\nshell\n{}",
+        ask_again()
     )
 }
 
@@ -936,9 +1067,6 @@ fn word(q: &HashMap<String, String>, k: &str) -> String {
         .collect()
 }
 
-/// The PC asks the server again, in place of the script running now (a PC that waits asks for hours: no script is
-/// kept behind another).
-const ASK_AGAIN: &str = "chain --autofree --replace /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n";
 /// A PC that could not boot shows why for 10 seconds before it asks again. `||`: a key that cuts the wait short
 /// (Ctrl-C) must not end the script — its end would be the end of iPXE.
 const PAUSE: &str = "sleep 10 ||\n";
@@ -953,7 +1081,7 @@ fn back_to_menu(st: &SharedState, msg: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
         .collect();
-    format!("#!ipxe\necho {msg}\nsleep 5\nchain /boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}\n")
+    format!("#!ipxe\necho {msg}\nsleep 5\n{}", NOT_BOOTED)
 }
 
 /// `msg` on the PC's screen, then it asks the server again (no menu on the PCs: a refused or failed boot).
@@ -962,7 +1090,7 @@ fn again(msg: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii() && *c != '$' && *c != '\n')
         .collect();
-    format!("#!ipxe\necho {msg}\n{PAUSE}{ASK_AGAIN}")
+    format!("#!ipxe\necho {msg}\n{PAUSE}{}", NOT_BOOTED)
 }
 
 /// GET /boot/diskless?golden=&mac=&ip= — a registered machine of the golden's groups boots it from the server, no disk.
@@ -1252,20 +1380,22 @@ fn boot_script(
             "#!ipxe\n{set}{head}echo {}\n\
              chain {}&mac=${{net0/mac}}&ip=${{net0/ip}}&gw=${{net0/gateway}} ||\n\
              echo It could not start: asking the server again\n\
-             {PAUSE}{ASK_AGAIN}",
+             {PAUSE}{}",
             plain(&i.name, 70),
-            i.chain
+            i.chain,
+            ask_again()
         ),
         None => format!(
-            "#!ipxe\n{set}{head}echo {}\n{PAUSE}{ASK_AGAIN}",
-            plain(note.unwrap_or(NOTHING_NOTE), 70)
+            "#!ipxe\n{set}{head}echo {}\n{PAUSE}{}",
+            plain(note.unwrap_or(NOTHING_NOTE), 70),
+            ask_again()
         ),
     }
 }
 
 /// This module's routes for the OpenAPI document (openapi.rs).
 #[derive(utoipa::OpenApi)]
-#[openapi(paths(render, start, capture, diskless, maint, local, bootlog))]
+#[openapi(paths(render, route, start, capture, diskless, maint, local, bootlog))]
 struct Api;
 
 pub(crate) fn openapi() -> utoipa::openapi::OpenApi {

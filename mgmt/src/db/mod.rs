@@ -1,9 +1,14 @@
 // db — storage driver interface. The rest of the app only uses the `Db` trait + the row types
-// below; all SQL lives in a driver file. Built-in: SQLite (db/sqlite.rs).
-// Adding MySQL/Postgres = a new file implementing `Db` + one branch in `open()`.
+// below; all SQL lives in a driver file. Built-in: SQLite (db/sqlite/).
+// Adding MySQL/Postgres = a new file implementing `Db` + one branch in `open()`. For one server: several need a
+// counterpart of cluster/copies.rs too, which is right only where each server has a copy of its own (copies.rs).
 use serde::Serialize;
 
+pub mod copies;
+pub mod keys;
 mod sqlite;
+
+pub use copies::Copies;
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -119,6 +124,13 @@ pub trait Db: Send + Sync {
         default: &str,
         f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
     ) -> DbResult<()>;
+    /// `update_config` by Broom itself: no administrator's change.
+    fn update_config_auto(
+        &self,
+        key: &str,
+        default: &str,
+        f: &mut dyn FnMut(&str) -> Result<Option<String>, String>,
+    ) -> DbResult<()>;
 
     // --- images ---
     /// All images, by id.
@@ -132,7 +144,14 @@ pub trait Db: Send + Sync {
     fn set_default_image(&self, id: i64) -> DbResult<()>;
     fn set_boot_script(&self, id: i64, boot_script: &str) -> DbResult<()>;
     /// Result of a publish: boot script + golden hash.
-    fn set_published(&self, id: i64, boot_script: &str, hash: &str) -> DbResult<()>;
+    /// `by_itself`: Broom made an image ready again after a restart, no administrator published it.
+    fn set_published(
+        &self,
+        id: i64,
+        boot_script: &str,
+        hash: &str,
+        by_itself: bool,
+    ) -> DbResult<()>;
     fn set_cache_mode(&self, id: i64, mode: &str) -> DbResult<()>;
     fn set_use_ssd(&self, id: i64, on: bool) -> DbResult<()>;
     fn set_image_groups(&self, id: i64, groups: &[String]) -> DbResult<()>;
@@ -208,6 +227,19 @@ pub trait Db: Send + Sync {
     fn bench_latest(&self) -> DbResult<Vec<BenchRow>>;
     /// Drop rows older than `cutoff` (unix s), then all but the newest `keep`. Returns how many were removed.
     fn prune_bench(&self, cutoff: i64, keep: usize) -> DbResult<usize>;
+
+    // --- several servers ---
+    /// A machine's one-time boot (config `boot_once`), the one that would have ended at `until`, was used. False: it was
+    /// used already, or it is another one now.
+    fn once_used(&self, machine_id: i64, until: u64) -> DbResult<bool>;
+    /// Setting `key` can be changed on this server.
+    fn may_set(&self, _key: &str) -> bool {
+        true
+    }
+    /// Each server has a copy of its own, and this keeps them equal. None: one database for all servers.
+    fn copies(&self) -> Option<&dyn Copies> {
+        None
+    }
 }
 
 /// update_config for a JSON value (a list of games disks, the accounts…): `f` edits it in place, as one step. Unset =
@@ -222,9 +254,34 @@ pub fn edit_json<T, R, E>(
 where
     T: serde::de::DeserializeOwned + Serialize + Default,
 {
+    edit_with(|k, f| db.update_config(k, "", f), key, f)
+}
+
+/// `edit_json` by Broom itself: no administrator's change.
+pub fn edit_json_auto<T, R, E>(
+    db: &dyn Db,
+    key: &str,
+    f: impl FnOnce(&mut T) -> Result<R, E>,
+) -> DbResult<Result<R, E>>
+where
+    T: serde::de::DeserializeOwned + Serialize + Default,
+{
+    edit_with(|k, f| db.update_config_auto(k, "", f), key, f)
+}
+
+type Step<'a> = &'a mut dyn FnMut(&str) -> Result<Option<String>, String>;
+
+fn edit_with<T, R, E>(
+    update: impl FnOnce(&str, Step) -> DbResult<()>,
+    key: &str,
+    f: impl FnOnce(&mut T) -> Result<R, E>,
+) -> DbResult<Result<R, E>>
+where
+    T: serde::de::DeserializeOwned + Serialize + Default,
+{
     let mut f = Some(f);
     let mut out: Option<Result<R, E>> = None;
-    db.update_config(key, "", &mut |cur| {
+    update(key, &mut |cur| {
         let Some(f) = f.take() else {
             return Ok(None);
         };

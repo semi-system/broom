@@ -731,9 +731,29 @@ pub(crate) type SeenCert = Arc<parking_lot::Mutex<Option<[u8; 32]>>>;
 /// A TLS client configuration that trusts the certificate with SHA-256 `pin` only (None: see `Pinned`), and where
 /// the certificate each handshake presented is noted.
 pub(crate) fn pinned_client(pin: Option<[u8; 32]>) -> (Arc<rustls::ClientConfig>, SeenCert) {
+    let (b, seen) = pinned(pin);
+    (Arc::new(b.with_no_client_auth()), seen)
+}
+
+/// The same for a client that presents a certificate of its own (cluster/link.rs: another Broom server).
+pub(crate) fn pinned_client_as(
+    pin: Option<[u8; 32]>,
+    me: rustls::sign::CertifiedKey,
+) -> (Arc<rustls::ClientConfig>, SeenCert) {
+    let (b, seen) = pinned(pin);
+    let me = Arc::new(rustls::sign::SingleCertAndKey::from(me));
+    (Arc::new(b.with_client_cert_resolver(me)), seen)
+}
+
+fn pinned(
+    pin: Option<[u8; 32]>,
+) -> (
+    rustls::ConfigBuilder<rustls::ClientConfig, rustls::client::WantsClientCert>,
+    SeenCert,
+) {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let seen = Arc::new(parking_lot::Mutex::new(None));
-    let cfg = rustls::ClientConfig::builder_with_provider(provider.clone())
+    let b = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .expect("TLS versions")
         .dangerous()
@@ -741,9 +761,8 @@ pub(crate) fn pinned_client(pin: Option<[u8; 32]>) -> (Arc<rustls::ClientConfig>
             pin,
             seen: seen.clone(),
             provider,
-        }))
-        .with_no_client_auth();
-    (Arc::new(cfg), seen)
+        }));
+    (b, seen)
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

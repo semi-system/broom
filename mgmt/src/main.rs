@@ -11,11 +11,13 @@ mod auth;
 mod bench;
 mod boot;
 mod capture;
+mod cluster;
 mod conncap;
 mod db;
 mod dedup;
 mod devices;
 mod dhcp;
+mod dhcpwatch;
 mod diag;
 mod disk;
 mod diskless;
@@ -330,7 +332,7 @@ async fn events(
 }
 
 /// The web admin's pages (one URL each, + their fragment /ui/<page>).
-const PAGES: [&str; 17] = [
+const PAGES: [&str; 18] = [
     "disks",
     "diagnostics",
     "machines",
@@ -343,6 +345,7 @@ const PAGES: [&str; 17] = [
     "benchmark",
     "remote",
     "server",
+    "servers",
     "games",
     "diskless",
     "maintenance",
@@ -577,6 +580,9 @@ async fn main() {
         volumes::mount_all(&state);
     }
 
+    // Before DHCP: a server that is not its cluster's primary does not answer it.
+    cluster::load(&state);
+
     // Built-in DHCP server + TFTP + iSCSI targets.
     if preflight::is_root() {
         match dhcp::start(&state).await {
@@ -604,7 +610,7 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-                let now = crate::now_secs() as i64;
+                let now = cluster::lease_now() as i64;
                 match st.db.prune_leases(now) {
                     Ok(n) if n > 0 => info!("pruned {n} expired DHCP lease(s)"),
                     Err(e) => warn!("lease prune: {e}"),
@@ -646,6 +652,8 @@ async fn main() {
         });
     }
 
+    cluster::run(&state);
+
     // Server resources every 2 s → web pages (alert banner over the threshold, Server page).
     tokio::spawn(sysmon::run(state.clone()));
     tokio::spawn(update::background(state.clone())); // auto update + schedule
@@ -674,6 +682,7 @@ async fn main() {
         .route("/ui/{page}", get(ui_page)) // fragment tab on-demand
         .route("/api/events", get(events)) // SSE: server liveness (sidebar dot) + image job status
         .route("/boot.ipxe", get(boot::render)) // iPXE menu
+        .route("/route.ipxe", get(boot::route)) // which servers a PC asks for it, in which order
         .route("/boot/start", get(boot::start)) // menu choice → "client started" log + image boot script
         .route("/boot/capture", get(boot::capture)) // menu [C]: the stage in capture mode
         .route("/boot/diskless", get(boot::diskless)) // a diskless golden: the machine's own iSCSI disk
@@ -708,6 +717,7 @@ async fn main() {
         .merge(sysmon::routes()) // Server page: services up or down
         .merge(disks::routes()) // client disks: inventory, Broom disk, hide the others
         .merge(dns::routes()) // DNS server for healthy machines (Network page)
+        .merge(cluster::routes()) // several servers: joining, who is alive (Servers page)
         .merge(volumes::routes()) // server disks: format, mount, images / games disks on them
         .merge(auth::routes()) // admin login
         .merge(hostnet::routes()) // this server's own static IP (Network page)

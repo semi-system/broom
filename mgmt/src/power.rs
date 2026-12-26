@@ -149,6 +149,16 @@ async fn power(
         return Err(bad("no machine picked (ids or a group with machines)"));
     }
     let mut results = Vec::new();
+    // All at once: a server that does not answer is waited for once, not once per PC.
+    let mut told = if what == "on" {
+        Vec::new()
+    } else {
+        let d = if what == "cancel" { 0 } else { delay };
+        let cmd = agent_command(what, d, &msg);
+        let l = picked.iter().map(|m| (m.mac.clone(), cmd.clone()));
+        crate::cluster::pcs::command(l.collect()).await
+    }
+    .into_iter();
     for m in &picked {
         let who = crate::machines::who(m);
         let mac = m.mac.to_lowercase();
@@ -157,27 +167,12 @@ async fn power(
                 Ok(()) => (true, "Wake-on-LAN sent".to_string()),
                 Err(e) => (false, format!("Wake-on-LAN failed: {e}")),
             },
-            _ if !crate::vnc::connected(&mac) => (
-                false,
-                "no Broom agent connected (off, still starting, or not running Broom's agent)"
-                    .to_string(),
-            ),
-            _ => {
-                let d = if what == "cancel" { 0 } else { delay };
-                if crate::vnc::command(&mac, &agent_command(what, d, &msg)) {
-                    let t = match what {
-                        "cancel" => "cancel sent".to_string(),
-                        _ if d == 0 => format!("{what} now"),
-                        _ => format!("{what} in {d} s"),
-                    };
-                    (true, t)
-                } else {
-                    (
-                        false,
-                        "the agent's connection is busy - try again".to_string(),
-                    )
-                }
-            }
+            _ => match told.next().unwrap_or(Err("not sent")) {
+                Err(why) => (false, why.to_string()),
+                Ok(()) if what == "cancel" => (true, "cancel sent".to_string()),
+                Ok(()) if delay == 0 => (true, format!("{what} now")),
+                Ok(()) => (true, format!("{what} in {delay} s")),
+            },
         };
         if ok {
             let d = if matches!(what, "restart" | "shutdown") {

@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use crate::SharedState;
+use crate::cluster::lease_now as now;
 use crate::db::{Db, Lease};
-use crate::now_secs as now;
 
 const MAGIC: [u8; 4] = [99, 130, 83, 99];
 const DISCOVER: u8 = 1;
@@ -136,12 +136,22 @@ fn mac_str(chaddr: &[u8; 16]) -> String {
 
 pub struct Cfg {
     pub iface: String,
+    /// The server that answers: the PC's DHCP server, and where PXE firmware gets iPXE.
     pub server: Ipv4Addr,
+    /// Every Broom server, in the order this PC tries them (its own first).
+    pub servers: Vec<Ipv4Addr>,
+    /// Addresses of Broom servers: never handed out.
+    pub reserved: Vec<Ipv4Addr>,
+    /// One of several servers: the part of the range (None: it is too small to have one) new PCs get an address of,
+    /// and whether the rest may be used once that is full. None: the whole range is this server's.
+    pub part: Option<(Option<(Ipv4Addr, Ipv4Addr)>, bool)>,
     pub start: Ipv4Addr,
     pub end: Ipv4Addr,
     pub netmask: Ipv4Addr,
     pub gateway: Option<Ipv4Addr>,
     pub dns: Vec<Ipv4Addr>,
+    /// `dns` is Broom's own DNS server (dns.rs), not the Network page's list.
+    pub own_dns: bool,
     pub lease_s: u32,
     /// "Secure Boot clients" (Network page): hand UEFI PXE the official signed iPXE (sb/…) instead of our own build.
     pub sb: bool,
@@ -224,24 +234,39 @@ impl Cfg {
         let base = ip("dhcp_subnet").unwrap_or(server).octets();
         let start = ip("dhcp_range_start").unwrap_or(Ipv4Addr::new(base[0], base[1], base[2], 100));
         let end = ip("dhcp_range_end").unwrap_or(Ipv4Addr::new(base[0], base[1], base[2], 200));
-        Ok(Cfg {
+        let own_dns = g("dns_mode", "off") == "on";
+        let mut cfg = Cfg {
             iface: g("dhcp_iface", ""),
             server,
+            servers: Vec::new(),
+            reserved: crate::cluster::addresses(db),
+            part: crate::cluster::pool_part(start, end),
             start,
             end,
             netmask: ip("dhcp_netmask").unwrap_or(Ipv4Addr::new(255, 255, 255, 0)),
             gateway: ip("dhcp_gateway"),
-            // The built-in DNS server on (dns.rs): it is the clients' only DNS — a second one would answer what it
-            // refuses. Off: the Network page's list.
-            dns: if g("dns_mode", "off") == "on" {
-                vec![server]
+            // The built-in DNS server on (dns.rs): it is the clients' only DNS (a second one would answer what it
+            // refuses), set by for_pc. Off: the Network page's list.
+            dns: if own_dns {
+                Vec::new()
             } else {
                 crate::dns::ip_list(&g("dhcp_dns", ""))
             },
+            own_dns,
             lease_s: lease_secs(&g("dhcp_lease", "12h")),
             sb: g("ipxe_signed", "0") == "1",
             opts: DhcpOpts::load(db),
-        })
+        };
+        cfg.for_pc(vec![server]);
+        Ok(cfg)
+    }
+
+    /// The servers of the PC being answered, in the order it tries them. Broom's own DNS is the first two of them.
+    pub fn for_pc(&mut self, servers: Vec<Ipv4Addr>) {
+        if self.own_dns {
+            self.dns = servers.iter().copied().take(2).collect();
+        }
+        self.servers = servers;
     }
 }
 
@@ -256,12 +281,17 @@ pub struct Store {
 
 impl Store {
     pub fn load(db: &dyn Db, now: u64) -> Store {
+        let servers = crate::cluster::addresses(db);
         let bindings = db
             .machines()
             .unwrap_or_default()
             .into_iter()
             .filter_map(|m| {
                 let ip = m.ip?.trim().parse().ok()?;
+                // A fixed IP that is a Broom server's: that PC gets one of the pool instead of the server's.
+                if servers.contains(&ip) {
+                    return None;
+                }
                 Some((m.mac.to_lowercase().replace('-', ":"), (ip, m.hostname)))
             })
             .collect();
@@ -362,9 +392,15 @@ fn kind(req: &Packet) -> Kind {
 /// undionly.kpxe (no Secure Boot under BIOS, so the switch does not apply).
 fn boot_file(k: Kind, cfg: &Cfg) -> Option<String> {
     match k {
+        // More than one server: this one says in which order the PC tries them (/route.ipxe).
         Kind::Ipxe => Some(format!(
-            "http://{}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}",
-            cfg.server
+            "http://{}/{}?mac=${{net0/mac}}&ip=${{net0/ip}}",
+            cfg.server,
+            if cfg.servers.len() > 1 {
+                "route.ipxe"
+            } else {
+                "boot.ipxe"
+            }
         )),
         // Secure Boot: the iPXE shim (Microsoft-signed) then loads sb/snponly.efi (iPXE-signed) by name itself.
         Kind::PxeEfi => Some(
@@ -430,8 +466,16 @@ fn allowed(mac: &str, ip: Ipv4Addr, cfg: &Cfg, st: &Store) -> bool {
             return false;
         }
     }
+    // In another server's part, and that one is not heard: it may have given the address to somebody else, and cannot
+    // say so. Only a lease that still runs is safe there.
+    let (own, rest) = cfg.part.unwrap_or((None, true));
+    let runs = |(l, until): &(Ipv4Addr, u64)| *l == ip && *until > st.now;
     in_range(ip, cfg)
-        && ip != cfg.server
+        && (rest
+            || own.is_some_and(|(a, b)| (a..=b).contains(&ip))
+            || st.leases.get(mac).is_some_and(runs))
+        && !cfg.servers.contains(&ip)
+        && !cfg.reserved.contains(&ip)
         && Some(ip) != cfg.gateway
         && !st.bindings.values().any(|(b, _)| *b == ip)
         && held_by_other(mac, ip, st).is_none()
@@ -446,9 +490,14 @@ fn pick(mac: &str, cfg: &Cfg, st: &Store) -> Option<Ipv4Addr> {
     {
         return Some(*l);
     }
-    (u32::from(cfg.start)..=u32::from(cfg.end))
-        .map(Ipv4Addr::from)
-        .find(|&ip| allowed(mac, ip, cfg, st))
+    let free = |(a, b): (Ipv4Addr, Ipv4Addr)| {
+        (u32::from(a)..=u32::from(b))
+            .map(Ipv4Addr::from)
+            .find(|&ip| allowed(mac, ip, cfg, st))
+    };
+    let (own, rest) = cfg.part.unwrap_or((None, true));
+    own.and_then(free)
+        .or_else(|| free((cfg.start, cfg.end)).filter(|_| rest))
 }
 
 /// Full-mode OFFER/ACK body: IP + network options + boot file.
@@ -718,8 +767,13 @@ pub(crate) fn udp(
     tokio::net::UdpSocket::from_std(s.into())
 }
 
+/// A PC that took this server's offer asks for it within this time.
+const OFFERED: std::time::Duration = std::time::Duration::from_secs(20);
+
 async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
     let mut buf = [0u8; 1500];
+    // The PCs this server made an offer to lately.
+    let mut offered: HashMap<[u8; 16], std::time::Instant> = HashMap::new();
     loop {
         let (n, from) = match sock.recv_from(&mut buf).await {
             Ok(x) => x,
@@ -731,12 +785,32 @@ async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
         let (SocketAddr::V4(_), Some(req)) = (from, parse(&buf[..n])) else {
             continue;
         };
+        // One server of a cluster answers; the others listen, for the day it is gone. An offer made in its place is kept
+        // when it comes back: it does not answer a PC that names another server.
+        offered.retain(|_, t| t.elapsed() < OFFERED);
+        let kept = req.opt(53) == Some(&[REQUEST])
+            && req.opt(54).is_some()
+            && offered.contains_key(&req.chaddr);
+        if !crate::cluster::answers_dhcp() && !kept {
+            continue;
+        }
+        let question = crate::dhcpwatch::of(&req);
+        if question == crate::dhcpwatch::Of::Own {
+            continue;
+        }
+        let who = req.chaddr;
         // The SQLite reads/writes of one packet run on a blocking thread, not on a runtime worker: a DHCP flood then
         // queues here instead of stalling the web, TFTP and every other task.
         let st2 = st.clone();
         let reply = tokio::task::spawn_blocking(move || {
-            let cfg = Cfg::load(&*st2.db).ok()?;
+            let mut cfg = Cfg::load(&*st2.db).ok()?;
+            if let Some(l) = crate::cluster::order_for(&st2, &mac_str(&req.chaddr)) {
+                cfg.for_pc(l);
+            }
             let out = handle(&req, &cfg, &Store::load(&*st2.db, now()));
+            if question == crate::dhcpwatch::Of::Another {
+                return out.reply;
+            }
             if !out.log.is_empty() {
                 if out.warn {
                     tracing::warn!("{}", out.log);
@@ -751,6 +825,9 @@ async fn serve(sock: tokio::net::UdpSocket, port: u16, st: SharedState) {
         .ok()
         .flatten();
         if let Some((p, dest)) = reply {
+            if p.opt(53) == Some(&[OFFER]) && offered.len() < 4096 {
+                offered.insert(who, std::time::Instant::now());
+            }
             let to = match dest {
                 Dest::Broadcast => SocketAddrV4::new(Ipv4Addr::BROADCAST, 68),
                 Dest::Unicast(a) => a,
@@ -779,7 +856,9 @@ pub(crate) fn router_boot_file(secure_boot_clients: bool) -> &'static str {
 /// Stops the previous listeners after the new ones are bound (config change from the web).
 pub async fn start(st: &SharedState) -> Result<String, String> {
     let cfg = Cfg::load(&*st.db)?;
-    let full = st.db.get_config("dhcp_mode", "off") == "full";
+    // A secondary listens too, whatever the setting says: it answers once the primary is gone (serve).
+    let secondary = crate::cluster::secondary();
+    let full = secondary || st.db.get_config("dhcp_mode", "off") == "full";
     let bind = |port: u16, bcast: bool| {
         udp(
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port),
@@ -805,6 +884,7 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
             // PXE options — better than no network boot at all. On an Apply the old listeners simply stay.
             let mut net = st.net.lock();
             if net.is_empty() {
+                crate::boot::set_servers(cfg.server, cfg.servers.clone());
                 net.push(tokio::spawn(crate::tftp::serve(
                     tftp,
                     cfg.server,
@@ -815,12 +895,17 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
             return Err(e);
         }
     };
+    // The boot scripts name these servers from now on (a rejected config never gets here).
+    crate::boot::set_servers(cfg.server, cfg.servers.clone());
     let mut handles = vec![tokio::spawn(crate::tftp::serve(
         tftp,
         cfg.server,
         cfg.iface.clone(),
     ))];
-    handles.extend(dhcp.map(|d| tokio::spawn(serve(d, 67, st.clone()))));
+    if let Some(d) = dhcp {
+        handles.push(tokio::spawn(serve(d, 67, st.clone())));
+        handles.push(tokio::spawn(crate::dhcpwatch::watch(st.clone())));
+    }
     // Swap in ONE step: whatever was running (also the listeners of an Apply that ran at the same time) is stopped,
     // so two Applies can never leave an extra listener behind with an old config.
     let old = std::mem::replace(&mut *st.net.lock(), handles);
@@ -839,7 +924,11 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
         Ok(_) => {}
         Err(e) => tracing::error!("{e}"),
     }
-    Ok(if full {
+    Ok(if secondary {
+        format!(
+            "DHCP server on {on} waits: it answers while the primary server does not — TFTP :69"
+        )
+    } else if full {
         format!(
             "DHCP {}-{} on {on} (server {}), TFTP :69",
             cfg.start, cfg.end, cfg.server

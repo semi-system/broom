@@ -44,6 +44,7 @@ fn public_paths() {
         "its stylesheets too; the app's scripts are not"
     );
     assert!(pub_get("/boot.ipxe") && pub_get("/tftp/broom/x/vmlinuz") && pub_get("/api/bootlog"));
+    assert!(pub_get("/route.ipxe"));
     assert!(pub_post("/api/license") && pub_post("/api/auth/login") && pub_post("/api/booted"));
     assert!(
         pub_post("/api/diskless/client/boot-cards"),
@@ -418,4 +419,12 @@ fn address_confirm_is_public_the_rest_is_not() {
         needs(&Method::POST, "/api/hostnet/apply"),
         Need::Owner
     ));
+}
+
+#[test]
+fn a_password_that_was_given_counts_for_a_while() {
+    let all = std::collections::BTreeMap::from([("s".to_string(), 100)]);
+    assert!(super::gave_it(&all, "s", 99));
+    assert!(!super::gave_it(&all, "s", 100));
+    assert!(!super::gave_it(&all, "other", 1));
 }

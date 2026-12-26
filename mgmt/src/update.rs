@@ -157,7 +157,7 @@ pub(crate) fn api_url(t: &Target) -> String {
 // ---------- what is running on the server ----------
 
 /// One kind of thing a restart would cut off.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Busy {
     pub kind: String,
     /// Who / what, for the page ("10.0.0.5, 10.0.0.6" · "win11").
@@ -320,10 +320,14 @@ impl Restarter for RealRestarter {
             }
             // The same binary again, in this process's place, with the arguments it was started with. exec only
             // returns when it failed.
-            Runtime::Manual => Err(std::process::Command::new(&env.exe)
-                .args(std::env::args_os().skip(1))
-                .exec()
-                .to_string()),
+            Runtime::Manual => {
+                crate::cluster::bye();
+                let e = std::process::Command::new(&env.exe)
+                    .args(std::env::args_os().skip(1))
+                    .exec();
+                crate::cluster::stays();
+                Err(e.to_string())
+            }
         }
     }
 }
@@ -731,13 +735,18 @@ pub(crate) struct Bg {
     pub checked: Option<u64>,
     /// A newer release found while the server was busy: installed as soon as it is idle.
     pub waiting: Option<Release>,
+    /// `Did::Waits` as it was told last.
+    pub told: Option<(String, String)>,
 }
 
 /// What the tick does about the world; the tests fake it.
 pub(crate) trait Deps {
     fn activity(&self) -> Vec<Busy>;
     fn latest(&self) -> Result<Release, String>;
-    fn install(&self, rel: &Release) -> Result<(), String>;
+    /// `auto`: nobody asked for it, now or by a schedule.
+    fn install(&self, rel: &Release, auto: bool) -> Result<(), String>;
+    /// The release that did not stay up here: the automatic mode leaves it alone.
+    fn bad(&self) -> Option<String>;
     /// The running version (a test says which).
     fn version(&self) -> String {
         crate::VERSION.to_string()
@@ -755,8 +764,13 @@ pub(crate) enum Did {
     ScheduleDone,
     /// Still busy an hour after the time: the list of what was running.
     ScheduleGaveUp(String),
+    /// Auto update has this tag for servers of which some are off: which. Told once.
+    Waits(String, String),
     Error(String),
 }
+
+/// In `Deps::activity`: servers that are off.
+pub(crate) const OFF: &str = "server that is off";
 
 fn describe(b: &[Busy]) -> String {
     b.iter()
@@ -788,7 +802,7 @@ pub(crate) fn tick(s: &Settings, now: u64, d: &dyn Deps, bg: &mut Bg) -> Did {
                 return match d.latest() {
                     Err(e) => Did::Error(e),
                     Ok(rel) if decide(&d.version(), &Target::Latest, &rel.tag) == Step::Install => {
-                        match d.install(&rel) {
+                        match d.install(&rel, false) {
                             Ok(()) => Did::ScheduleInstalled(rel.tag),
                             Err(e) => Did::Error(e),
                         }
@@ -809,22 +823,32 @@ pub(crate) fn tick(s: &Settings, now: u64, d: &dyn Deps, bg: &mut Bg) -> Did {
         bg.checked = Some(now);
         match d.latest() {
             Err(e) => return Did::Error(e),
+            Ok(rel) if d.bad().as_ref() == Some(&rel.tag) => {}
             Ok(rel) if decide(&d.version(), &Target::Latest, &rel.tag) == Step::Install => {
                 bg.waiting = Some(rel)
             }
             Ok(_) => {}
         }
     }
-    if let Some(rel) = bg.waiting.clone()
-        && d.activity().is_empty()
-    {
-        bg.waiting = None;
-        return match d.install(&rel) {
+    let Some(rel) = bg.waiting.clone() else {
+        return Did::Nothing;
+    };
+    let busy = d.activity();
+    if busy.is_empty() {
+        (bg.waiting, bg.told) = (None, None);
+        return match d.install(&rel, true) {
             Ok(()) => Did::Installed(rel.tag),
             Err(e) => Did::Error(e),
         };
     }
-    Did::Nothing
+    // PCs are switched off again one day; a server that died is not, and would hold every update up for ever.
+    let off = busy.into_iter().find(|b| b.kind == OFF);
+    let now = off.map(|b| (rel.tag, b.detail));
+    if now.is_none() || now == bg.told {
+        return Did::Nothing;
+    }
+    bg.told = now.clone();
+    now.map_or(Did::Nothing, |(tag, who)| Did::Waits(tag, who))
 }
 
 // ---------- the web API and the background task ----------
@@ -843,6 +867,16 @@ use std::sync::{Mutex, OnceLock};
 const KEY_AUTO: &str = "update_auto";
 const KEY_AT: &str = "update_at";
 const KEY_NOTE: &str = "update_note";
+/// The tag of the last release that was rolled back here, or that a server of the cluster did not get. It outlives the
+/// message about it.
+const KEY_BAD: &str = "update_bad";
+
+/// The automatic mode leaves release `tag` alone from now on.
+pub(crate) fn leave_alone(st: &SharedState, tag: &str) {
+    if let Err(e) = st.db.set_config(KEY_BAD, tag) {
+        tracing::error!("update: {e}");
+    }
+}
 
 pub fn routes() -> Router<SharedState> {
     Router::new()
@@ -920,7 +954,7 @@ impl Restarter for Later {
 }
 
 /// The whole pipeline under the lock; `Ok` = installed, the restart is under way.
-fn run_locked(rel: &Release, step: &Step) -> Result<(), String> {
+pub(crate) fn run_locked(rel: &Release, step: &Step) -> Result<(), String> {
     let lock = Lock::take()?;
     let env = env()?;
     install(&env, rel, step, &Later)?;
@@ -928,16 +962,70 @@ fn run_locked(rel: &Release, step: &Step) -> Result<(), String> {
     Ok(())
 }
 
+/// This server is installing a release now.
+pub(crate) fn at_it() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// The primary wants release `tag` here: nothing speaks against it. What came of the last update is forgotten.
+pub(crate) fn may_begin(tag: &str) -> Result<(), String> {
+    if !valid_tag(tag) {
+        return Err(format!("{tag:?} is not a release tag"));
+    }
+    if RUNNING.load(Ordering::SeqCst) {
+        return Err("an update is already running".into());
+    }
+    let _ = std::fs::remove_file(result_path(&env()?.exe));
+    Ok(())
+}
+
+/// The release that did not stay up here, and what happened.
+pub(crate) fn rolled_back() -> Option<(String, String)> {
+    let r = read_result(&env().ok()?.exe).filter(|r| !r.ok)?;
+    Some((r.tag, r.msg))
+}
+
+/// Just updated: it is not known yet whether this release stays up.
+pub(crate) fn proving() -> bool {
+    env().is_ok_and(|e| read_pending(&e.exe).is_some())
+}
+
+/// On the primary of a cluster: for all its servers.
 struct Real(SharedState);
 impl Deps for Real {
     fn activity(&self) -> Vec<Busy> {
-        activity(&self.0)
+        let mut l = activity(&self.0);
+        if crate::cluster::leads_others() {
+            let (busy, away) = crate::cluster::update::waits();
+            l.extend(busy);
+            // This one's restart would leave the PCs without a server, and the one that is off without the release.
+            if !away.is_empty() {
+                l.push(Busy {
+                    kind: OFF.into(),
+                    count: away.len(),
+                    detail: away.join(", "),
+                });
+            }
+        }
+        l
+    }
+    fn version(&self) -> String {
+        match crate::cluster::leads_others() {
+            true => crate::cluster::update::oldest(),
+            false => crate::VERSION.to_string(),
+        }
     }
     fn latest(&self) -> Result<Release, String> {
         fetch_latest()
     }
-    fn install(&self, rel: &Release) -> Result<(), String> {
-        run_locked(rel, &Step::Install)
+    fn install(&self, rel: &Release, auto: bool) -> Result<(), String> {
+        match crate::cluster::leads_others() {
+            true => crate::cluster::update::start(&self.0, rel, auto),
+            false => run_locked(rel, &Step::Install),
+        }
+    }
+    fn bad(&self) -> Option<String> {
+        Some(self.0.db.get_config(KEY_BAD, "")).filter(|t| !t.is_empty())
     }
 }
 
@@ -948,16 +1036,42 @@ fn cfg_settings(st: &SharedState) -> Settings {
     }
 }
 
+/// The scheduled time `at` and its patience were over before this server became the primary at `since`: they were the
+/// other one's.
+fn went_by(at: u64, since: u64, now: u64) -> bool {
+    at < since && now > at + SCHEDULE_PATIENCE
+}
+
 /// Every minute: the automatic mode and the schedule.
 pub(crate) async fn background(st: SharedState) {
     let mut bg = Bg::default();
     loop {
+        // Before the first minute is over: the administrator may dismiss the message.
+        if let Some((tag, _)) = rolled_back()
+            && st.db.get_config(KEY_BAD, "") != tag
+            && let Err(e) = st.db.set_config(KEY_BAD, &tag)
+        {
+            tracing::error!("update: {e}");
+        }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         let s = cfg_settings(&st);
-        if !s.auto && s.at.is_none() {
+        let now = crate::now_secs();
+        // A secondary is told by the primary.
+        if (!s.auto && s.at.is_none()) || crate::cluster::secondary() {
             continue;
         }
-        let now = crate::now_secs();
+        // Broom's own doing, no administrator's: after a split it must not count as one.
+        let spent = || {
+            let _ = (st.db).update_config_auto(KEY_AT, "", &mut |_| Ok(Some(String::new())));
+        };
+        let since = crate::cluster::led_since();
+        if s.at.is_some_and(|at| went_by(at, since, now)) {
+            spent();
+            let note =
+                "Scheduled update skipped: its time went by while there was another primary.";
+            let _ = st.db.set_config(KEY_NOTE, note);
+            continue;
+        }
         let st2 = st.clone();
         let (did, back) = tokio::task::spawn_blocking(move || {
             let d = tick(&s, now, &Real(st2), &mut bg);
@@ -968,9 +1082,6 @@ pub(crate) async fn background(st: SharedState) {
         bg = back;
         let note = |t: String| {
             let _ = st.db.set_config(KEY_NOTE, &t);
-        };
-        let spent = || {
-            let _ = st.db.set_config(KEY_AT, "");
         };
         match did {
             Did::Nothing => {}
@@ -988,6 +1099,13 @@ pub(crate) async fn background(st: SharedState) {
                 note(format!(
                     "Scheduled update skipped: the server was still busy an hour after its time ({list})."
                 ));
+            }
+            Did::Waits(tag, who) => {
+                let e = format!(
+                    "Automatic update: {tag} waits, because {who} is off. Switch it on, or remove it on the Servers \
+                     page."
+                );
+                crate::notices::warn(&st, "update:waits", &e);
             }
             Did::Error(e) => {
                 tracing::warn!("update: {e}");
@@ -1017,6 +1135,12 @@ fn status_json(st: &SharedState) -> Result<serde_json::Value, String> {
         "runtime": e.runtime,
         "exe": e.exe.to_string_lossy(),
         "latest": latest,
+        // Of which servers the automatic update is.
+        "cluster": match () {
+            _ if crate::cluster::secondary() => Some("secondary"),
+            _ if crate::cluster::leads_others() => Some("primary"),
+            _ => None,
+        },
         "auto": s.auto,
         "at": s.at,
         "note": st.db.get_config(KEY_NOTE, ""),
@@ -1080,6 +1204,9 @@ async fn apply(
         if RUNNING.load(Ordering::SeqCst) {
             return Err((StatusCode::LOCKED, "an update is already running".into()));
         }
+        if let Some(why) = crate::cluster::update::elsewhere() {
+            return Err((StatusCode::LOCKED, why));
+        }
         let rel = fetch_release(&target).map_err(bad)?;
         let step = decide(crate::VERSION, &target, &rel.tag);
         if step == Step::UpToDate {
@@ -1127,6 +1254,12 @@ async fn settings(
         && at <= crate::now_secs()
     {
         return Err(bad("that time has already passed"));
+    }
+    if crate::cluster::secondary() {
+        let p = crate::cluster::primary_of().map_or("?".into(), |p| p.to_string());
+        return Err(bad(format!(
+            "the primary updates all servers: choose it there, {p}"
+        )));
     }
     if let Some(a) = b.auto {
         st.db

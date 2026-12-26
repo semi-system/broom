@@ -1,0 +1,88 @@
+<section id="page-servers">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-4"><h1 class="h4 mb-0 me-auto" data-i18n="servers">Servers</h1>
+    <button class="btn btn-sm btn-outline-secondary" data-click="loadServers" title="Refresh" data-i18n-title="refresh" aria-label="Refresh" data-i18n-aria-label="refresh"><svg class="ic" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+  <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. When one is down, its PCs start from another; when the primary stays away for half a minute, another server becomes the primary.</p>
+  <div class="alert alert-danger" id="sv_trouble" role="alert" hidden></div>
+  <div class="row g-3 mb-3" id="sv_alone" hidden>
+  <div class="col-lg-6"><div class="card card-body h-100">
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="add_a_server">Add a server</h2>
+    <p class="small" data-i18n="sv_add_help">This server becomes the primary: it answers DHCP for the room. Press the button, then type the code on the other server's own Servers page.</p>
+    <div class="small text-warning-emphasis mb-2" id="sv_not_ready"></div>
+    <div><button class="btn btn-sm btn-primary" id="sv_first" data-click="svInvite" data-i18n="add_a_server">Add a server</button></div>
+  </div></div>
+  <div class="col-lg-6"><div class="card card-body h-100">
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="join_a_cluster">Join a cluster</h2>
+    <p class="small" data-i18n="sv_join_help">This server becomes a secondary: it gets the machines, settings and accounts of the primary, and answers DHCP only while the primary does not. The database it has now is kept in a file.</p>
+    <div class="d-flex flex-wrap gap-2 align-items-end">
+      <div><label class="form-label small mb-1" for="sv_addr" data-i18n="address_of_the_primary">Address of the primary</label><input class="form-control form-control-sm mono" id="sv_addr" size="15" placeholder="10.0.0.11" autocomplete="off"></div>
+      <div><label class="form-label small mb-1" for="sv_code" data-i18n="code">Code</label><input class="form-control form-control-sm mono" id="sv_code" size="21" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off"></div>
+      <button class="btn btn-sm btn-primary" id="sv_join" data-click="svJoin" data-i18n="join">Join</button>
+      <span id="sv_jmsg" class="msg align-self-center"></span>
+    </div>
+  </div></div>
+  </div>
+  <div class="alert alert-warning" id="sv_asks" role="status" hidden data-i18n="sv_asks">This server was the primary. It asks the others first whether there is another one now; until then nothing can be changed here.</div>
+  <div class="card card-body mb-3 border-warning" id="sv_asides" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="sv_asides">Changes that were set aside</h2>
+    <p class="small" data-i18n="sv_asides_help">For a while two servers were the primary, because they could not reach each other. The changes below were made on the one that is a secondary now, and did not go to the others. Make those you still need again.</p>
+    <div id="sv_alist"></div>
+    <div><span id="sv_amsg" class="msg"></span></div>
+  </div>
+  <details class="card card-body mb-3" id="sv_kept" hidden>
+    <summary data-i18n="sv_kept">Files that were set aside</summary>
+    <p class="small mt-2 mb-2" data-i18n="sv_kept_help">Versions that only one server had when another one's counted, and disks from before a server joined. Nothing uses them. Delete by hand what nobody needs.</p>
+    <div id="sv_klist"></div>
+  </details>
+  <div class="card card-body mb-3" id="sv_in" hidden>
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle" id="sv_list">
+      <thead><tr><th data-i18n="server">Server</th><th data-i18n="address">Address</th><th data-i18n="weight">Weight</th><th data-i18n="role">Role</th><th data-i18n="state">State</th><th data-i18n="sv_data">Data</th><th data-i18n="sv_direct_cable">Direct cable</th><th data-i18n="sv_pcs">PCs</th><th data-i18n="version">Version</th><th></th></tr></thead>
+      <tbody></tbody></table></div>
+    <div class="small mb-2" id="sv_updating" role="status" hidden></div>
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <button class="btn btn-sm btn-primary" id="sv_more" data-click="svInvite" data-i18n="add_a_server">Add a server</button>
+      <button class="btn btn-sm btn-outline-primary" id="sv_update" data-click="svUpdate" data-i18n="sv_update">Update all servers</button>
+      <a class="btn btn-sm btn-outline-primary" id="sv_primary" data-i18n="open_the_primary">Open the primary's page</a>
+      <button class="btn btn-sm btn-outline-danger" id="sv_leave" data-click="svLeave" data-i18n="leave_the_cluster">Leave the cluster</button>
+      <span id="sv_msg" class="msg"></span>
+      <span id="sv_since" class="small text-body-secondary ms-auto"></span>
+    </div>
+  </div>
+  <div class="card card-body mb-3" id="sv_disks" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="sv_disks">Disks on each server</h2>
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0">
+      <thead><tr><th data-i18n="sv_kind">Kind</th><th data-i18n="name">Name</th><th data-i18n="servers">Servers</th><th></th></tr></thead>
+      <tbody></tbody></table></div>
+  </div>
+  <div class="card card-body mb-3" id="sv_homes" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="sv_homes">Which server each PC starts from</h2>
+    <p class="small" data-i18n="sv_homes_help">A PC tries its own server first, then the others by weight. Its own set-up is kept on two servers, so it does not set itself up again when one is down. Broom shares the PCs out; choose here to decide yourself.</p>
+    <div class="d-flex flex-wrap gap-2 mb-2" id="sv_hcount"></div>
+    <div class="small mb-2" id="sv_hbases"></div>
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle mb-2" id="sv_hlist" hidden>
+      <thead><tr><th data-i18n="sv_pc_or_group">PC or group</th><th data-i18n="server">Server</th><th></th></tr></thead>
+      <tbody></tbody></table></div>
+    <div class="d-flex flex-wrap gap-2 align-items-end" id="sv_hset">
+      <div><label class="form-label small mb-1" for="sv_hwho" data-i18n="sv_pc_or_group">PC or group</label><select class="form-select form-select-sm" id="sv_hwho"></select></div>
+      <div><label class="form-label small mb-1" for="sv_hserver" data-i18n="server">Server</label><select class="form-select form-select-sm" id="sv_hserver"></select></div>
+      <button class="btn btn-sm btn-primary" data-click="svHome" data-i18n="save">Save</button>
+      <button class="btn btn-sm btn-outline-secondary" data-click="svSpread" data-i18n="sv_spread">Share the PCs out again</button>
+      <span id="sv_hmsg" class="msg align-self-center"></span>
+    </div>
+  </div>
+  <div class="card card-body mb-3" id="sv_codebox" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" data-i18n="code_for_the_new_server">Code for the new server</h2>
+    <div class="fs-3 mono user-select-all" id="sv_codetext"></div>
+    <div class="small" id="sv_codeleft"></div>
+  </div>
+  <div class="card card-body mb-3" id="sv_edit" hidden>
+    <h2 class="h6 text-uppercase text-body-secondary mb-3" id="sv_etitle"></h2>
+    <div class="d-flex flex-wrap gap-2 align-items-end">
+      <div><label class="form-label small mb-1" for="sv_weight" data-i18n="weight_1_254">Weight (1-254)</label><input class="form-control form-control-sm" id="sv_weight" type="number" min="1" max="254" style="width:7rem"></div>
+      <div><label class="form-label small mb-1" for="sv_link" data-i18n="address_on_the_direct_cable">Address on the direct cable (empty = none)</label><input class="form-control form-control-sm mono" id="sv_link" size="15" placeholder="192.168.250.1" autocomplete="off"></div>
+      <button class="btn btn-sm btn-primary" data-click="svSave" data-i18n="save">Save</button>
+      <button class="btn btn-sm btn-outline-secondary" data-click="svClose" data-i18n="cancel">Cancel</button>
+      <span id="sv_emsg" class="msg align-self-center"></span>
+    </div>
+    <div class="form-text" data-i18n="sv_weight_help">The higher weight goes first when a server has to take over; it never takes the role from a primary that works. A direct cable between the servers has a network of its own; each server needs its address on it.</div>
+  </div>
+</section>

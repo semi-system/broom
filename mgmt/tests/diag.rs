@@ -428,7 +428,7 @@ fn a_run_is_kept_line_by_line() {
         );
         let m = menu(other);
         assert!(
-            m.contains(&format!("chain /boot/diag?run={fourth}&mac=")) && !m.contains("choose"),
+            m.contains(&format!("/boot/diag?run={fourth}&mac=")) && !m.contains("choose"),
             "no menu, the run's boot: {m}"
         );
         assert!(by(&fourth).contains("iscsi:"));

@@ -448,7 +448,7 @@ fn api_contract() {
         let nt = as_user("nt", "night-pass-9");
         assert_eq!(
             nt.get("/api/auth/status").json(),
-            json!({"configured": true, "authed": true, "user": "nt", "role": "night", "perms": ["power", "versions"]})
+            json!({"configured": true, "authed": true, "user": "nt", "role": "night", "perms": ["power", "versions"], "primary": null})
         );
         // Power: restart yes (not 403), turning on no (it has no Wake); versions yes; the rest no.
         assert_ne!(
