@@ -70,24 +70,44 @@ fn throttle_per_ip() {
     let ip: IpAddr = "10.0.0.5".parse().unwrap();
     let other: IpAddr = "10.0.0.6".parse().unwrap();
     for _ in 0..4 {
-        record(&mut f, ip, false, 100);
-        assert_eq!(locked_for(&f, ip, 100), 0, "first tries are free");
+        record(&mut f, ip, "eve", false, 100);
+        assert_eq!(locked_for(&f, ip, "eve", 100), 0, "first tries are free");
     }
-    record(&mut f, ip, false, 100);
-    assert_eq!(locked_for(&f, ip, 100), 1, "5th failure locks 1 s");
-    record(&mut f, ip, false, 101);
-    assert_eq!(locked_for(&f, ip, 101), 2, "then doubles");
-    assert_eq!(locked_for(&f, ip, 103), 0, "lock expires");
-    assert_eq!(locked_for(&f, other, 101), 0, "other IPs unaffected");
+    record(&mut f, ip, "eve", false, 100);
+    assert_eq!(locked_for(&f, ip, "eve", 100), 1, "5th failure locks 1 s");
+    record(&mut f, ip, "eve", false, 101);
+    assert_eq!(locked_for(&f, ip, "eve", 101), 2, "then doubles");
+    assert_eq!(locked_for(&f, ip, "eve", 103), 0, "lock expires");
+    assert_eq!(locked_for(&f, other, "eve", 101), 0, "other IPs unaffected");
     for _ in 0..30 {
-        record(&mut f, ip, false, 200);
+        record(&mut f, ip, "eve", false, 200);
     }
-    assert_eq!(locked_for(&f, ip, 200), MAX_LOCK_SECS, "capped");
-    record(&mut f, ip, true, 1000);
-    assert!(f.is_empty(), "success forgets the IP");
-    record(&mut f, ip, false, 0);
-    record(&mut f, other, false, 10_000);
-    assert!(!f.contains_key(&ip), "idle entries dropped");
+    assert_eq!(locked_for(&f, ip, "eve", 200), MAX_LOCK_SECS, "capped");
+    record(&mut f, ip, "eve", true, 1000);
+    assert!(f.is_empty(), "success forgets them");
+    record(&mut f, ip, "eve", false, 0);
+    record(&mut f, other, "eve", false, 10_000);
+    assert!(!f.contains_key(&(ip, "eve".into())), "idle entries dropped");
+}
+
+/// Somebody with an account of their own signs in to it between guesses at the owner's: that does not start the count again.
+#[test]
+fn throttle_per_account() {
+    let mut f = Fails::new();
+    let ip: IpAddr = "10.0.0.5".parse().unwrap();
+    for _ in 0..5 {
+        record(&mut f, ip, "admin", false, 100);
+        record(&mut f, ip, "staff", true, 100);
+    }
+    assert_eq!(locked_for(&f, ip, "admin", 100), 1);
+    assert_eq!(locked_for(&f, ip, "staff", 100), 0, "that one can work on");
+    // Made-up names do not fill the memory, nor give more tries.
+    for n in 0..2 * FAILS_MAX {
+        record(&mut f, ip, &format!("u{n}"), false, 100);
+    }
+    assert!(f.len() <= FAILS_MAX + 1);
+    assert!(locked_for(&f, ip, "another", 100) > 0);
+    assert_eq!(locked_for(&f, ip, "admin", 100), 1);
 }
 
 /// Open handshakes: one client can't fill the table (its own oldest goes), a full table drops its oldest instead of

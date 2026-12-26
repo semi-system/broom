@@ -293,3 +293,56 @@ fn an_iso_on_a_disk_goes_with_its_link() {
     assert_eq!(dirs[0], lib.join(".upload/x.iso"));
     assert_eq!(dirs[1], disk.join("isos/.upload/x.iso"));
 }
+
+/// A move that a power cut or an error ended can be done again, and leaves nothing on the other disk.
+#[test]
+fn a_move_that_was_cut_off_can_be_done_again() {
+    let disk = temp("move");
+    let st = state_with(&disk, "{}");
+    let name = format!("mv{}", std::process::id());
+    let home = places("image", &name);
+    for (at, _) in &home {
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(at.join("f"), "new").unwrap();
+    }
+    // Half of an earlier try.
+    let half = disk.join("images").join(format!(".{name}.moving"));
+    std::fs::create_dir_all(&half).unwrap();
+    std::fs::write(half.join("old"), "x").unwrap();
+    // The second part fails: something else has its name there.
+    let taken = disk.join("storage/files").join(&name);
+    std::fs::create_dir_all(&taken).unwrap();
+    let e = move_blocking(&st, "image", &name, Some("v1")).unwrap_err();
+    assert!(e.contains("already exists"), "{e}");
+    assert!(!half.exists() && !disk.join("images").join(&name).exists());
+    std::fs::remove_dir(&taken).unwrap();
+    move_blocking(&st, "image", &name, Some("v1")).unwrap();
+    assert_eq!(volume_of(&st, "image", &name).as_deref(), Some("v1"));
+    for (at, sub) in &home {
+        assert_eq!(std::fs::read_link(at).unwrap(), disk.join(sub));
+        let l: Vec<_> = std::fs::read_dir(at).unwrap().flatten().collect();
+        assert_eq!(l.len(), 1);
+        assert_eq!(std::fs::read(at.join("f")).unwrap(), b"new");
+    }
+    // And back home.
+    move_blocking(&st, "image", &name, None).unwrap();
+    assert_eq!(volume_of(&st, "image", &name), None);
+    assert!(!disk.join("images").join(&name).exists());
+    for (at, _) in &home {
+        remove_tree(at).unwrap();
+    }
+}
+
+/// What cannot be removed is still found by its link.
+#[test]
+fn a_failed_removal_keeps_the_link() {
+    let d = temp("rm");
+    let (to, link) = (d.join("file"), d.join("link"));
+    std::fs::write(&to, "x").unwrap(); // not a folder: remove_dir_all fails
+    std::os::unix::fs::symlink(&to, &link).unwrap();
+    assert!(remove_tree(&link).is_err());
+    assert!(std::fs::symlink_metadata(&link).is_ok());
+    std::fs::remove_file(&to).unwrap();
+    remove_tree(&link).unwrap();
+    assert!(std::fs::symlink_metadata(&link).is_err());
+}

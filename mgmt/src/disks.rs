@@ -118,16 +118,44 @@ fn group_hides(st: &SharedState, mac: &str) -> bool {
     grp.is_some_and(|g| hidden_groups(st).iter().any(|h| h.eq_ignore_ascii_case(&g)))
 }
 
+/// A report for `mac` came from that machine: `arp` is the network card behind the address it came from. None: from
+/// behind a router, where it cannot be seen.
+fn from_itself(mac: &str, arp: Option<&str>) -> bool {
+    arp.is_none_or(|a| a.eq_ignore_ascii_case(mac))
+}
+
+/// A machine reports once at every start: more than one a minute only fills the database.
+const REPORT_S: u64 = 60;
+
+/// Keep what machine `mac` reported. → its chosen disk, and whether the others are hidden.
+fn keep(
+    st: &SharedState,
+    mac: &str,
+    disks: Vec<Disk>,
+    now: u64,
+) -> Result<(Option<String>, Option<bool>), ApiError> {
+    let e = load(st, mac);
+    if now.abs_diff(e.seen) < REPORT_S {
+        return Ok((e.broom, e.hide));
+    }
+    edit(st, mac, |e| {
+        e.disks = disks;
+        e.seen = now;
+        Ok((e.broom.clone(), e.hide))
+    })
+}
+
 #[derive(Deserialize, IntoParams)]
 struct MacQ {
     mac: String,
 }
 
 /// POST /api/disks/report?mac= (public: the Windows stage, every boot) — body: its disks, one per line. Answers
-/// `broom=<id>` (the disk chosen on the web, empty = none) and `hide=0|1`.
+/// `broom=<id>` (the disk chosen on the web, empty = none) and `hide=0|1`. Kept only from the machine itself.
 #[utoipa::path(post, path = "/api/disks/report", tag = "Disks", params(MacQ), request_body(content = String, content_type = "text/plain", description = "The disks, one per line"), responses((status = 200, description = "`broom=<id>` and `hide=0|1`", body = String, content_type = "text/plain"), (status = 400, description = "Bad MAC", body = String, content_type = "text/plain")))]
 async fn report(
     State(st): State<SharedState>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     Query(q): Query<MacQ>,
     body: String,
 ) -> Result<String, ApiError> {
@@ -135,15 +163,11 @@ async fn report(
     // Open to anyone: only a registered machine is stored (made-up MACs can't grow the table); any other one gets
     // the defaults — no Broom disk chosen, nothing hidden.
     let registered = crate::machines::by_mac(&st, &mac)?.is_some();
-    if !registered {
+    let ip = peer.ip().to_canonical().to_string();
+    if !registered || !from_itself(&mac, crate::license::arp_mac(&ip).as_deref()) {
         return Ok("broom=\nhide=0\n".into());
     }
-    let disks = parse_report(&body);
-    let (broom, hide) = edit(&st, &mac, |e| {
-        e.disks = disks;
-        e.seen = crate::now_secs();
-        Ok((e.broom.clone(), e.hide))
-    })?;
+    let (broom, hide) = keep(&st, &mac, parse_report(&body), crate::now_secs())?;
     Ok(format!(
         "broom={}\nhide={}\n",
         broom.as_deref().unwrap_or(""),

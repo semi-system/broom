@@ -252,7 +252,7 @@ async fn capture_bin() -> axum::response::Response {
         )
             .into_response();
     }
-    match tokio::fs::read("/proc/self/exe").await {
+    match own_binary().await {
         Ok(b) => (
             [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
             b,
@@ -264,6 +264,14 @@ async fn capture_bin() -> axum::response::Response {
         )
             .into_response(),
     }
+}
+
+/// This program's file, read once: a PC may ask for it on every connection it can open, and a copy for each would fill
+/// the memory.
+async fn own_binary() -> std::io::Result<axum::body::Bytes> {
+    static FILE: tokio::sync::OnceCell<axum::body::Bytes> = tokio::sync::OnceCell::const_new();
+    let read = || async { tokio::fs::read("/proc/self/exe").await.map(Into::into) };
+    FILE.get_or_try_init(read).await.cloned()
 }
 
 /// Server events (SSE): "ping" on connect + after 5 s without any other event (keep-alive) — the sidebar dot

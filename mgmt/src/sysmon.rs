@@ -504,15 +504,18 @@ fn parse_ata_smart(data: &[u8; 512]) -> (Option<u64>, Option<u64>, Option<i32>) 
     (realloc, pending, temp)
 }
 
-/// (used, total) bytes of the filesystem holding `path`, counted like `df` (used + available = what can be used).
-pub(crate) fn space(path: &Path) -> Option<(u64, u64)> {
+/// The filesystem holding `path`.
+pub(crate) fn statvfs(path: &Path) -> Option<libc::statvfs> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: c is a valid NUL-terminated path; s is written by statvfs before it is read.
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 || s.f_blocks == 0 {
-        return None;
-    }
+    (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then_some(s)
+}
+
+/// (used, total) bytes of the filesystem holding `path`, counted like `df` (used + available = what can be used).
+pub(crate) fn space(path: &Path) -> Option<(u64, u64)> {
+    let s = statvfs(path).filter(|s| s.f_blocks != 0)?;
     let used = (s.f_blocks - s.f_bfree) * s.f_frsize;
     Some((used, used + s.f_bavail * s.f_frsize))
 }

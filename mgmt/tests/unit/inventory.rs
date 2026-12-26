@@ -40,3 +40,11 @@ fn csv_row() {
     assert_eq!(empty.matches(',').count(), 15);
     assert_eq!(field("=1+1"), "\"'=1+1\"");
 }
+
+#[test]
+fn one_report_a_minute() {
+    let mut l = HashMap::new();
+    assert!(due(&mut l, "a", 1000) && due(&mut l, "b", 1000));
+    assert!(!due(&mut l, "a", 1059) && due(&mut l, "a", 1060));
+    assert_eq!(l.len(), 1, "old ones are forgotten");
+}

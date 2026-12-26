@@ -788,3 +788,27 @@ fn the_daemon_gets_each_machines_limit_by_mac() {
     assert_eq!(got["020000000002"], 0);
     assert!(super::machine_max(&limits(&[]), &refs).is_empty());
 }
+
+/// A machine in the group of two goldens set itself up on the second one and restarts for that: it goes on with it, not
+/// with the first one. (Its menu entry shows it; one that is chosen by hand still counts.)
+#[test]
+fn a_first_boot_goes_on_with_its_golden() {
+    let l = || {
+        ["w1", "w2", "w3"].map(|t| MenuEntry {
+            text: t.into(),
+            chain: String::new(),
+            default: true,
+        })
+    };
+    let first = |begun: [bool; 3]| {
+        let l = ordered(vec![], go_on(l().into(), &begun));
+        let d: Vec<String> = l
+            .into_iter()
+            .filter(|e| e.default)
+            .map(|e| e.text)
+            .collect();
+        d.join(",")
+    };
+    assert_eq!(first([false, true, false]), "w2");
+    assert_eq!(first([false; 3]), "w1");
+}
