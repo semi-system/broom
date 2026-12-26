@@ -108,3 +108,11 @@ fn plan_of_a_disk_image() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Every PC gets the one copy that is in memory.
+#[tokio::test]
+async fn the_tool_is_read_once() {
+    let (a, b) = (crate::own_binary().await, crate::own_binary().await);
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert!(a.starts_with(b"\x7fELF") && a.as_ptr() == b.as_ptr());
+}

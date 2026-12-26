@@ -833,33 +833,43 @@ fn a_dead_secondary_does_not_block_the_admin() {
 fn reports_reach_the_primary() {
     sandbox("reports_reach_the_primary", || {
         let mut t = two("cluster-reports");
+        let pcs = add_pcs(2);
+        add_pc(&t.a, 0);
         add_pc(&t.a, 1);
         t.join();
-        const PC: &str = "02:00:00:00:01:01";
-        let report = |h: &Http, disk: &str| {
-            let r = h.fresh().request(
+        // From its own card, as it is kept only then; and each PC once, as one more within a minute is not.
+        let report = |pc: &Pc, disk: &str| {
+            let h = Http {
+                from: Some(pc.ip),
+                ..Http::at(SRV2)
+            };
+            let r = h.request(
                 "POST",
-                &format!("/api/disks/report?mac={PC}"),
+                &format!("/api/disks/report?mac={}", pc.mac),
                 &[],
                 format!("{disk} 512000000000 0 sda Some disk\n").as_bytes(),
             );
             assert_eq!(r.status, 200, "{}", r.text());
         };
-        let disks = |h: &Http| h.get(&format!("/api/disks?mac={PC}")).text();
-        report(&t.b, "disk-one");
-        assert!(disks(&t.b).contains("disk-one"), "here at once");
-        until("on the primary", 3, || disks(&t.a).contains("disk-one"));
+        let disks = |h: &Http, pc: &Pc| h.get(&format!("/api/disks?mac={}", pc.mac)).text();
+        report(&pcs[0], "disk-one");
+        assert!(disks(&t.b, &pcs[0]).contains("disk-one"), "here at once");
+        until("on the primary", 3, || {
+            disks(&t.a, &pcs[0]).contains("disk-one")
+        });
         t.copied(3);
 
         t.srv_a.take().unwrap().stop();
-        report(&t.b, "disk-two");
+        report(&pcs[1], "disk-two");
         t.srv_b.take().unwrap().crash();
         t.srv_b = Some(Server::start_second(&t.home_b));
-        assert!(disks(&t.b).contains("disk-two"));
+        assert!(disks(&t.b, &pcs[1]).contains("disk-two"));
         t.srv_a = Some(Server::start(&t.home_a));
-        until("on the primary", 15, || disks(&t.a).contains("disk-two"));
+        until("on the primary", 15, || {
+            disks(&t.a, &pcs[1]).contains("disk-two")
+        });
         t.copied(5);
-        assert!(disks(&t.b).contains("disk-two"));
+        assert!(disks(&t.b, &pcs[1]).contains("disk-two"));
     });
 }
 

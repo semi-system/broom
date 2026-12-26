@@ -1001,7 +1001,7 @@ pub(super) fn take(t: &Transaction, r: &Report) -> DbResult<()> {
     }
 }
 
-fn config(t: &Transaction, key: &str) -> DbResult<Option<String>> {
+pub(super) fn config(t: &Transaction, key: &str) -> DbResult<Option<String>> {
     t.prepare_cached("SELECT value FROM config WHERE key=?1")
         .and_then(|mut s| s.query_row([key], |r| r.get(0)).optional())
         .map_err(e)

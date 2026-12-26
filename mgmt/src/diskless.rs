@@ -642,6 +642,7 @@ pub(crate) fn menu_entries(st: &SharedState, m: &Machine) -> Vec<MenuEntry> {
     // "Add hardware" waiting for this machine: Windows PE first (it is why the admin started the job).
     maint.extend(crate::onboard::menu_entry(st, m));
     let all = st.db.machines().unwrap_or_default();
+    let mut begun = Vec::new();
     for g in goldens(st) {
         let Some(info) = served(&g.name) else {
             continue;
@@ -663,6 +664,7 @@ pub(crate) fn menu_entries(st: &SharedState, m: &Machine) -> Vec<MenuEntry> {
                 default: !fresh || g.iso.is_none(),
             });
         } else if machines_of(&g, &all).iter().any(|x| x.id == m.id) {
+            begun.push(base_state(st, &g.name, &m.mac).pending.is_some());
             diskless.push(MenuEntry {
                 text: format!("{} (diskless)", g.name),
                 chain: format!("/boot/diskless?golden={}", g.name),
@@ -670,7 +672,16 @@ pub(crate) fn menu_entries(st: &SharedState, m: &Machine) -> Vec<MenuEntry> {
             });
         }
     }
-    ordered(maint, diskless)
+    ordered(maint, go_on(diskless, &begun))
+}
+
+/// The golden that a machine has just set itself up on (`begun`) is what it starts next: it restarts by itself for that,
+/// and with several goldens would end up on the first one.
+pub(crate) fn go_on(mut l: Vec<MenuEntry>, begun: &[bool]) -> Vec<MenuEntry> {
+    if begun.contains(&true) {
+        l.iter_mut().zip(begun).for_each(|(e, b)| e.default = *b);
+    }
+    l
 }
 
 /// Maintenance entries first (its work is why it is on), then diskless ones; one default at most: the first marked.

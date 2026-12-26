@@ -613,14 +613,14 @@ fn map<T: serde::de::DeserializeOwned>(st: &SharedState, key: &str) -> HashMap<S
     serde_json::from_str(&st.db.get_config(key, "{}")).unwrap_or_default()
 }
 
-fn store<T: serde::Serialize>(
+/// The map under `key` changed as one step: two administrators, or one and a PC that starts, at the same moment both
+/// count.
+fn change<T: serde::de::DeserializeOwned + serde::Serialize, R>(
     st: &SharedState,
     key: &str,
-    m: &HashMap<String, T>,
-) -> Result<(), String> {
-    st.db
-        .set_config(key, &serde_json::to_string(m).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    f: impl FnOnce(&mut HashMap<String, T>) -> R,
+) -> Result<R, String> {
+    crate::db::edit_json(&*st.db, key, |m| Ok::<R, String>(f(m)))?
 }
 
 pub(crate) fn choice_of(st: &SharedState, id: i64) -> Option<String> {
@@ -628,12 +628,12 @@ pub(crate) fn choice_of(st: &SharedState, id: i64) -> Option<String> {
 }
 
 fn set_choice(st: &SharedState, id: i64, chain: Option<&str>) -> Result<(), String> {
-    let mut m = map::<String>(st, CHOICE_KEY);
-    match chain {
-        Some(c) => m.insert(id.to_string(), c.to_string()),
-        None => m.remove(&id.to_string()),
-    };
-    store(st, CHOICE_KEY, &m)
+    change(st, CHOICE_KEY, |m| {
+        match chain {
+            Some(c) => m.insert(id.to_string(), c.to_string()),
+            None => m.remove(&id.to_string()),
+        };
+    })
 }
 
 /// Machine `id`'s next start, while it still waits.
@@ -645,29 +645,33 @@ pub(crate) fn once_of(st: &SharedState, id: i64) -> Option<Once> {
 
 fn set_once(st: &SharedState, id: i64, what: Option<&str>) -> Result<(), String> {
     let now = crate::now_secs();
-    let mut m = map::<Once>(st, ONCE_KEY);
-    m.retain(|_, o| o.until > now);
-    match what {
-        Some(w) => m.insert(
-            id.to_string(),
-            Once {
-                what: w.to_string(),
-                until: now + ONCE_S,
-            },
-        ),
-        None => m.remove(&id.to_string()),
-    };
-    store(st, ONCE_KEY, &m)
+    change(st, ONCE_KEY, |m: &mut HashMap<String, Once>| {
+        m.retain(|_, o| o.until > now);
+        match what {
+            Some(w) => m.insert(
+                id.to_string(),
+                Once {
+                    what: w.to_string(),
+                    until: now + ONCE_S,
+                },
+            ),
+            None => m.remove(&id.to_string()),
+        };
+    })
 }
 
 /// The next start of machine `id`, taken: it is this start.
 fn take_once(st: &SharedState, id: i64) -> Option<String> {
     // Only the primary has what the others need: the PC boots as always here, and does it at its next start.
     let o = once_of(st, id).filter(|o| o.what == "shell" || !crate::cluster::secondary())?;
-    if let Err(e) = st.db.once_used(id, o.until) {
-        warn!("next start of machine {id}: {e}");
+    match st.db.once_used(id, o.until) {
+        Ok(true) => Some(o.what),
+        Ok(false) => None, // it asked twice at the same moment
+        Err(e) => {
+            warn!("next start of machine {id}: {e}");
+            Some(o.what)
+        }
     }
-    Some(o.what)
 }
 
 /// A deleted machine leaves no choice behind for a later one with its number.

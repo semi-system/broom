@@ -922,11 +922,13 @@ impl Db for Sqlite {
         Ok(old + over)
     }
 
-    fn once_used(&self, machine: i64, until: u64) -> DbResult<()> {
+    fn once_used(&self, machine: i64, until: u64) -> DbResult<bool> {
         let r = Report::OnceUsed { machine, until };
         self.reported(false, |t| {
+            let before = repl::config(t, "boot_once")?;
             repl::take(t, &r)?;
-            Ok(((), Some(r)))
+            let used = repl::config(t, "boot_once")? != before;
+            Ok((used, used.then_some(r)))
         })
     }
 

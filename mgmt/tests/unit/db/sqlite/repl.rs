@@ -164,7 +164,8 @@ fn writes() -> Vec<Write> {
         ("once_used", |d| {
             d.set_config("boot_once", r#"{"1":{"what":"shell","until":9}}"#)
                 .unwrap();
-            d.once_used(1, 9).unwrap();
+            assert!(d.once_used(1, 9).unwrap());
+            assert!(!d.once_used(1, 9).unwrap(), "only once");
             assert_eq!(d.get_config("boot_once", ""), "{}");
         }),
         ("delete_image", |d| d.delete_image(2).unwrap()),
@@ -578,7 +579,7 @@ fn the_newer_of_two_counts() {
     a.set_config("boot_once", r#"{"1":{"what":"shell","until":9}}"#)
         .unwrap();
     follow(&a, &b);
-    b.once_used(1, 9).unwrap();
+    assert!(b.once_used(1, 9).unwrap());
     assert_eq!(b.get_config("boot_once", ""), "{}");
     a.set_config("boot_once", r#"{"1":{"what":"shell","until":12}}"#)
         .unwrap();
@@ -1003,7 +1004,7 @@ fn a_new_primary_passes_on_what_waited() {
     b.set_config(&format!("inventory:{A}"), r#"{"at":9}"#)
         .unwrap();
     b.take_license(1).unwrap();
-    b.once_used(1, 9).unwrap();
+    assert!(b.once_used(1, 9).unwrap());
     b.turn(Mode::Leads, "{\"x\":1}").unwrap();
     assert_eq!(b.get_config("cluster", ""), "{\"x\":1}");
     assert_eq!(b.outbox(1 << 20).unwrap().1, []);
@@ -1092,7 +1093,7 @@ fn a_one_time_boot_that_was_used_up_is_told() {
     let common = a.head().unwrap();
     a.set_config("boot_once", r#"{"3":{"until":50},"4":{"until":60}}"#)
         .unwrap(); // an administrator took that one back
-    a.once_used(3, 50).unwrap();
+    assert!(a.once_used(3, 50).unwrap());
     a.step_down(Some(common), "", "{}").unwrap();
     let l = a.outbox(1 << 20).unwrap().1;
     let used = Report::OnceUsed {

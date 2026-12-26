@@ -120,17 +120,8 @@ pub struct Info {
 
 /// (free, total) bytes of the file system holding `p`.
 pub fn fs_space(p: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
-    // SAFETY: statvfs fills the struct we pass; c is a valid NUL-terminated path.
-    unsafe {
-        let mut v: libc::statvfs = std::mem::zeroed();
-        if libc::statvfs(c.as_ptr(), &mut v) != 0 {
-            return None;
-        }
-        let f = v.f_frsize as u64;
-        Some((v.f_bavail as u64 * f, v.f_blocks as u64 * f))
-    }
+    let v = crate::sysmon::statvfs(p)?;
+    Some((v.f_bavail * v.f_frsize, v.f_blocks * v.f_frsize))
 }
 
 /// The file system holding `dir` has less than `pct` % free.

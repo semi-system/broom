@@ -229,8 +229,9 @@ pub trait Db: Send + Sync {
     fn prune_bench(&self, cutoff: i64, keep: usize) -> DbResult<usize>;
 
     // --- several servers ---
-    /// A machine's one-time boot (config `boot_once`), the one that would have ended at `until`, was used.
-    fn once_used(&self, machine_id: i64, until: u64) -> DbResult<()>;
+    /// A machine's one-time boot (config `boot_once`), the one that would have ended at `until`, was used. False: it was
+    /// used already, or it is another one now.
+    fn once_used(&self, machine_id: i64, until: u64) -> DbResult<bool>;
     /// Setting `key` can be changed on this server.
     fn may_set(&self, _key: &str) -> bool {
         true
