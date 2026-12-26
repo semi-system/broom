@@ -176,6 +176,24 @@ public static class Dev {
 }
 '@
 
+# Newer card drivers (Realtek 11xx: rt68cx21, rt25cx21; Intel I226 for Windows 11) are built on Windows' own driver
+# NetAdapterCx. It has no network-boot flag, so the boot loader leaves it out and the card cannot start: 0x7B. Flagged
+# only, it still comes after the card's driver; the group puts it before. For a driver that does not name it: nothing.
+$cx = @{}   # driver file and its time -> built on NetAdapterCx? (read once, not at every look)
+function Set-CxBoot([string]$svc) {
+  $r = 'HKLM:\SYSTEM\CurrentControlSet\Services'
+  $p = [string](Get-ItemProperty -Path "$r\$svc" -Name ImagePath -ErrorAction Stop).ImagePath
+  $p = $p -replace '^\\\?\?\\', '' -replace '^(\\SystemRoot\\)?(?=system32\\)', "$env:SystemRoot\"
+  $id = "$p " + [IO.File]::GetLastWriteTimeUtc($p).Ticks
+  if ($null -eq $cx[$id]) { $cx[$id] = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($p)).Contains('NetAdapterCx') }
+  if (-not $cx[$id]) { return '' }
+  $k = Get-ItemProperty -Path "$r\NetAdapterCx" -ErrorAction Stop
+  $did = ''; $bf = [int]$k.BootFlags
+  if (-not ($bf -band 1)) { Set-ItemProperty -Path "$r\NetAdapterCx" -Name BootFlags -Value ($bf -bor 1) -Type DWord -ErrorAction Stop; $did += " BootFlags $bf->$($bf -bor 1)" }
+  if (-not $k.Group) { Set-ItemProperty -Path "$r\NetAdapterCx" -Name Group -Value 'WdfLoadGroup' -Type String -ErrorAction Stop; $did += ' Group WdfLoadGroup' }
+  return $did
+}
+
 $res = @(); $bad = 0
 foreach ($n in @($j.nics)) {
   step "card $($n.instance) ($($n.name))"
@@ -191,6 +209,7 @@ foreach ($n in @($j.nics)) {
       if (($bf -band 1) -eq 0) { Set-ItemProperty -Path $k -Name BootFlags -Value ([int]($bf -bor 1)) -Type DWord; $e.log += " BootFlags $bf->$($bf -bor 1);" }
       $e.start = (Get-ItemProperty -Path $k -Name Start).Start
     } catch { $e.ok = $false; $e.log += " service $($e.service): $_" }
+    try { $x = Set-CxBoot $e.service; if ($x) { $e.log += " NetAdapterCx, which it needs:$x;" } } catch { $e.log += " NetAdapterCx: $_;" }
     try {
       $drv = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$($e.driver)" -ErrorAction Stop
       $e.inf = $drv.InfPath; $e.version = $drv.DriverVersion; $e.desc = $drv.DriverDesc

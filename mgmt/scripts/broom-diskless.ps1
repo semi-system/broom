@@ -443,6 +443,23 @@ $cards = @(Get-Content -LiteralPath $List -ErrorAction SilentlyContinue | Where-
   $p = $_ -split "`t"; [pscustomobject]@{ i = $p[0]; s = $p[1]; must = ($p[2] -eq '1') } })
 Say ("guard started: {0} card(s)" -f $cards.Count)
 $failed = @{}
+# Newer card drivers (Realtek 11xx: rt68cx21, rt25cx21; Intel I226 for Windows 11) are built on Windows' own driver
+# NetAdapterCx. It has no network-boot flag, so the boot loader leaves it out and the card cannot start: 0x7B. Flagged
+# only, it still comes after the card's driver; the group puts it before. For a driver that does not name it: nothing.
+$cx = @{}   # driver file and its time -> built on NetAdapterCx? (read once, not at every look)
+function Set-CxBoot([string]$svc) {
+  $r = 'HKLM:\SYSTEM\CurrentControlSet\Services'
+  $p = [string](Get-ItemProperty -Path "$r\$svc" -Name ImagePath -ErrorAction Stop).ImagePath
+  $p = $p -replace '^\\\?\?\\', '' -replace '^(\\SystemRoot\\)?(?=system32\\)', "$env:SystemRoot\"
+  $id = "$p " + [IO.File]::GetLastWriteTimeUtc($p).Ticks
+  if ($null -eq $cx[$id]) { $cx[$id] = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($p)).Contains('NetAdapterCx') }
+  if (-not $cx[$id]) { return '' }
+  $k = Get-ItemProperty -Path "$r\NetAdapterCx" -ErrorAction Stop
+  $did = ''; $bf = [int]$k.BootFlags
+  if (-not ($bf -band 1)) { Set-ItemProperty -Path "$r\NetAdapterCx" -Name BootFlags -Value ($bf -bor 1) -Type DWord -ErrorAction Stop; $did += " BootFlags $bf->$($bf -bor 1)" }
+  if (-not $k.Group) { Set-ItemProperty -Path "$r\NetAdapterCx" -Name Group -Value 'WdfLoadGroup' -Type String -ErrorAction Stop; $did += ' Group WdfLoadGroup' }
+  return $did
+}
 # One look at every card: the services flagged, those flagged again just now, those gone or not to be flagged.
 function Look {
   $ok = @(); $fixed = @(); $gone = @()
@@ -454,6 +471,10 @@ function Look {
     $k = "HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\$s"
     if ($null -eq $reg::GetValue($k, 'Type', $null)) { if ($c.must) { $gone += $s }; continue }
     $bf = [int]$reg::GetValue($k, 'BootFlags', 0)
+    if ($c.must -or ($bf -band 1)) {
+      try { $x = Set-CxBoot $s; if ($x) { Say "NetAdapterCx, which $s needs, set for network boot:$x" } }
+      catch { if (-not $failed["cx $s"]) { $failed["cx $s"] = $true; Say "NetAdapterCx for ${s}: $_" } }
+    }
     if ($bf -band 1) { $ok += $s; $c.must = $true; continue }
     if (-not $c.must) { continue }
     try {

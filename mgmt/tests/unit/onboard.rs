@@ -768,3 +768,26 @@ fn the_vm_network_is_closed_but_for_the_server() {
     assert_eq!(n.matches("guestfwd=").count(), 1);
     assert!(!n.contains("hostfwd") && !n.contains("restrict=off"));
 }
+
+/// A card driver built on NetAdapterCx needs that system driver loaded for the network boot too, and before itself.
+/// Add hardware sees to it, and so does the guard of a maintenance session, with the same function.
+#[test]
+fn a_netadaptercx_card_gets_netadaptercx_loaded_early() {
+    let part = |name: &str| {
+        let t = crate::assets::text(name).replace("\r\n", "\n");
+        assert!(t.is_ascii(), "{name}: Windows scripts are ASCII only");
+        let at = t
+            .find("function Set-CxBoot(")
+            .unwrap_or_else(|| panic!("{name}: no Set-CxBoot"));
+        let f = &t[at..at + t[at..].find("\n}\n").unwrap()];
+        assert!(
+            t.matches("Set-CxBoot ").count() == 1,
+            "{name}: called where a card is looked at"
+        );
+        f.to_string()
+    };
+    let f = part("scripts/broom-onboard.ps1");
+    assert_eq!(f, part("scripts/broom-diskless.ps1"));
+    assert!(f.contains("-Name BootFlags -Value ($bf -bor 1) -Type DWord"));
+    assert!(f.contains("-Name Group -Value 'WdfLoadGroup' -Type String"));
+}
