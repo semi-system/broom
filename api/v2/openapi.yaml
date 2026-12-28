@@ -1,21 +1,177 @@
 openapi: 3.0.3
 info:
   title: Broom Management API
-  version: 2.0.0-draft.1
+  version: 2.0.0-draft.2
   description: |
     API v2 draft for the management UI. These routes are not mounted yet.
     Existing v1 clients keep their original unversioned URLs.
-    Use the existing signed-in browser session. The x-broom-access extension
-    distinguishes any signed-in account (any) from an owner account (owner).
+    The default credential is a signed-in browser session. x-broom-access
+    describes the access policy. Health operations override the default
+    with explicit alternatives. Only the health summary allows anonymous use.
     Clients should branch on the error code, not the human-readable message.
 servers:
   - url: /
 security:
   - session: []
 tags:
+  - name: Health
+    description: |
+      Read-only service checks. A 503 contains a health result, not an Error.
+      Never cache responses or include raw diagnostics. No check triggers recovery.
+    externalDocs:
+      url: https://broom.hainth.edu.vn/api/v2/health.html
   - name: Machines
     description: Registered machines and their configured network identity.
 paths:
+  /api/v2/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check the server and its configured services
+      description: |
+        Anonymous callers and signed-in non-owners receive only status.
+        Owners and broom-watchdog also receive the component map. If a
+        Watchdog header is present it takes precedence over cookies. Never
+        fall back to anonymous or session access after a signature failure.
+        Invalid session credentials alone return 401.
+      x-broom-access: public
+      security:
+        - {}
+        - session: []
+        - watchdog: []
+      responses:
+        '200':
+          description: Healthy or degraded. A degraded service can still accept work.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/HealthReport'
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [healthy, degraded]
+              examples:
+                anonymous:
+                  value: {status: healthy}
+                owner:
+                  value:
+                    status: degraded
+                    components:
+                      database: healthy
+                      storage: healthy
+                      boot-assets: healthy
+                      iscsi: healthy
+                      tftp: healthy
+                      dhcp: disabled
+                      dns: unhealthy
+                      https: healthy
+        '401':
+          $ref: '#/components/responses/HealthUnauthorized'
+        '503':
+          description: A required service is unhealthy or its state is unknown.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/HealthReport'
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [unhealthy]
+              examples:
+                anonymous:
+                  value: {status: unhealthy}
+                watchdog:
+                  value:
+                    status: unhealthy
+                    components:
+                      database: healthy
+                      storage: healthy
+                      boot-assets: healthy
+                      iscsi: unhealthy
+                      tftp: healthy
+                      dhcp: healthy
+                      dns: disabled
+                      https: healthy
+        '500':
+          $ref: '#/components/responses/HealthInternalError'
+  /api/v2/health/{component}:
+    get:
+      tags: [Health]
+      operationId: getComponentHealth
+      summary: Check one service as an owner or broom-watchdog
+      description: |
+        Authenticate before looking up the case-sensitive component name.
+        A Watchdog header takes precedence over cookies. A disabled component
+        is known and returns 200. An unrecognized name returns 404.
+      x-broom-access: owner-or-watchdog
+      security:
+        - session: []
+        - watchdog: []
+      parameters:
+        - name: component
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/HealthComponentName'
+      responses:
+        '200':
+          description: Healthy, degraded or intentionally disabled.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ComponentHealth'
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [healthy, degraded, disabled]
+              examples:
+                running:
+                  value: {status: healthy}
+                off:
+                  value: {status: disabled}
+        '401':
+          $ref: '#/components/responses/HealthUnauthorized'
+        '403':
+          $ref: '#/components/responses/HealthForbidden'
+        '404':
+          $ref: '#/components/responses/ComponentNotFound'
+        '503':
+          description: The requested component is unhealthy or its state is unknown.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ComponentHealth'
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [unhealthy, unknown]
+              examples:
+                failed:
+                  value: {status: unhealthy}
+                noObservation:
+                  value: {status: unknown}
+        '500':
+          $ref: '#/components/responses/HealthInternalError'
   /api/v2/machines:
     get:
       tags: [Machines]
@@ -130,7 +286,83 @@ components:
       type: apiKey
       in: cookie
       name: broom_session
+    watchdog:
+      type: apiKey
+      in: header
+      name: X-Broom-Watchdog
+      description: |
+        Reserved for the local broom-watchdog service on the two health GETs.
+        Accept this credential only on the local Watchdog socket. Reject
+        invalid signatures, replays and use on public listeners with 401.
+        Send a fresh v1.<timestamp>.<nonce>.<signature> for each request.
+        Use HMAC-SHA256 with a host-specific key, a 30-second clock window
+        and single-use nonces. Verification is independent of the database.
+        See https://broom.hainth.edu.vn/architecture/watchdog.html for the
+        exact signed bytes. Never send the key itself or log this header.
+  headers:
+    NoStore:
+      required: true
+      description: Do not store health results, including errors.
+      schema:
+        type: string
+        enum: [no-store]
   schemas:
+    HealthComponentName:
+      type: string
+      enum: [database, storage, boot-assets, iscsi, tftp, dhcp, dns, https]
+      example: iscsi
+    ComponentStatus:
+      type: string
+      enum: [healthy, degraded, unhealthy, disabled, unknown]
+      description: |
+        Healthy means operating normally. Degraded means usable with a warning.
+        Unhealthy means a confirmed failure. Disabled means intentionally off.
+        Unknown means no reliable observation is available.
+    ComponentHealth:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/ComponentStatus'
+    HealthReport:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [healthy, degraded, unhealthy]
+          description: |
+            Required checks are database, storage, boot-assets and tftp,
+            plus dhcp when serving DHCP and iscsi when configured disks need it.
+            A failed or unknown required check makes the server unhealthy.
+            Otherwise any warning or failed or unknown optional check makes it
+            degraded. Treat uncertain requirements as required. Ignore disabled checks. All other results are healthy.
+        components:
+          $ref: '#/components/schemas/HealthComponents'
+    HealthComponents:
+      type: object
+      description: Present only for owners and authenticated Watchdog requests.
+      additionalProperties: false
+      required: [database, storage, boot-assets, iscsi, tftp, dhcp, dns, https]
+      properties:
+        database:
+          $ref: '#/components/schemas/ComponentStatus'
+        storage:
+          $ref: '#/components/schemas/ComponentStatus'
+        boot-assets:
+          $ref: '#/components/schemas/ComponentStatus'
+        iscsi:
+          $ref: '#/components/schemas/ComponentStatus'
+        tftp:
+          $ref: '#/components/schemas/ComponentStatus'
+        dhcp:
+          $ref: '#/components/schemas/ComponentStatus'
+        dns:
+          $ref: '#/components/schemas/ComponentStatus'
+        https:
+          $ref: '#/components/schemas/ComponentStatus'
     MachineId:
       type: integer
       format: int64
@@ -218,6 +450,54 @@ components:
           type: string
           minLength: 1
   responses:
+    HealthUnauthorized:
+      description: Authentication required or invalid
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: unauthorized
+            message: Authentication required or invalid
+    HealthForbidden:
+      description: Insufficient permissions
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: forbidden
+            message: Insufficient permissions
+    ComponentNotFound:
+      description: Unknown health component
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: Unknown health component
+    HealthInternalError:
+      description: Internal server error
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: internal_error
+            message: Internal server error
     InvalidRequest:
       description: Invalid request body, query or machine ID
       content:
