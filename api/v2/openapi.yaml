@@ -1,0 +1,292 @@
+openapi: 3.0.3
+info:
+  title: Broom Management API
+  version: 2.0.0-draft.1
+  description: |
+    API v2 draft for the management UI. These routes are not mounted yet.
+    Existing v1 clients keep their original unversioned URLs.
+    Use the existing signed-in browser session. The x-broom-access extension
+    distinguishes any signed-in account (any) from an owner account (owner).
+    Clients should branch on the error code, not the human-readable message.
+servers:
+  - url: /
+security:
+  - session: []
+tags:
+  - name: Machines
+    description: Registered machines and their configured network identity.
+paths:
+  /api/v2/machines:
+    get:
+      tags: [Machines]
+      operationId: listMachines
+      summary: List registered machines
+      description: |
+        Results are ordered by increasing ID. Omit after on the first request.
+        Pass nextAfter as after on the next request until nextAfter is null.
+        Each page reads the current inventory. Changes between requests may
+        affect later pages.
+      x-broom-access: any
+      parameters:
+        - name: after
+          in: query
+          description: Return only machines with an ID greater than this value.
+          schema:
+            $ref: '#/components/schemas/MachineId'
+        - name: limit
+          in: query
+          description: Maximum number of registrations to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: One page of registered machines
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineList'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Machines]
+      operationId: createMachine
+      summary: Register a machine
+      description: |
+        Omit ip and hostname or send null to leave them unassigned.
+        The MAC, assigned IP and hostname must be unique. An address
+        leased to a different machine also causes a conflict.
+      x-broom-access: owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMachine'
+      responses:
+        '201':
+          description: Registered machine with its assigned ID
+          headers:
+            Location:
+              required: true
+              description: Relative URL of the created machine
+              schema:
+                type: string
+                example: /api/v2/machines/42
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/machines/{id}:
+    get:
+      tags: [Machines]
+      operationId: getMachine
+      summary: Get a registered machine
+      x-broom-access: any
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/MachineId'
+      responses:
+        '200':
+          description: Registered machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: broom_session
+  schemas:
+    MachineId:
+      type: integer
+      format: int64
+      minimum: 1
+      example: 42
+    MacAddress:
+      type: string
+      description: Six colon-separated octets. Responses use lowercase.
+      pattern: '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
+      example: '02:00:00:00:00:2a'
+    Hostname:
+      type: string
+      nullable: true
+      description: Windows computer name. An all-numeric name is invalid.
+      minLength: 1
+      maxLength: 15
+      pattern: '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$'
+      not:
+        type: string
+        pattern: '^[0-9]+$'
+      example: PC-42
+    MachineIp:
+      type: string
+      format: ipv4
+      nullable: true
+      description: Reserved IPv4 address, independent of the current lease. Unspecified, broadcast and multicast addresses are invalid.
+      example: 192.0.2.42
+    CreateMachine:
+      type: object
+      additionalProperties: false
+      required: [mac]
+      properties:
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        hostname:
+          $ref: '#/components/schemas/Hostname'
+        ip:
+          $ref: '#/components/schemas/MachineIp'
+      example:
+        mac: '02:00:00:00:00:2A'
+        hostname: PC-42
+    Machine:
+      type: object
+      required: [id, mac, hostname, ip]
+      properties:
+        id:
+          $ref: '#/components/schemas/MachineId'
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        hostname:
+          $ref: '#/components/schemas/Hostname'
+        ip:
+          $ref: '#/components/schemas/MachineIp'
+      example:
+        id: 42
+        mac: '02:00:00:00:00:2a'
+        hostname: PC-42
+        ip: null
+    MachineList:
+      type: object
+      required: [items, nextAfter]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/Machine'
+        nextAfter:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: Last returned ID when more results exist, otherwise null.
+      example:
+        items: []
+        nextAfter: null
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [invalid_request, unauthorized, forbidden, not_found, conflict, too_large, unsupported_media_type, internal_error]
+        message:
+          type: string
+          minLength: 1
+  responses:
+    InvalidRequest:
+      description: Invalid request body, query or machine ID
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: invalid_request
+            message: Invalid request body, query or machine ID
+    Unauthorized:
+      description: Sign in required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: unauthorized
+            message: Sign in required
+    Forbidden:
+      description: Owner account required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: forbidden
+            message: Owner account required
+    NotFound:
+      description: Machine not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: Machine not found
+    Conflict:
+      description: MAC, hostname or IP already in use
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: MAC, hostname or IP already in use
+    TooLarge:
+      description: Request body exceeds 2 MiB
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: too_large
+            message: Request body exceeds 2 MiB
+    UnsupportedMediaType:
+      description: Expected a JSON content type
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: unsupported_media_type
+            message: Expected a JSON content type
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: internal_error
+            message: Internal server error
