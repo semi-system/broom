@@ -2,6 +2,7 @@
 title: Broom documentation
 description: Complete manual for Broom — every page of the web admin, the set-ip command, and troubleshooting.
 permalink: /docs/
+last_modified_at: 2026-12-28
 ---
 
 [← Broom](../index.md)
@@ -19,3 +20,4 @@ reference, grouped like the web admin's menu.
 | [Windows](windows.md) | guest user, SSD room, golden downloads, base mode |
 | [Settings](settings.md) | accounts, roles, HTTPS, boot menu, updates, backup |
 | [Troubleshooting](troubleshooting.md) | symptoms and what to check |
+| [API reference](/api/) | v1 route catalog, Swagger UI access and the v2 draft |
