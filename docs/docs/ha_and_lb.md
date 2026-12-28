@@ -21,7 +21,8 @@ of them may have its DHCP server on. Use this mode as well when something outsid
 after availability. Joining replaces the data of the server that joins. A server that leaves a cluster is standalone
 again, with its DHCP server off; the last one, which ends the cluster, goes on as before.
 
-The rest of this page is about Clustering.
+The rest of this page is about Clustering. How the parts work together is in the
+[deployment architecture](../architecture/1-deployment.md).
 
 ## Overview
 
@@ -167,8 +168,11 @@ shift that maintenance burden to the database layer.
 The discussion also raised the loss of the database node or internet connection as a café deployment concern. One
 proposal was to cache the data needed to boot from local images and configuration for up to 12 hours, and pause shared
 admin changes until the database was reachable. Both self-hosted and managed PostgreSQL came up. A collaborator
-reported separating the SQLite-specific replication code and left PostgreSQL open as an optional backend. A design
-document update was announced. PostgreSQL and the proposed cache remain design discussion items in PR #44.
+reported separating the SQLite-specific replication code and left PostgreSQL open as an optional backend.
+
+The outcome: SQLite stays the default and PostgreSQL becomes an option, with a connection the user enters. PCs keep
+booting from a copy on each server while PostgreSQL is away, without a time limit, and only changes to settings wait.
+It is not built yet. See [PostgreSQL as an option](../architecture/1-deployment.md#10-postgresql-as-an-option).
 [PR #44 discussion](https://github.com/semi-system/broom/pull/44)
 
 ## Implementation and validation

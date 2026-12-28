@@ -233,7 +233,8 @@ use separate configuration files.
 A server is **standalone**, the default, or part of a **cluster**. A standalone one shares nothing with other servers
 and opens no port for them. The rest of this section is about clusters.
 
-Servers join on the Servers page ([design](docs/superpowers/specs/2026-12-24-ha-design.md),
+Servers join on the Servers page ([overview](docs/architecture/1-deployment.md),
+[design](docs/superpowers/specs/2026-12-24-ha-design.md),
 [issue #19](https://github.com/semi-system/broom/issues/19)). One is the primary: it answers DHCP and takes changes.
 Two servers are enough.
 
