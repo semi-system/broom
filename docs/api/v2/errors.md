@@ -1,0 +1,41 @@
+---
+title: API v2 errors
+description: Interpret HTTP statuses and stable JSON error codes in the management API.
+permalink: /api/v2/errors.html
+date: 2026-12-28
+last_modified_at: 2026-12-28
+---
+
+[API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
+
+A rejected request returns a JSON object with a stable `code` and a
+human-readable `message`. For example, a registration conflict returns
+HTTP 409.
+
+```json
+{
+  "code": "conflict",
+  "message": "MAC, hostname or IP already in use"
+}
+```
+
+| HTTP | Code | Client action |
+| --- | --- | --- |
+| 400 | `invalid_request` | Check the request fields, ID and pagination bounds. |
+| 401 | `unauthorized` | Renew the session or check the Watchdog credential and clock. |
+| 403 | `forbidden` | Check the account's access to the operation. |
+| 404 | `not_found` | Check the machine ID or component name. |
+| 409 | `conflict` | Resolve the conflicting registration or lease. |
+| 413 | `too_large` | Reduce the request size. Machine registration accepts up to 2 MiB. |
+| 415 | `unsupported_media_type` | Send a JSON body with the appropriate content type. |
+| 500 | `internal_error` | Inspect protected server logs. Avoid automatic retries of writes. |
+
+Branch on the status and code. Message wording can change. Never expose
+raw database errors, credentials, host paths or stack traces in an error.
+
+## Health responses
+
+HTTP 503 on a health endpoint carries a [health result](/api/v2/health.html).
+The server completed the check and reported a problem. HTTP 500 means
+it could not produce a result. A connection failure has no HTTP status.
+Track these outcomes separately.

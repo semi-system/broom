@@ -56,6 +56,9 @@ serves a generated description at `/api/openapi.json` after sign-in.
 The [v2 contract](api/v2/openapi.yaml) reserves `/api/v2/...` for new
 operations. Its [standalone Rust crate](api/v2/rust/) is tested separately
 and is not mounted in `bootrom-mgmt`. See the [API guide](api/README.md).
+The proposed [Watchdog](docs/architecture/watchdog.md) uses read-only
+[health checks](docs/api/v2/health.md) to distinguish service faults from
+an unreachable management process. Neither is wired into the running server.
 
 ## Process boundary
 

@@ -10,8 +10,8 @@ last_modified_at: 2026-12-28
 
 | Version | Status | Where to start |
 | --- | --- | --- |
-| [v1 route catalog](/api/v1.html) | Current server | Look up HTTP methods and paths by feature, then inspect schemas on your server. |
-| [v2 management API](/api/v2.html) | Design draft | Review machine registration, lookup, pagination and errors. |
+| [v1 overview](/api/v1/) | Current server | Browse the [route catalog](/api/v1.html) or inspect schemas on your server. |
+| [v2 management API](/api/v2/) | Design draft | Review health checks, Watchdog authentication and machine registration. |
 
 ## Which URL should I use?
 

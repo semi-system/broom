@@ -1,16 +1,15 @@
 ---
-title: Broom API v2 draft
+title: API v2 machines
 description: Review the proposed machine management endpoints and their request and response formats.
-permalink: /api/v2.html
+permalink: /api/v2/machines.html
 date: 2026-12-28
 last_modified_at: 2026-12-28
 ---
 
-[All APIs](/api/) | [Current v1 routes](/api/v1.html)
+[API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
 
-**Draft only.** The running server does not expose these routes. The contract
-is maintained in [api/v2/openapi.yaml](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml).
-All operations use the existing signed-in browser session.
+Machine operations require a signed-in browser session. The Watchdog
+credential cannot read or change registrations.
 
 | Method | Path | Account | Success |
 | --- | --- | --- | --- |
@@ -52,25 +51,4 @@ array in ascending ID order. If `nextAfter` is 42, the next request is
 `GET /api/v2/machines?limit=50&after=42`. Stop when `nextAfter` is null.
 The page size defaults to 50 and accepts 1 through 200.
 
-## Errors
-
-Use the HTTP status and JSON `code` for program logic. For example, an
-address already in use results in HTTP 409 with this response.
-
-```json
-{
-  "code": "conflict",
-  "message": "MAC, hostname or IP already in use"
-}
-```
-
-| Status | Code |
-| --- | --- |
-| 400 | `invalid_request` |
-| 401 | `unauthorized` |
-| 403 | `forbidden` |
-| 404 | `not_found` |
-| 409 | `conflict` |
-| 413 | `too_large` |
-| 415 | `unsupported_media_type` |
-| 500 | `internal_error` |
+See [error codes](/api/v2/errors.html) for conflicts and request validation.
