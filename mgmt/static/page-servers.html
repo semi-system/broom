@@ -1,6 +1,10 @@
 <section id="page-servers">
-  <div class="d-flex flex-wrap align-items-center gap-2 mb-4"><h1 class="h4 mb-0 me-auto" data-i18n="servers">Servers</h1>
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-4"><div class="d-flex align-items-center gap-2 me-auto"><h1 class="h4 mb-0" data-i18n="servers">Servers</h1><span class="badge" id="sv_mode" hidden></span></div>
     <button class="btn btn-sm btn-outline-secondary" data-click="loadServers" title="Refresh" data-i18n-title="refresh" aria-label="Refresh" data-i18n-aria-label="refresh"><svg class="ic" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
+  <div id="sv_single" hidden>
+    <p class="text-body-secondary" data-i18n="sv_single">This server works on its own: it shares nothing with other Broom servers and opens no port for them. Several standalone servers may be on one network, but only one of them may have its DHCP server on.</p>
+    <h2 class="h6 text-uppercase text-body-secondary" data-i18n="sv_to_clustering">Change to Clustering</h2>
+  </div>
   <p class="text-body-secondary" data-i18n="sv_what_it_does">Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. When one is down, its PCs start from another; when the primary stays away for half a minute, another server becomes the primary.</p>
   <div class="alert alert-danger" id="sv_trouble" role="alert" hidden></div>
   <div class="row g-3 mb-3" id="sv_alone" hidden>

@@ -56,7 +56,9 @@ function svLink(s){if(!s.link)return '';
 function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('sv_in'))return;
   const lead=d.role==='primary'&&d.sure,others=(d.servers||[]).filter(s=>!s.me);
   $('sv_trouble').hidden=!d.trouble;$('sv_trouble').textContent=d.trouble||'';
-  $('sv_alone').hidden=d.in;$('sv_in').hidden=!d.in;
+  $('sv_alone').hidden=$('sv_single').hidden=d.in;$('sv_in').hidden=!d.in;
+  $('sv_mode').hidden=false;$('sv_mode').className='badge '+(d.in?'text-bg-primary':'text-bg-secondary');
+  $('sv_mode').textContent=d.in?_t('sv_mode_cluster','Clustering'):_t('sv_mode_single','Standalone');
   $('sv_not_ready').textContent=d.not_ready||'';$('sv_first').disabled=!!d.not_ready;
   if(!!me.primary!==(d.role==='secondary'))loadMe();
   if(!d.in||!d.code_left)svCode=null;
@@ -130,10 +132,10 @@ function svEdit(id){const s=svById(id);if(!s)return;svEditId=id;
 function svClose(){svEditId=null;const e=document.getElementById('sv_edit');if(e)e.hidden=true;}
 async function svSave(){try{await j('/api/cluster/server',mk({id:svEditId,weight:Number(v('sv_weight'))||0,link:v('sv_link')||null}));svClose();toast(_t('saved','Saved'));}
   catch(e){say(document.getElementById('sv_emsg'),' ✗ '+e.message);}loadServers();}
-async function svRemove(id){const s=svById(id);if(!s||!await sure(s.name+' ('+s.addr+'): '+_t('sv_remove_sure','take this server out of the cluster? It goes on alone, with its DHCP server off.')))return;
+async function svRemove(id){const s=svById(id);if(!s||!await sure(s.name+' ('+s.addr+'): '+_t('sv_remove_sure','take this server out of the cluster? It becomes standalone, with its DHCP server off.')))return;
   post('/api/cluster/remove',{id},'sv_msg',()=>s.name+' '+_t('sv_removed','removed'),loadServers);}
 async function svLeave(){const lead=svNow?.role==='primary';
-  if(!await sure(lead?_t('sv_end_sure','End the cluster? This server goes on alone, as before.'):_t('sv_leave_sure','Leave the cluster? This server goes on alone, with its DHCP server off.')))return;
+  if(!await sure(lead?_t('sv_end_sure','End the cluster? This server becomes standalone, as before.'):_t('sv_leave_sure','Leave the cluster? This server becomes standalone, with its DHCP server off.')))return;
   try{const r=await j('/api/cluster/leave',mk({}));
     if(!r.told)toast(_t('sv_not_told','Left. The primary did not answer: remove this server on its page too.'),true);}
   catch(e){toast(e.message,true);}loadServers();}

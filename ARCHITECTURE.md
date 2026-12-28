@@ -230,9 +230,12 @@ use separate configuration files.
 
 ## Several servers
 
+A server is **standalone**, the default, or part of a **cluster**. A standalone one shares nothing with other servers
+and opens no port for them. The rest of this section is about clusters.
+
 Servers join on the Servers page ([design](docs/superpowers/specs/2026-12-24-ha-design.md),
 [issue #19](https://github.com/semi-system/broom/issues/19)). One is the primary: it answers DHCP and takes changes.
-Two servers are enough. A server that is in no cluster opens no port for this and works as before.
+Two servers are enough.
 
 - **Data.** Every server keeps its own SQLite copy. Triggers write each change into a journal, which the others follow
   ([db/sqlite/repl.rs](mgmt/src/db/sqlite/repl.rs), [cluster/copies/journal.rs](mgmt/src/cluster/copies/journal.rs)).

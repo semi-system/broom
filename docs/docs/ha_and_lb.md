@@ -5,6 +5,26 @@ description: Run a Broom cluster, distribute PC boots across servers, and recove
 
 [← Documentation](index.md)
 
+## Standalone or Clustering
+
+A Broom server works in one of two modes. The **Servers** page shows which one next to its title.
+
+| | Standalone | Clustering |
+|---|---|---|
+| When | after the install, and after a server leaves a cluster | after **Add a server** or **Join a cluster** |
+| Shared with other servers | nothing | machines, settings, accounts and the disks PCs boot from |
+| A server fails | nothing takes over by itself | another server serves its PCs, and becomes the primary when needed |
+| Port for other servers | none | TCP and UDP 7790 |
+
+Several servers do not have to be a cluster. Standalone servers on one network do not know of each other, so only one
+of them may have its DHCP server on. Use this mode as well when something outside Broom, such as a hypervisor, looks
+after availability. Joining replaces the data of the server that joins. A server that leaves a cluster is standalone
+again, with its DHCP server off; the last one, which ends the cluster, goes on as before.
+
+The rest of this page is about Clustering.
+
+## Overview
+
 Broom can run two or more servers on the same subnet. The primary handles DHCP and shared settings. All servers can
 serve PCs, so a secondary can carry part of the room during normal operation. If a server fails, its PCs can boot
 from another server that has the disks they need. A diskless PC that loses its running session must restart.
