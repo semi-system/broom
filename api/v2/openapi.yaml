@@ -16,7 +16,8 @@ tags:
   - name: Health
     description: |
       Read-only service checks. A 503 contains a health result, not an Error.
-      Never cache responses or include raw diagnostics. No check triggers recovery.
+      Responses are marked no-store for clients and proxies. Checks expose
+      component states and do not trigger recovery.
     externalDocs:
       url: https://broom.hainth.edu.vn/api/v2/health.html
   - name: Machines
@@ -28,8 +29,10 @@ paths:
       operationId: getHealth
       summary: Check the server and its configured services
       description: |
-        Run read-only checks for every component. All callers receive the
-        same report, regardless of any session cookie.
+        Return the latest read-only report for every component. Broom keeps
+        each completed report in memory for five seconds. When the report is
+        missing or expired, concurrent requests share one bounded probe
+        round. Session cookies do not affect the result.
       x-broom-access: public
       security: []
       responses:

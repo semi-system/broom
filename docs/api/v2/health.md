@@ -35,8 +35,24 @@ contains the overall `status`, the state of every component, and the
 | 503 | `unavailable` | At least one required component is unavailable. |
 
 Alert on `degraded` in the response body even when the HTTP code is 200.
-HTTP 503 signals that a required capability is unavailable. Monitoring clients record check time and measure response
-time from request start to response completion.
+HTTP 503 signals that a required capability is unavailable. Monitoring
+clients record check time and measure response time from request start to
+response completion.
+
+## Report caching
+
+Broom keeps the complete report in memory, including the HTTP status and
+JSON body, for five seconds after the probe round finishes. The same
+lifetime applies to `ok`, `degraded`, and `unavailable` reports.
+
+The first request after startup or expiry starts a probe round. Concurrent
+requests share that round and receive the same completed report. Refreshes
+happen on demand, so an idle endpoint does not run probes. Each probe has
+a timeout, and all waiting requests share the round's overall deadline.
+Any unfinished probe at that deadline is reported as `unavailable`.
+
+Responses carry `Cache-Control: no-store` for clients and proxies. The
+five-second cache is internal to Broom.
 
 ## Component probes
 
