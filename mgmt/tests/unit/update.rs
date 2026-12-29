@@ -528,6 +528,7 @@ struct Fake {
     latest: Result<Release, String>,
     installed: RefCell<Vec<String>>,
     asked: Cell<usize>,
+    bad: Option<String>,
 }
 impl Fake {
     fn new(latest_tag: &str) -> Fake {
@@ -536,6 +537,7 @@ impl Fake {
             latest: Ok(release("http://x", latest_tag)),
             installed: RefCell::new(vec![]),
             asked: Cell::new(0),
+            bad: None,
         }
     }
 }
@@ -550,10 +552,33 @@ impl Deps for Fake {
         self.asked.set(self.asked.get() + 1);
         self.latest.clone()
     }
-    fn install(&self, rel: &Release) -> Result<(), String> {
+    fn install(&self, rel: &Release, _auto: bool) -> Result<(), String> {
         self.installed.borrow_mut().push(rel.tag.clone());
         Ok(())
     }
+    fn bad(&self) -> Option<String> {
+        self.bad.clone()
+    }
+}
+
+/// A release that did not stay up here comes back only when somebody wants it: by a schedule, or the button.
+#[test]
+fn a_release_that_was_rolled_back_is_not_installed_again() {
+    let new = "2999-01-01T00-00-00Z";
+    let (auto, at) = (true, Some(20_000));
+    let mut f = Fake::new(new);
+    f.bad = Some(new.into());
+    let mut bg = Bg::default();
+    let on = Settings { auto, at: None };
+    for t in [10_000, 10_060, 13_700] {
+        assert_eq!(tick(&on, t, &f, &mut bg), Did::Nothing);
+    }
+    assert!(f.installed.borrow().is_empty());
+    let did = tick(&Settings { auto, at }, 20_000, &f, &mut bg);
+    assert_eq!(did, Did::ScheduleInstalled(new.into()));
+    // The one after it is another one.
+    f.latest = Ok(release("http://x", "2999-01-02T00-00-00Z"));
+    assert!(matches!(tick(&on, 30_000, &f, &mut bg), Did::Installed(_)));
 }
 
 fn busy_one() -> Vec<Busy> {
@@ -670,4 +695,43 @@ fn schedule_runs_waits_and_gives_up() {
         tick(&s, at, &cur, &mut Bg::default()),
         Did::ScheduleDone
     ));
+}
+
+/// A server that is off holds the update up: that is said, once.
+#[test]
+fn an_update_that_waits_for_a_dead_server_is_told() {
+    let new = "2999-01-01T00-00-00Z";
+    let on = Settings {
+        auto: true,
+        at: None,
+    };
+    let off = |who: &str| Busy {
+        kind: OFF.into(),
+        detail: who.into(),
+        count: 1,
+    };
+    let (mut f, mut bg) = (Fake::new(new), Bg::default());
+    f.busy = busy_one();
+    assert_eq!(tick(&on, 10_000, &f, &mut bg), Did::Nothing, "only PCs");
+    f.busy.push(off("two"));
+    let waits = |who: &str| Did::Waits(new.into(), who.into());
+    assert_eq!(tick(&on, 10_060, &f, &mut bg), waits("two"));
+    assert_eq!(tick(&on, 10_120, &f, &mut bg), Did::Nothing, "told");
+    f.busy = vec![off("three")];
+    assert_eq!(tick(&on, 10_180, &f, &mut bg), waits("three"));
+    f.busy.clear();
+    assert_eq!(tick(&on, 10_240, &f, &mut bg), Did::Installed(new.into()));
+}
+
+/// The time of a schedule was over before this server became the primary: only then was it the other one's.
+#[test]
+fn a_schedule_that_was_the_other_primarys() {
+    let late = 1000 + SCHEDULE_PATIENCE + 1;
+    assert!(went_by(1000, late - 1, late));
+    assert!(
+        !went_by(1000, 0, late),
+        "it always was the primary: it was busy"
+    );
+    assert!(!went_by(1000, 900, late));
+    assert!(!went_by(1000, 1500, 2000), "there is still time");
 }

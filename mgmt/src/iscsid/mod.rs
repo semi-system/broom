@@ -111,6 +111,12 @@ pub enum Req {
         #[serde(default)]
         games: bool,
     },
+    /// A machine's base layer that was copied from another server, for this version (golden.rs put_base).
+    DisklessBase {
+        name: String,
+        mac: String,
+        ver: u64,
+    },
     /// The golden's maintenance work becomes its next version / is thrown away.
     GoldenSave {
         name: String,
@@ -438,6 +444,12 @@ async fn handle(req: Req) -> Resp {
         },
         Req::DisklessForget { name, mac, games } => {
             r.err = golden::forget(&name, &mac, games).err()
+        }
+        Req::DisklessBase { name, mac, ver } => {
+            r.err = tokio::task::spawn_blocking(move || golden::put_base(&name, &mac, ver))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+                .err();
         }
         Req::GoldenSave { name } => {
             match tokio::task::spawn_blocking(move || golden::GOLDENS.save(&name))

@@ -98,7 +98,7 @@ fn autoexec_chains_the_menu() {
 /// "Boot menu on the PCs" off: no command line on the PC when the network or the server is silent — it tries again.
 #[test]
 fn autoexec_without_a_shell_when_the_pcs_have_no_menu() {
-    let s = super::autoexec(Ipv4Addr::new(10, 0, 0, 12), false, false);
+    let s = super::autoexec(&[Ipv4Addr::new(10, 0, 0, 12)], false, false);
     assert!(s.starts_with("#!ipxe\n:net\nisset ${net0/ip} && ifopen net0 || ifconf -c dhcp ||"));
     assert!(s.contains(
         "chain --autofree http://10.0.0.12/boot.ipxe?mac=${net0/mac}&ip=${net0/ip} ||\n"
@@ -113,8 +113,8 @@ fn autoexec_debug_screen() {
     let ip = Ipv4Addr::new(10, 0, 0, 12);
     for menu in [true, false] {
         let (off, on) = (
-            super::autoexec(ip, menu, false),
-            super::autoexec(ip, menu, true),
+            super::autoexec(&[ip], menu, false),
+            super::autoexec(&[ip], menu, true),
         );
         let card = on.find("|| echo NIC driver: NOT FOUND\n").unwrap();
         assert!(card < on.find("ifconf").unwrap(), "said before DHCP: {on}");
@@ -211,5 +211,28 @@ fn shim_extras_are_known() {
         "sb/snponly.efi",
     ] {
         assert!(!shim_extra(f), "{f}");
+    }
+}
+
+/// Two servers: the first one that answers says in which order this PC tries them, with the boot menu on or off. No
+/// shell because a server died.
+#[test]
+fn autoexec_asks_any_server_for_the_order() {
+    let two = [Ipv4Addr::new(10, 0, 0, 11), Ipv4Addr::new(10, 0, 0, 12)];
+    for (menu, opts) in [(true, "--autofree --replace "), (false, "--autofree ")] {
+        let s = super::autoexec(&two, menu, false);
+        let at = |ip: &str| {
+            s.find(&format!(
+                "chain --timeout 3000 {opts}http://{ip}/route.ipxe?"
+            ))
+            .unwrap()
+        };
+        assert!(at("10.0.0.11") < at("10.0.0.12"), "{s}");
+        assert!(s.is_ascii());
+        assert_eq!(
+            s.matches("shell").count(),
+            usize::from(menu),
+            "only for a PC with no network at all: {s}"
+        );
     }
 }

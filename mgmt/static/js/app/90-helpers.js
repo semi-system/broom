@@ -40,4 +40,12 @@ function dialog(title,text,value,multi){
 }
 const ask=(title,text,value,multi)=>dialog(title,text,value??'',multi);
 const sure=text=>dialog(_t('confirm','Confirm'),text);
+// The server asks for the password once more (428, auth.rs): a fresh handshake, good for five minutes.
+async function pwAgain(){const f=document.getElementById('dlg_input');if(!me.user)await loadMe();
+  f.type='password';let pw;
+  try{pw=await ask(_t('pw_again','Your password'),_t('pw_again_why','Servers are only added, removed or put in charge with the password of {0}. It counts for 5 minutes.',[me.user]),'');}
+  finally{f.type='text';f.value='';}
+  if(!pw)throw new Error(_t('pw_again_needed','nothing was changed: the password is needed'));
+  const h=await handshake(me.user,pw),r=await authPost('/api/password/again',{hs:h.hs,proof:h.proof});
+  if(!h.serverOk(r.server_proof))throw new Error(_t('the_server_could_not_prove_it_holds_this','the server could not prove it holds this account'));}
 

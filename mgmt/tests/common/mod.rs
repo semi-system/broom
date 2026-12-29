@@ -4,6 +4,7 @@
 #![allow(dead_code)] // every test file uses a different part
 
 pub mod clients;
+pub mod ws;
 
 use clients::Http;
 use std::path::{Path, PathBuf};
@@ -13,11 +14,36 @@ use std::time::{Duration, Instant};
 /// Server side of the veth pair (netns "srv") and the client side (the test's own netns).
 pub const SRV: &str = "10.99.0.1";
 pub const CLI: &str = "10.99.0.2";
+/// The second server of `two_servers` (netns "srv2").
+pub const SRV2: &str = "10.99.0.3";
+/// A third one (`third_server`, netns "srv3").
+pub const SRV3: &str = "10.99.0.6";
 pub const SRV_IF: &str = "srv0";
 pub const CLI_IF: &str = "cli0";
 pub const PASSWORD: &str = "integration-test";
 const BIN: &str = env!("CARGO_BIN_EXE_bootrom-mgmt");
 const INNER: &str = "BROOM_IT_INNER";
+
+/// The server's binary without its debug information: each server keeps a copy for its iSCSI daemon, and dozens of
+/// 300 MB ones do not fit into /tmp. Made once per build.
+fn bin() -> PathBuf {
+    let made = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let small = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bootrom-mgmt-small");
+    if made(&small) > made(Path::new(BIN)) {
+        return small;
+    }
+    // Not the process id: each test has a namespace of its own for those.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let new = small.with_extension(now.to_string());
+    let strip = Command::new("strip")
+        .args(["--strip-debug", "-o"])
+        .args([&new, Path::new(BIN)])
+        .status();
+    match strip.is_ok_and(|s| s.success()) && std::fs::rename(&new, &small).is_ok() {
+        true => small,
+        false => BIN.into(), // no binutils here
+    }
+}
 
 /// Run `body` as root in fresh user + network + mount + PID namespaces: ports 67/69/80/3260 bind without sudo, /run is
 /// a private tmpfs (no systemd, no host sockets or locks), and every process started inside (the server, its iSCSI
@@ -62,7 +88,7 @@ pub fn sandbox(test: &str, body: impl FnOnce()) {
     );
 }
 
-fn sh(script: &str) {
+pub fn sh(script: &str) {
     let st = Command::new("sh").args(["-ec", script]).status().unwrap();
     assert!(st.success(), "{script}");
 }
@@ -79,6 +105,41 @@ fn net_setup() {
          ip -n srv link set lo up
          ip -n srv addr add {SRV}/24 dev {SRV_IF}
          ip -n srv link set {SRV_IF} up"
+    ));
+}
+
+/// A second server (netns "srv2", SRV2) on the same LAN: the three cables end in a switch of their own (netns "sw"),
+/// so nothing on it is lost with a server. Before any server starts.
+pub fn two_servers() {
+    sh(&format!(
+        "ip link del {CLI_IF}
+         ip netns add srv2
+         ip netns add sw
+         ip -n sw link add lan type bridge
+         ip -n sw link set lan up
+         ip link add {CLI_IF} type veth peer name p1 netns sw
+         ip -n srv link add {SRV_IF} type veth peer name p2 netns sw
+         ip -n srv2 link add {SRV_IF} type veth peer name p3 netns sw
+         for p in p1 p2 p3; do ip -n sw link set $p master lan up; done
+         ip addr add {CLI}/24 dev {CLI_IF}
+         ip link set {CLI_IF} up
+         ip -n srv addr add {SRV}/24 dev {SRV_IF}
+         ip -n srv link set {SRV_IF} up
+         ip -n srv2 link set lo up
+         ip -n srv2 addr add {SRV2}/24 dev {SRV_IF}
+         ip -n srv2 link set {SRV_IF} up"
+    ));
+}
+
+/// A third one, after `two_servers`: its cable ends at p4 of the switch.
+pub fn third_server() {
+    sh(&format!(
+        "ip netns add srv3
+         ip -n srv3 link add {SRV_IF} type veth peer name p4 netns sw
+         ip -n sw link set p4 master lan up
+         ip -n srv3 link set lo up
+         ip -n srv3 addr add {SRV3}/24 dev {SRV_IF}
+         ip -n srv3 link set {SRV_IF} up"
     ));
 }
 
@@ -152,9 +213,22 @@ impl Drop for Home {
 pub struct Server {
     child: Child,
     home: PathBuf,
+    at: &'static str,
 }
 
 impl Server {
+    /// SIGSTOP: it hangs; SIGCONT: it goes on.
+    pub fn signal(&self, n: i32) {
+        let pid = self.child.id() as i32;
+        // SAFETY: a signal to the child this test started.
+        unsafe { libc::kill(pid, n) };
+        if n == libc::SIGSTOP {
+            // Its other threads run on until the one that got the signal stops them all.
+            // SAFETY: waits for that child to stop; no status is asked for.
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WUNTRACED) };
+        }
+    }
+
     /// Start and wait until the web answers.
     pub fn start(home: &Home) -> Server {
         Server::start_with(home, &[])
@@ -169,7 +243,7 @@ impl Server {
 
     /// Start without waiting (for runs that are expected to exit).
     pub fn spawn(home: &Home, args: &[&str]) -> Server {
-        Server::spawn_bin(home, std::path::Path::new(BIN), args, &[])
+        Server::spawn_bin(home, &bin(), args, &[])
     }
 
     /// Start and wait, from another copy of the binary (an update replaces its own file) and with extra environment.
@@ -190,6 +264,46 @@ impl Server {
         args: &[&str],
         envs: &[(&str, &str)],
     ) -> Server {
+        Server::spawn_at(SRV, home, bin, args, envs)
+    }
+
+    /// `start_bin`, as the second server (`two_servers`).
+    pub fn start_bin_second(home: &Home, bin: &std::path::Path, envs: &[(&str, &str)]) -> Server {
+        let s = Server::spawn_at(SRV2, home, bin, &[], envs);
+        s.wait_up();
+        s
+    }
+
+    /// Start and wait, as the second server (`two_servers`).
+    pub fn start_second(home: &Home) -> Server {
+        let s = Server::spawn_at(SRV2, home, &bin(), &[], &[]);
+        s.wait_up();
+        s
+    }
+
+    /// Start and wait, as the server at `at` (SRV, SRV2 or SRV3).
+    pub fn start_at(at: &'static str, home: &Home) -> Server {
+        let s = Server::spawn_at(at, home, &bin(), &[], &[]);
+        s.wait_up();
+        s
+    }
+
+    /// Start and wait: the server of namespace `net` ("srv", "srv2"), which has another address now.
+    pub fn start_moved(home: &Home, net: &str, at: &'static str) -> Server {
+        let first = if net == "srv" { SRV } else { SRV2 };
+        let mut s = Server::spawn_at(first, home, &bin(), &[], &[]);
+        s.at = at;
+        s.wait_up();
+        s
+    }
+
+    fn spawn_at(
+        at: &'static str,
+        home: &Home,
+        bin: &std::path::Path,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Server {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -202,8 +316,19 @@ impl Server {
         } else {
             &["--https-port", "0"]
         };
-        let child = Command::new("ip")
-            .args(["netns", "exec", "srv"])
+        let mut cmd = Command::new("ip");
+        if at == SRV {
+            cmd.args(["netns", "exec", "srv"]);
+        } else {
+            // Its own /run too: the iSCSI daemon's socket is there. The same one after a restart.
+            let run = home.0.join("run");
+            std::fs::create_dir_all(&run).unwrap();
+            let net = if at == SRV3 { "srv3" } else { "srv2" };
+            cmd.args(["netns", "exec", net, "sh", "-ec"])
+                .arg("mount --bind \"$0\" /run; exec \"$@\"")
+                .arg(run);
+        }
+        let child = cmd
             .arg(bin)
             .arg("--skip-preflight")
             .args(https)
@@ -220,6 +345,7 @@ impl Server {
         Server {
             child,
             home: home.0.clone(),
+            at,
         }
     }
 
@@ -231,8 +357,8 @@ impl Server {
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(30) {
             // A public path: with HTTPS on, the sign-in API is on https:// only.
-            if std::net::TcpStream::connect((SRV, 80)).is_ok()
-                && Http::new().get("/api/tls/port").status == 200
+            if std::net::TcpStream::connect((self.at, 80)).is_ok()
+                && Http::at(self.at).get("/api/tls/port").status == 200
             {
                 return;
             }
@@ -328,8 +454,23 @@ pub mod pw {
     pub fn sign_in(user: &str, pw: &str) -> Result<super::Http, u16> {
         sign_in_via(super::Http::new(), user, pw)
     }
-    /// The same through `h` (e.g. an HTTPS client).
-    pub fn sign_in_via(mut h: super::Http, user: &str, pw: &str) -> Result<super::Http, u16> {
+    /// The password again, for what asks for it: the status.
+    pub fn again(h: &super::Http, user: &str, pw: &str) -> u16 {
+        match prove(h, user, pw) {
+            Ok(p) => h.post("/api/password/again", &p.body).status,
+            Err(status) => status,
+        }
+    }
+
+    /// What a password gives after the server's hello.
+    struct Proof {
+        body: serde_json::Value,
+        client: [u8; 32],
+        server: [u8; 32],
+        t: String,
+    }
+
+    fn prove(h: &super::Http, user: &str, pw: &str) -> Result<Proof, u16> {
         let cnonce =
             hex(&Sha256::digest(format!("{user}{pw}{:?}", std::time::Instant::now()))[..16]);
         let r = h.post(
@@ -345,25 +486,33 @@ pub mod pw {
             a["iter"].as_u64().unwrap() as u32,
             a["snonce"].as_str().unwrap().to_string(),
         );
-        let (c, st, sv) = keys(pw, &salt, iter);
+        let (client, st, server) = keys(pw, &salt, iter);
         let t = format!("broom-login|{user}|{cnonce}|{snonce}");
-        let proof = hex(&x(&c, &mac(&st, t.as_bytes())));
-        let r = h.post(
-            "/api/auth/login",
-            &serde_json::json!({"hs": a["hs"], "proof": proof}),
-        );
+        let proof = hex(&x(&client, &mac(&st, t.as_bytes())));
+        Ok(Proof {
+            body: serde_json::json!({"hs": a["hs"], "proof": proof}),
+            client,
+            server,
+            t,
+        })
+    }
+
+    /// The same through `h` (e.g. an HTTPS client).
+    pub fn sign_in_via(mut h: super::Http, user: &str, pw: &str) -> Result<super::Http, u16> {
+        let p = prove(&h, user, pw)?;
+        let r = h.post("/api/auth/login", &p.body);
         if r.status != 200 {
             return Err(r.status);
         }
         assert_eq!(
             r.json()["server_proof"],
-            hex(&mac(&sv, t.as_bytes())),
+            hex(&mac(&p.server, p.t.as_bytes())),
             "the server proves it holds the account"
         );
         h.take_cookie(&r);
         h.sk = Some(mac(
-            &c,
-            [b"session|".as_slice(), t.as_bytes()].concat().as_slice(),
+            &p.client,
+            [b"session|".as_slice(), p.t.as_bytes()].concat().as_slice(),
         ));
         Ok(h)
     }

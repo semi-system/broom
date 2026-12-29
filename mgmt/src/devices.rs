@@ -134,6 +134,21 @@ pub(crate) fn ip_free(m: &Machine, leases: &[crate::db::Lease], now: i64) -> Res
     }
 }
 
+/// A PC's fixed IP must not be a Broom server's (`servers`: cluster::addresses). One it had before (`old`) passes, so
+/// that the rest of that machine can still be edited; DHCP does not hand it out.
+pub(crate) fn not_a_server(
+    m: &Machine,
+    old: Option<&Machine>,
+    servers: &[Ipv4Addr],
+) -> Result<(), String> {
+    match m.ip.as_deref().map(|ip| (ip, ip.parse())) {
+        Some((ip, Ok(a))) if servers.contains(&a) && old.is_none_or(|o| o.ip != m.ip) => {
+            Err(format!("IP {ip} is a Broom server's address"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Renaming a machine rebuilds its Windows base (the stage compares the name) → its license key is needed once more.
 /// `old` = the row before the change (None = new row). Another image does NOT re-arm: the machine may already keep a
 /// base of it (every image stays parked on the SSD), so the key would sit armed with nothing to fetch it — a new
@@ -230,7 +245,13 @@ async fn update(
     (m.mac, m.ip, m.hostname, m.grp, m.notes) = (b.mac, b.ip, b.hostname, b.grp, b.notes);
     m.image_id = b.image_id;
     validate(&mut m, &all).map_err(bad)?;
-    ip_free(&m, &st.db.leases().map_err(ise)?, crate::now_secs() as i64).map_err(bad)?;
+    ip_free(
+        &m,
+        &st.db.leases().map_err(ise)?,
+        crate::cluster::lease_now() as i64,
+    )
+    .map_err(bad)?;
+    not_a_server(&m, Some(&old), &crate::cluster::addresses(&*st.db)).map_err(bad)?;
     if let Some(i) = m.image_id {
         st.db
             .image(i)
@@ -403,6 +424,7 @@ async fn register_bulk(
     }
     let all = st.db.machines().map_err(ise)?;
     let leases = st.db.leases().map_err(ise)?;
+    let servers = crate::cluster::addresses(&*st.db);
     let taken: HashSet<String> = all
         .iter()
         .filter_map(|m| m.hostname.as_ref())
@@ -425,7 +447,10 @@ async fn register_bulk(
             .find(|l| l.mac.eq_ignore_ascii_case(mac))
             .and_then(|l| l.ip.clone())
             .or_else(|| st.pxe_ip.lock().get(&mac.to_lowercase()).cloned());
-        let ip = ip.filter(|ip| !all.iter().any(|m| m.ip.as_deref() == Some(ip)));
+        let ip = ip.filter(|ip| {
+            !all.iter().any(|m| m.ip.as_deref() == Some(ip))
+                && !ip.parse().is_ok_and(|a| servers.contains(&a))
+        });
         st.db
             .add_machine(mac, ip.as_deref(), Some(&host))
             .map_err(bad)?;
@@ -646,10 +671,19 @@ async fn import_csv(
     let text = String::from_utf8_lossy(&text);
     let (existing, images) = (st.db.machines().map_err(ise)?, st.db.images().map_err(ise)?);
     let (writes, keys) = plan_import(&text, &existing, &images).map_err(|e| bad(e.join("\n")))?;
-    let (leases, now) = (st.db.leases().map_err(ise)?, crate::now_secs() as i64);
+    let (leases, now) = (
+        st.db.leases().map_err(ise)?,
+        crate::cluster::lease_now() as i64,
+    );
+    let servers = crate::cluster::addresses(&*st.db);
     let held: Vec<String> = writes
         .iter()
-        .filter_map(|m| ip_free(m, &leases, now).err())
+        .filter_map(|m| {
+            let old = existing.iter().find(|x| x.id == m.id);
+            ip_free(m, &leases, now)
+                .and_then(|()| not_a_server(m, old, &servers))
+                .err()
+        })
         .collect();
     if !held.is_empty() {
         return Err(bad(held.join("\n")));
@@ -735,7 +769,7 @@ async fn detail(
         "machine": m,
         "license_key": license_key,
         "image": image,
-        "lease": lease.map(|l| serde_json::json!({"ip": l.ip, "expires_in": l.expires - crate::now_secs() as i64})),
+        "lease": lease.map(|l| serde_json::json!({"ip": l.ip, "expires_in": l.expires - crate::cluster::lease_now() as i64})),
         "hwids": hw,
         "drivers": got,
         "agent_key": crate::agentauth::info(&st, &m.mac),

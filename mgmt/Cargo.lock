@@ -150,6 +150,7 @@ dependencies = [
  "pbkdf2",
  "rcgen",
  "rusqlite",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2",

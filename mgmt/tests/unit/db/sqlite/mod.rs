@@ -107,7 +107,7 @@ fn db_files_owner_only() {
     std::fs::write(&p, b"").unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap(); // an older install
     let db = Sqlite::open(&p).unwrap();
-    db.set_config("x", "y").unwrap();
+    db.set_config("test:x", "y").unwrap();
     for f in [p.clone(), format!("{p}-wal")] {
         assert_eq!(
             std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
@@ -141,7 +141,7 @@ fn images_machines_leases() {
             .collect::<Vec<_>>(),
         vec![b]
     );
-    db.set_published(a, "boot", "h1").unwrap();
+    db.set_published(a, "boot", "h1", false).unwrap();
     db.set_cache_mode(a, "zram").unwrap();
     db.set_active_version(a, Some("v2")).unwrap();
     let ia = db.image_by_name("a").unwrap().unwrap();
@@ -301,10 +301,13 @@ fn images_machines_leases() {
     db.delete_lease("m1").unwrap();
     assert!(db.leases().unwrap().is_empty());
 
-    db.set_config("k", "v1").unwrap();
-    db.set_config("k", "v2").unwrap();
+    db.set_config("test:k", "v1").unwrap();
+    db.set_config("test:k", "v2").unwrap();
     assert_eq!(
-        (db.get_config("k", ""), db.get_config("missing", "d")),
+        (
+            db.get_config("test:k", ""),
+            db.get_config("test:missing", "d")
+        ),
         ("v2".into(), "d".into())
     );
 }
@@ -430,7 +433,7 @@ fn json_edits_are_atomic() {
             let db = db.clone();
             std::thread::spawn(move || {
                 for i in 0..25 {
-                    super::super::edit_json(&*db, "list", |v: &mut Vec<String>| {
+                    crate::db::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
                         v.push(format!("{t}-{i}"));
                         Ok::<(), String>(())
                     })
@@ -443,18 +446,18 @@ fn json_edits_are_atomic() {
     for t in threads {
         t.join().unwrap();
     }
-    let v: Vec<String> = serde_json::from_str(&db.get_config("list", "[]")).unwrap();
+    let v: Vec<String> = serde_json::from_str(&db.get_config("test:list", "[]")).unwrap();
     assert_eq!(v.len(), 200, "no edit lost");
-    let r = super::super::edit_json(&*db, "list", |v: &mut Vec<String>| {
+    let r = crate::db::edit_json(&*db, "test:list", |v: &mut Vec<String>| {
         v.clear();
         Err::<(), _>("refused")
     })
     .unwrap();
     assert_eq!(r, Err("refused"));
-    let v: Vec<String> = serde_json::from_str(&db.get_config("list", "[]")).unwrap();
+    let v: Vec<String> = serde_json::from_str(&db.get_config("test:list", "[]")).unwrap();
     assert_eq!(v.len(), 200, "a refused edit writes nothing");
-    db.set_config("broken", "not json").unwrap();
-    let r = super::super::edit_json(&*db, "broken", |v: &mut Vec<String>| {
+    db.set_config("test:broken", "not json").unwrap();
+    let r = crate::db::edit_json(&*db, "test:broken", |v: &mut Vec<String>| {
         v.push("x".into());
         Ok::<(), String>(())
     });
@@ -463,7 +466,7 @@ fn json_edits_are_atomic() {
         "an unreadable value is an error, not an empty list"
     );
     assert_eq!(
-        db.get_config("broken", ""),
+        db.get_config("test:broken", ""),
         "not json",
         "and stays as it was"
     );
@@ -499,4 +502,59 @@ fn sessions() {
         .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
         .unwrap();
     assert_eq!(left, 1, "the expired s1 dropped");
+}
+
+/// A key nobody declared (db/keys.rs) would be copied to no server, or to the wrong ones: found by any debug run.
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "db/keys.rs")]
+fn undeclared_key_is_refused() {
+    let _ = Sqlite::open(":memory:")
+        .unwrap()
+        .get_config("not_declared", "");
+}
+
+/// In a cluster every change is on the disk before it is answered, also after a lease, which does not wait for it.
+#[test]
+fn a_server_in_a_cluster_waits_for_its_disk() {
+    use crate::db::Lease;
+    let p = std::env::temp_dir().join(format!("broom-sync-{}.db", std::process::id()));
+    let gone = || {
+        for s in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{s}", p.display()));
+        }
+    };
+    gone();
+    let open = || Sqlite::open(&p.to_string_lossy()).unwrap();
+    let sync = |d: &Sqlite| -> i64 {
+        d.c()
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap()
+    };
+    let lease = |d: &Sqlite| {
+        d.put_lease(&Lease {
+            mac: "aa:aa:aa:aa:aa:01".into(),
+            ip: None,
+            hostname: None,
+            expires: 5,
+        })
+        .unwrap()
+    };
+    let (normal, full) = (1, 2);
+    let d = open();
+    lease(&d);
+    assert_eq!(sync(&d), normal, "a server alone, as ever");
+    for mode in [Mode::Leads, Mode::Follows] {
+        d.set_mode(mode).unwrap();
+        assert_eq!(sync(&d), full);
+        lease(&d);
+        assert_eq!(sync(&d), full);
+    }
+    drop(d);
+    let d = open();
+    assert_eq!(sync(&d), full, "after a restart");
+    d.set_mode(Mode::Alone).unwrap();
+    assert_eq!(sync(&d), normal);
+    drop(d);
+    gone();
 }

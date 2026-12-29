@@ -98,6 +98,16 @@ fn linux_client_boots() {
             format!("http://{SRV}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}")
         );
 
+        // One server: /route.ipxe (asked for only with several) leads to the same menu, on the server it came from.
+        let route = Http::new().get(&format!("/route.ipxe?mac={MAC_S}&ip={ip}"));
+        assert_eq!(
+            (route.status, route.text().as_str()),
+            (
+                200,
+                "#!ipxe\nchain --autofree --replace /boot.ipxe?mac=${net0/mac}&ip=${net0/ip}\n"
+            )
+        );
+
         // 4. Boot menu (no login needed) → default image ubu → its boot script.
         let anon = Http::new();
         let menu = anon.get(&format!("/boot.ipxe?mac={MAC_S}&ip={ip}")).text();
@@ -213,13 +223,13 @@ fn linux_client_boots() {
             asked("ubu")
         );
         let menu = menu_now();
-        assert!(menu.contains("chain /boot/start?image=ubu&"), "{menu}");
+        assert!(menu.contains("/boot/start?image=ubu&mac="), "{menu}");
         for gone in ["choose", "menu ", "item ", "shell", "capture"] {
             assert!(!menu.contains(gone), "no choice on the PC ({gone}): {menu}");
         }
         assert!(asked("ubu").contains("kernel "), "what it was handed");
         assert!(
-            !asked("other").contains("kernel ") && asked("other").contains("/boot.ipxe?"),
+            !asked("other").contains("kernel ") && asked("other").ends_with("\nexit 1\n"),
             "another entry asked for by hand: refused, back to the server's choice"
         );
         let cap = anon
@@ -245,12 +255,12 @@ fn linux_client_boots() {
             "{sh}"
         );
         assert!(
-            menu_now().contains("chain /boot/start?image=ubu&"),
+            menu_now().contains("/boot/start?image=ubu&mac="),
             "that start only"
         );
         assert_eq!(next(&h, json!("capture")), 200);
         assert_eq!(next(&h, serde_json::Value::Null), 200, "taken back");
-        assert!(menu_now().contains("chain /boot/start?image=ubu&"));
+        assert!(menu_now().contains("/boot/start?image=ubu&mac="));
         assert_eq!(next(&h, json!("capture")), 200);
         let cap = menu_now();
         assert!(

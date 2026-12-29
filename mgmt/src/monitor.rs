@@ -9,6 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+use crate::cluster::pcs::{self, Pc};
 use crate::db::Machine;
 use crate::{SharedState, wol};
 
@@ -21,12 +22,10 @@ pub fn routes() -> Router<SharedState> {
 /// A machine that chose from its boot menu this long ago and is not up yet counts as booting.
 const BOOTING_S: u64 = 300;
 
-/// Machine `mac` network-booted in the last few minutes (it may not answer yet, but it is not off).
-pub(crate) fn booting(st: &SharedState, mac: &str) -> bool {
-    st.pxe_seen
-        .lock()
-        .get(&mac.to_lowercase())
-        .is_some_and(|t| crate::now_secs().saturating_sub(*t) <= BOOTING_S)
+/// This machine network-booted in the last few minutes (it may not answer yet, but it is not off).
+pub(crate) fn booting(p: &Pc) -> bool {
+    p.pxe
+        .is_some_and(|t| crate::now_secs().saturating_sub(t) <= BOOTING_S)
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -106,8 +105,12 @@ async fn status(State(st): State<SharedState>) -> Json<Vec<MachineStatus>> {
             .or_insert((ip, host, false));
     }
 
+    // What this server and the others of its cluster know of each now.
+    let mut live = pcs::all(&st);
+
     // 3. Seen PXE-booting (boot menu choice) — how new machines show up when the LAN's own DHCP serves them.
-    let seen = st.pxe_ip.lock().clone();
+    let seen = live.iter();
+    let seen = seen.filter_map(|(mac, p)| Some((mac.clone(), p.ip.clone()?)));
     for (mac, ip) in seen {
         map.entry(mac)
             .and_modify(|e| {
@@ -130,9 +133,10 @@ async fn status(State(st): State<SharedState>) -> Json<Vec<MachineStatus>> {
     // At most 32 pings at once: each holds a blocking thread up to PING_WAIT, and the list can hold many machines (it
     // also shows every MAC seen PXE-booting) — they must not crowd out logins and jobs on the blocking pool. Each IP
     // once, however many MACs list it.
+    let agent = |mac: &String| live.get(mac).is_some_and(|p| p.agent.is_some());
     let ips: std::collections::HashSet<String> = entries
         .iter()
-        .filter(|e| !crate::vnc::connected(&e.0))
+        .filter(|e| !agent(&e.0))
         .filter_map(|e| e.1.clone())
         .collect();
     let mut set = tokio::task::JoinSet::new();
@@ -159,16 +163,14 @@ async fn status(State(st): State<SharedState>) -> Json<Vec<MachineStatus>> {
     // Online = its agent is connected, or (no agent) it answered a ping.
     let online: Vec<bool> = entries
         .iter()
-        .map(|e| crate::vnc::connected(&e.0) || e.1.as_ref().is_some_and(|ip| up.contains(ip)))
+        .map(|e| agent(&e.0) || e.1.as_ref().is_some_and(|ip| up.contains(ip)))
         .collect();
-    let not_reset = st.not_reset.lock().clone();
-    let ssd_low = st.ssd_low.lock().clone();
-    let pxe = st.pxe_seen.lock().clone();
     let mut out: Vec<MachineStatus> = entries
         .into_iter()
         .zip(online)
         .map(|((mac, ip, hostname, registered), online)| {
             let m = rows.remove(&mac);
+            let p = live.remove(&mac).unwrap_or_default();
             MachineStatus {
                 id: m.as_ref().map(|m| m.id),
                 license_tail: m.as_ref().and_then(|m| m.license_tail.clone()),
@@ -178,18 +180,15 @@ async fn status(State(st): State<SharedState>) -> Json<Vec<MachineStatus>> {
                 image_id: m.as_ref().and_then(|m| m.image_id),
                 base_image: m.as_ref().and_then(|m| m.base_image),
                 notes: m.and_then(|m| m.notes),
-                not_reset: not_reset.get(&mac).copied(),
-                ssd_low: ssd_low.get(&mac).copied(),
-                remote: crate::vnc::connected(&mac),
-                metrics: crate::metrics::get(&mac),
-                traffic: ip.as_deref().and_then(crate::sysmon::traffic),
-                agent_since: crate::vnc::since(&mac),
+                not_reset: p.not_reset,
+                ssd_low: p.ssd_low,
+                remote: p.agent.is_some(),
+                traffic: ip.as_deref().and_then(pcs::traffic),
+                agent_since: p.agent.as_ref().map(|a| a.since),
                 dns_blocked: ip.as_deref().and_then(crate::dns::blocked),
                 power: crate::power::pending(&mac),
-                booting: !online
-                    && pxe
-                        .get(&mac)
-                        .is_some_and(|t| crate::now_secs().saturating_sub(*t) <= BOOTING_S),
+                booting: !online && booting(&p),
+                metrics: p.metrics,
                 mac,
                 ip,
                 hostname,

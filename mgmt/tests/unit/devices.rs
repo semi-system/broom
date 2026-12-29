@@ -169,3 +169,21 @@ fn csv_parse_and_import_plan() {
         plan_import("hostname\nPC9\n", &existing, &[]).unwrap_err()[0].contains("\"mac\" column")
     );
 }
+
+#[test]
+fn a_servers_address_is_no_pcs() {
+    let servers: Vec<Ipv4Addr> = ["10.0.0.11", "10.0.0.12"]
+        .map(|a| a.parse().unwrap())
+        .into();
+    let pc = |ip| m(1, "aa:00:00:00:00:01", Some("PC01"), ip);
+    let e = not_a_server(&pc(Some("10.0.0.12")), None, &servers).unwrap_err();
+    assert!(e.contains("10.0.0.12 is a Broom server's"), "{e}");
+    let was = pc(Some("10.0.0.51"));
+    assert!(not_a_server(&pc(Some("10.0.0.11")), Some(&was), &servers).is_err());
+    for ip in [None, Some("10.0.0.13")] {
+        not_a_server(&pc(ip), None, &servers).unwrap();
+    }
+    // It had it before that server came: its other fields can still be edited.
+    let same = pc(Some("10.0.0.12"));
+    not_a_server(&same, Some(&same), &servers).unwrap();
+}

@@ -161,17 +161,17 @@ async fn set(
     // Now to every connected machine it concerns (removing a setting changes nothing until Windows' own choice
     // returns at its next boot).
     let s = settings(&st);
-    let mut sent = 0;
+    let mut to = Vec::new();
     for m in all.iter().filter(|m| {
         macs.contains(&m.mac.to_lowercase())
             || group.is_some_and(|g| m.grp.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(g)))
     }) {
-        if let Some(x) = effective(&s, m)
-            && crate::vnc::command(&m.mac, &command(x))
-        {
-            sent += 1;
+        if let Some(x) = effective(&s, m) {
+            to.push((m.mac.clone(), command(x)));
         }
     }
+    let sent = crate::cluster::pcs::command(to).await;
+    let sent = sent.iter().filter(|r| r.is_ok()).count();
     tracing::info!(
         "display: {} for {} → sent to {sent} connected machine(s)",
         mode.map(fmt_mode).unwrap_or_else(|| "none".into()),

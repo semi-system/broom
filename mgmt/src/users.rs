@@ -157,7 +157,8 @@ fn no_owner(v: &[User]) -> bool {
     !v.iter().any(|u| u.role == Role::Owner)
 }
 
-/// POST /api/users {name, role, cred?} — add an account, or change one's role / password.
+/// POST /api/users {name, role, cred?} — add an account, or change one's role / password. An owner's: shortly after
+/// giving the password (428).
 #[utoipa::path(post, path = "/api/users", tag = "Accounts", request_body = SetBody, responses((status = 200, body = serde_json::Value), (status = 400, description = "The reason, for the admin", body = String, content_type = "text/plain")))]
 async fn set(
     State(st): State<SharedState>,
@@ -176,6 +177,11 @@ async fn set(
         return Err(bad(format!(
             "no role {r} — make it first (Roles, on this page)"
         )));
+    }
+    // An owner's account made or taken over at a browser that was left signed in would be a way round that question.
+    let owner = |u: &User| u.name == name && u.role == Role::Owner;
+    if b.role == Role::Owner || users(&st).iter().any(owner) {
+        crate::auth::just_given(&headers)?;
     }
     let new_pw = b.cred.is_some();
     // Here it would end the caller's own session too; Change password checks the current one and keeps the session.

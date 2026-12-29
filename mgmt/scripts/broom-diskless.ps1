@@ -300,9 +300,27 @@ function Text($url) {
   $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 $url
   if ($r.Content -is [byte[]]) { [Text.Encoding]::ASCII.GetString($r.Content) } else { [string]$r.Content }
 }
-$info = $null
+# The servers to ask: the one this disk comes from (its iSCSI connection; in the maintenance VM the server is the
+# gateway), then the one the golden was installed from. With several servers a machine runs from any of them, also while
+# the others are off.
+function Servers {
+  $l = @()
+  try { $l += @(Get-NetTCPConnection -RemotePort 3260 -State Established -ErrorAction Stop | ForEach-Object { $_.RemoteAddress }) } catch { }
+  if (-not $l.Count) { try { $l += @(Get-IscsiConnection -ErrorAction Stop | ForEach-Object { $_.TargetAddress }) } catch { } }
+  try { if (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Where-Object { $_.IPAddress -like '10.0.2.*' }) { $l += '10.0.2.2' } } catch { }
+  $l += $srv
+  $l | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' } | Select-Object -Unique
+}
+$info = $null; $other = $null
 for ($i = 0; $i -lt 30 -and -not $info; $i++) {
-  try { $info = Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 "http://$srv/api/diskless/client" } catch { Start-Sleep -Seconds 2 }
+  foreach ($s in @(Servers)) {
+    try { $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 "http://$s/api/diskless/client?v=2" } catch { continue }
+    if (-not $r.role) { continue }
+    if ($r.role -ne 'none') { $info = $r; $srv = $s; break }
+    if (-not $other) { $other = @{ info = $r; srv = $s } }
+  }
+  if (-not $info -and $other) { $info = $other.info; $srv = $other.srv }
+  if (-not $info) { Start-Sleep -Seconds 2 }
 }
 if (-not $info) { step "server $srv not reachable - nothing to do"; exit }
 
@@ -319,7 +337,12 @@ if ($me -eq $dst) {
   } catch { step "server's version of this script not fetched ($_) - running the golden's copy" }
 }
 
-step ("role {0}, golden {1} g{2}, first boot: {3}, name: {4}" -f $info.role, $info.golden, $info.ver, $info.first, $info.host)
+# This version is kept: in the golden, or in this machine's base. It starts a machine also when the server the golden was
+# installed from is off, which a copy of before several servers cannot.
+if ($me -eq $run -and ($info.role -eq 'maintenance' -or $info.first)) {
+  try { [IO.File]::WriteAllText($dst, [IO.File]::ReadAllText($run), [Text.Encoding]::ASCII) } catch { step "script not kept: $_" }
+}
+step ("server {5}: role {0}, golden {1} g{2}, first boot: {3}, name: {4}" -f $info.role, $info.golden, $info.ver, $info.first, $info.host, $srv)
 # The LAN's router: when the server is on this machine's subnet, its boot gave Windows no gateway (Windows would send
 # its whole disk through the router otherwise), so the default route is added now that the disk is connected - on the
 # network card that reaches the server, for this boot only (not kept in the base or the golden).

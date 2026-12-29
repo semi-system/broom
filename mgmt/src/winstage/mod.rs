@@ -233,8 +233,7 @@ pub fn publish(
         match crate::goldenram::set_ram(st, name, true) {
             Ok(()) => cache = "RAM",
             Err(e) => {
-                tracing::warn!("image {name}: golden not loaded into RAM ({e}) → cache_mode=disk");
-                let _ = st.db.set_cache_mode(id, "disk");
+                crate::publish::ram_refused(st, id, name, &e);
                 cache = "disk (RAM refused: see the log)";
             }
         }
@@ -246,7 +245,7 @@ pub fn publish(
     std::fs::write(&sum_file, &hash).map_err(|e| format!("golden.sha256: {e}"))?;
     let bs = boot_script(name, &hash);
     let before = st.db.image(id)?;
-    st.db.set_published(id, &bs, &hash)?;
+    st.db.set_published(id, &bs, &hash, false)?;
     // A new golden → every machine booting it rebuilds its base, which needs the license key once more.
     if let Some(img) = before.filter(|i| i.hash.as_deref() != Some(hash.as_str())) {
         rearm_for_image(st, &img);

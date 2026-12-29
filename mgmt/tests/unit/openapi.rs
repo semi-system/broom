@@ -118,7 +118,7 @@ const NOT_API: &[&str] = &[
 ];
 
 /// Every `.route("…")` of the server's source.
-fn routed_paths() -> std::collections::BTreeSet<String> {
+pub(crate) fn routed_paths() -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for e in std::fs::read_dir(dir).unwrap().flatten() {

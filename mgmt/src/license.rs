@@ -85,11 +85,9 @@ async fn booted(
     let Some(mac) = mac_at(&st, &ip) else {
         return StatusCode::NO_CONTENT;
     };
-    let recent = st
-        .pxe_seen
-        .lock()
-        .get(&mac)
-        .is_some_and(|t| now.saturating_sub(*t) <= BOOT_WINDOW_S);
+    // It may have started from another server.
+    let start = crate::cluster::pcs::all(&st).get(&mac).and_then(|p| p.pxe);
+    let recent = start.is_some_and(|t| now.saturating_sub(t) <= BOOT_WINDOW_S);
     if !recent {
         let name = crate::machines::by_mac(&st, &mac)
             .ok()

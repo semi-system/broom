@@ -88,14 +88,21 @@ fn load(name: &str, server: Ipv4Addr) -> Result<Cow<'static, [u8]>, String> {
         "undionly.kpxe" => Ok(Cow::Borrowed(crate::boot::undionly_kpxe())),
         "sb/snponly-shim.efi" => Ok(Cow::Borrowed(crate::boot::sb_shim_efi())),
         "sb/snponly.efi" => Ok(Cow::Borrowed(crate::boot::sb_ipxe_efi())),
-        "autoexec.ipxe" | "sb/autoexec.ipxe" => Ok(Cow::Owned(
-            autoexec(
-                server,
-                !crate::boot::pc_menu_off(),
-                crate::boot::boot_debug_on(),
-            )
-            .into_bytes(),
-        )),
+        "autoexec.ipxe" | "sb/autoexec.ipxe" => {
+            let servers = if crate::boot::servers().len() < 2 {
+                vec![server]
+            } else {
+                crate::boot::me_first()
+            };
+            Ok(Cow::Owned(
+                autoexec(
+                    &servers,
+                    !crate::boot::pc_menu_off(),
+                    crate::boot::boot_debug_on(),
+                )
+                .into_bytes(),
+            ))
+        }
         other => Err(format!(
             "TFTP serves only the iPXE binaries (asked {other:?}); other files go over HTTP"
         )),
@@ -125,8 +132,10 @@ fn shim_extra(name: &str) -> bool {
 /// "Boot menu on the PCs" off (`menu` false): no shell either when the network or the server does not answer — said
 /// on the screen, then tried again, for as long as it takes; a boot that failed further on comes back here too. (The
 /// legacy BIOS build's embedded bios.ipxe still ends in a shell when it cannot fetch this script.)
+/// `servers`: more than one → any of them tells the PC in which order it tries them (boot::ROUTE), and no answer from
+/// all of them is waited out, with the boot menu too.
 /// `debug` (Settings, off by default): the PC also says what it found, see boot::NIC_STATUS.
-fn autoexec(server: Ipv4Addr, menu: bool, debug: bool) -> String {
+fn autoexec(servers: &[Ipv4Addr], menu: bool, debug: bool) -> String {
     // The card is looked at before DHCP too: without one the script never gets past that line.
     let (card, nic) = if debug {
         (
@@ -136,21 +145,36 @@ fn autoexec(server: Ipv4Addr, menu: bool, debug: bool) -> String {
     } else {
         ("", String::new())
     };
+    // One server: its menu, at the address this script came from. Several: the PC's order first.
+    let one = match servers {
+        [s] => Some(format!(
+            "http://{s}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}}"
+        )),
+        _ => None,
+    };
     if !menu {
+        let chain = match &one {
+            Some(url) => format!("chain --autofree {url}"),
+            None => crate::boot::chains(servers, crate::boot::ROUTE, "--autofree "),
+        };
         return format!(
             "#!ipxe\n\
              :net\n\
              {card}isset ${{net0/ip}} && ifopen net0 || ifconf -c dhcp || ifconf -c dhcp || goto wait\n\
-             {nic}chain --autofree http://{server}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}} ||\n\
+             {nic}{chain} ||\n\
              :wait\n\
              echo Broom: nothing booted (no answer from the network or the server) - trying again\n\
              sleep 5 ||\n\
              goto net\n"
         );
     }
+    let chain = match &one {
+        Some(url) => format!("chain {url} || shell\n"),
+        None => crate::boot::ask(servers, crate::boot::ROUTE, ""),
+    };
     format!(
         "#!ipxe\n{card}isset ${{net0/ip}} && ifopen net0 || ifconf -c dhcp || ifconf -c dhcp || shell\n\
-         {nic}chain http://{server}/boot.ipxe?mac=${{net0/mac}}&ip=${{net0/ip}} || shell\n"
+         {nic}{chain}"
     )
 }
 

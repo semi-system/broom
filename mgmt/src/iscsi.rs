@@ -165,6 +165,16 @@ pub fn diskless_forget(name: &str, mac: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// What was copied into machine `mac`'s folder is its base layer on version `ver` of golden `name`.
+pub fn diskless_base(name: &str, mac: &str, ver: u64) -> Result<(), String> {
+    call(&Req::DisklessBase {
+        name: name.into(),
+        mac: mac.into(),
+        ver,
+    })
+    .map(|_| ())
+}
+
 /// Delete machine `mac`'s own copy (its layer) of games disk `name`.
 pub fn diskless_games_forget(name: &str, mac: &str) -> Result<(), String> {
     call(&Req::DisklessForget {
@@ -305,6 +315,12 @@ fn daemon_log_tail() -> String {
 }
 
 fn start_daemon() -> Result<(), String> {
+    // Two that need it at the same moment: one starts it, the other finds it running.
+    static STARTING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _one = STARTING.lock();
+    if call(&Req::Version).is_ok() {
+        return Ok(());
+    }
     let exe = daemon_exe()?;
     let state = crate::home().join("iscsid-targets.json");
     let args = ["iscsid", "--state", &state.to_string_lossy()].map(String::from);

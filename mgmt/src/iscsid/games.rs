@@ -125,7 +125,7 @@ pub fn fs_space(p: &Path) -> Option<(u64, u64)> {
 }
 
 /// The file system holding `dir` has less than `pct` % free.
-fn short(dir: &Path, pct: u8) -> bool {
+pub(crate) fn short(dir: &Path, pct: u8) -> bool {
     fs_space(dir)
         .is_some_and(|(free, size)| size > 0 && (free as u128) * 100 < (size as u128) * pct as u128)
 }
@@ -158,6 +158,8 @@ struct Layer {
 
 struct State {
     cfg: Config,
+    /// The file as it was opened: kept open, so that another one under the same name is seen to be another.
+    file: std::fs::File,
     lun: Arc<Lun>,
     dir: PathBuf,
     /// games.img holds gens up to this one.
@@ -198,6 +200,16 @@ fn layer_dir(dir: &Path, ver: u64) -> PathBuf {
 fn open_layer(dir: &Path, ver: u64, size: u64) -> Result<Overlay, String> {
     let d = layer_dir(dir, ver);
     Overlay::open(&d.join("ovl"), &d.join("blocks"), size)
+}
+
+/// `path` is still the file `f`: files are exchanged while nobody serves them (cluster/files.rs), or should be.
+fn same_file(f: &std::fs::File, path: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+    match (f.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => id(a) == id(b),
+        _ => false,
+    }
 }
 
 fn open_lun(cfg: &Config) -> Result<Arc<Lun>, String> {
@@ -463,7 +475,7 @@ impl Registry {
         let name = cfg.name.clone();
         self.with(|d| -> Result<(), String> {
             match d.get_mut(&name) {
-                Some(s) if s.cfg.path == cfg.path => {
+                Some(s) if s.cfg.path == cfg.path && same_file(&s.file, &cfg.path) => {
                     if s.lun.size != size {
                         if s.update_users > 0 {
                             return Err(
@@ -478,13 +490,25 @@ impl Registry {
                     if !s.cfg.ram {
                         to_file(s)?;
                     }
+                    // Versions another server saved, copied here since (mgmt, cluster/files.rs).
+                    while s.update_users == 0 && layer_dir(&dir, s.ver + 1).is_dir() {
+                        let ov = Arc::new(open_layer(&dir, s.ver + 1, size)?);
+                        s.ver += 1;
+                        s.layers.push(Layer { ver: s.ver, ov });
+                        s.update = None;
+                        s.old_idle = Instant::now();
+                        tracing::info!("{} {name}: version g{} ready (a copy)", self.what, s.ver);
+                    }
                 }
                 _ => {
                     let lun = open_lun(&cfg)?;
                     let (base_ver, layers) = load(&dir, size)?;
                     let ver = layers.last().map_or(base_ver, |l| l.ver);
+                    let file =
+                        std::fs::File::open(&cfg.path).map_err(|e| format!("{}: {e}", cfg.path))?;
                     let s = State {
                         cfg,
+                        file,
                         lun,
                         dir: dir.clone(),
                         base_ver,
@@ -757,7 +781,7 @@ impl Registry {
                 return Err(format!("g{g} is in use by a machine"));
             }
             if let Some(k) = s.cfg.keep_from.filter(|k| *k < t) {
-                return Err(format!("g{k} is held for a group"));
+                return Err(format!("g{k} is held for a group or another server"));
             }
             s.merging = Some(t);
             Ok((t, (first.ver, first.ov.clone()), s.base_ver))
@@ -774,11 +798,21 @@ impl Registry {
         target: u64,
         layers: Vec<(u64, Arc<Overlay>)>,
     ) -> Result<(), String> {
-        let Some((path, dir)) =
-            self.with(|d| d.get(name).map(|s| (s.cfg.path.clone(), s.dir.clone())))
-        else {
+        let Some((path, dir, same)) = self.with(|d| {
+            d.get_mut(name).map(|s| {
+                let same = same_file(&s.file, &s.cfg.path);
+                if !same {
+                    s.merging = None;
+                }
+                (s.cfg.path.clone(), s.dir.clone(), same)
+            })
+        }) else {
             return Err("not served".into());
         };
+        if !same {
+            // These layers are not of the file that lies there now.
+            return Err(format!("{path} is another file now"));
+        }
         let what = self.what;
         let marker = dir.join("merging");
         let r = (|| -> Result<(), String> {

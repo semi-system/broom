@@ -64,6 +64,7 @@ assets!(
     "static/page-benchmark.html",
     "static/page-remote.html",
     "static/page-server.html",
+    "static/page-servers.html",
     "static/page-games.html",
     "static/page-diskless.html",
     "static/page-maintenance.html",

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// A reading older than this is hidden (the agent sends one about every 15 s).
 const STALE: u64 = 60;
 
-#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, utoipa::ToSchema)]
 #[schema(as = MetricsDisk)]
 pub struct Disk {
     pub name: String,
@@ -32,7 +32,7 @@ pub struct Disk {
     pub predict_fail: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, utoipa::ToSchema)]
 pub struct Metrics {
     pub cpu: u8,
     pub ram: u8,
@@ -61,12 +61,14 @@ pub fn store(mac: &str, json: &str) {
     }
 }
 
-/// The machine's newest reading, if recent enough.
-pub fn get(mac: &str) -> Option<Metrics> {
+/// Every machine's newest reading, if recent enough.
+pub fn all() -> Vec<(String, Metrics)> {
     let g = METRICS.lock();
-    g.get(&mac.to_lowercase())
-        .filter(|m| now().saturating_sub(m.at) <= STALE)
-        .cloned()
+    let fresh = |m: &Metrics| now().saturating_sub(m.at) <= STALE;
+    g.iter()
+        .filter(|(_, m)| fresh(m))
+        .map(|(mac, m)| (mac.clone(), m.clone()))
+        .collect()
 }
 
 /// The machine is gone (deleted).
