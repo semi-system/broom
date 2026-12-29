@@ -1,10 +1,10 @@
 openapi: 3.0.3
 info:
   title: Broom Management API
-  version: 2.0.0-draft.2
+  version: 2.0.0-draft.3
   description: |
     The public Health operation is available on the running management server.
-    Machines operations are a design draft.
+    Machines operations and API key management are design drafts.
     Enable the v2 Swagger UI with BROOM_V2_DOCS=1, restart the management
     service, and sign in to open /v2/docs.
     Existing v1 clients keep their original unversioned URLs.
@@ -25,6 +25,12 @@ tags:
       url: https://broom.hainth.edu.vn/api/v2/health.html
   - name: Machines
     description: Draft operations for managing registered machines and their configured network identity.
+  - name: API Keys
+    description: Draft operations for issuing, inspecting, and revoking API keys. An Owner session is required.
+    externalDocs:
+      url: https://broom.hainth.edu.vn/api/v2/api-keys.html
+  - name: API Key Roles
+    description: Draft operations for managing reusable API key grants. An Owner session is required.
 paths:
   /api/v2/health:
     get:
@@ -78,8 +84,13 @@ paths:
         Results are ordered by increasing ID. Omit after on the first request.
         Pass nextAfter as after on the next request until nextAfter is null.
         Each page reads the current inventory. Changes between requests may
-        affect later pages.
+        affect later pages. An API key requires machines:read and must allow
+        the request's source IP. Invalid Bearer credentials do not fall back
+        to a browser session.
       x-broom-access: any
+      security:
+        - session: []
+        - apiKey: []
       parameters:
         - name: after
           in: query
@@ -104,7 +115,9 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/ApiKeyUnauthorized'
+        '403':
+          $ref: '#/components/responses/ApiKeyForbidden'
         '500':
           $ref: '#/components/responses/InternalError'
     post:
@@ -155,7 +168,13 @@ paths:
       tags: [Machines]
       operationId: getMachine
       summary: Get a registered machine
+      description: |
+        An API key requires machines:read and must allow the request's source
+        IP. Invalid Bearer credentials do not fall back to a browser session.
       x-broom-access: any
+      security:
+        - session: []
+        - apiKey: []
       parameters:
         - name: id
           in: path
@@ -172,9 +191,290 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/ApiKeyUnauthorized'
+        '403':
+          $ref: '#/components/responses/ApiKeyForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/api-keys:
+    get:
+      tags: [API Keys]
+      operationId: listApiKeys
+      summary: List API keys
+      x-broom-access: owner
+      security:
+        - session: []
+      responses:
+        '200':
+          description: API key metadata, including expired and revoked keys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [API Keys]
+      operationId: createApiKey
+      summary: Issue an API key
+      description: The response includes the full key once. Copy it before closing the response.
+      x-broom-access: owner
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApiKey'
+      responses:
+        '201':
+          description: Issued API key and its metadata.
+          headers:
+            Location:
+              required: true
+              description: Relative URL of the issued key's metadata.
+              schema:
+                type: string
+                example: /api/v2/api-keys/87d200fba20540cb955bbaa02336fae4
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedApiKey'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/api-keys/{keyId}:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyId'
+    get:
+      tags: [API Keys]
+      operationId: getApiKey
+      summary: Read API key metadata
+      x-broom-access: owner
+      security:
+        - session: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ApiKeyMetadata'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [API Keys]
+      operationId: updateApiKey
+      summary: Update an active API key
+      description: |
+        Omitted fields keep their value. An explicit null expiry removes the
+        expiry date. A supplied CIDR list replaces the previous list.
+      x-broom-access: owner
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateApiKey'
+      responses:
+        '200':
+          $ref: '#/components/responses/ApiKeyMetadata'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/InactiveApiKey'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/api-keys/{keyId}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyId'
+    post:
+      tags: [API Keys]
+      operationId: revokeApiKey
+      summary: Revoke an API key
+      description: Subsequent authorization checks reject the key. Its metadata stays available.
+      x-broom-access: owner
+      security:
+        - session: []
+      responses:
+        '204':
+          description: Key revoked or already revoked.
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/api-key-roles:
+    get:
+      tags: [API Key Roles]
+      operationId: listApiKeyRoles
+      summary: List API key roles
+      x-broom-access: owner
+      security:
+        - session: []
+      responses:
+        '200':
+          description: Available roles and their active key counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyRoleList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [API Key Roles]
+      operationId: createApiKeyRole
+      summary: Create an API key role
+      x-broom-access: owner
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApiKeyRole'
+      responses:
+        '201':
+          description: Created API key role.
+          headers:
+            Location:
+              required: true
+              description: Relative URL of the created role.
+              schema:
+                type: string
+                example: /api/v2/api-key-roles/24a3af0c24f74e84953a7ba789106cdf
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyRole'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/api-key-roles/{roleId}:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyRoleId'
+    get:
+      tags: [API Key Roles]
+      operationId: getApiKeyRole
+      summary: Read an API key role
+      x-broom-access: owner
+      security:
+        - session: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ApiKeyRoleMetadata'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [API Key Roles]
+      operationId: updateApiKeyRole
+      summary: Update an API key role
+      description: |
+        Omitted fields keep their value. A supplied grant list replaces
+        the previous list. Assigned keys use the updated permissions on
+        their next request.
+      x-broom-access: owner
+      security:
+        - session: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateApiKeyRole'
+      responses:
+        '200':
+          $ref: '#/components/responses/ApiKeyRoleMetadata'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [API Key Roles]
+      operationId: deleteApiKeyRole
+      summary: Delete an unused API key role
+      description: Expired and revoked keys keep their historical role reference.
+      x-broom-access: owner
+      security:
+        - session: []
+      responses:
+        '204':
+          description: Role deleted.
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/ApiKeyRoleInUse'
         '500':
           $ref: '#/components/responses/InternalError'
 components:
@@ -183,13 +483,33 @@ components:
       type: apiKey
       in: cookie
       name: broom_session
+    apiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: broom_v2
+      description: |
+        Use Authorization over HTTPS with broom_v2_<keyId>.<secret>.
+        Only operations with this security scheme accept API keys.
   headers:
     NoStore:
       required: true
-      description: Do not store health results, including errors.
+      description: Clients and intermediaries must not store the response.
       schema:
         type: string
         enum: [no-store]
+  parameters:
+    ApiKeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ApiKeyIdentifier'
+    ApiKeyRoleId:
+      name: roleId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ApiKeyIdentifier'
   schemas:
     ComponentStatus:
       type: string
@@ -309,6 +629,198 @@ components:
       example:
         items: []
         nextAfter: null
+    ApiKeyIdentifier:
+      type: string
+      pattern: '^[0-9a-f]{32}$'
+      description: Server-assigned identifier encoded as 32 lowercase hexadecimal characters.
+      example: 87d200fba20540cb955bbaa02336fae4
+    ApiKeyName:
+      type: string
+      minLength: 1
+      description: Display name. It must contain a non-whitespace character.
+      example: Inventory sync
+    ApiKeyAllowedCidrs:
+      type: array
+      minItems: 1
+      description: |
+        Allowed IPv4 or IPv6 source CIDRs. Any matching network permits the
+        source. Use /32 or /128 for a single address. Use 0.0.0.0/0 or ::/0
+        to allow all sources of the corresponding address family.
+      items:
+        type: string
+        minLength: 1
+      example: ['192.0.2.0/24', '2001:db8:1::/64']
+    ApiKeyExpiry:
+      type: string
+      format: date-time
+      nullable: true
+      description: Expiration date and time with an offset. Null means no expiration.
+      example: '2027-03-31T16:00:00Z'
+    ApiKey:
+      type: object
+      additionalProperties: false
+      required: [id, name, roleId, allowedCidrs, expiresAt, createdAt, createdBy, revokedAt, lastUsedAt, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/ApiKeyIdentifier'
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        roleId:
+          $ref: '#/components/schemas/ApiKeyIdentifier'
+        allowedCidrs:
+          $ref: '#/components/schemas/ApiKeyAllowedCidrs'
+        expiresAt:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: Name of the Owner account that issued the key.
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Time of the most recent authorized request, or null before first use.
+        status:
+          type: string
+          enum: [active, expired, revoked]
+          description: Revocation takes precedence over expiration.
+      example:
+        id: 87d200fba20540cb955bbaa02336fae4
+        name: Inventory sync
+        roleId: 24a3af0c24f74e84953a7ba789106cdf
+        allowedCidrs: ['192.0.2.0/24']
+        expiresAt: null
+        createdAt: '2026-12-29T09:00:00Z'
+        createdBy: admin
+        revokedAt: null
+        lastUsedAt: '2026-12-29T09:15:00Z'
+        status: active
+    ApiKeyList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+    CreateApiKey:
+      type: object
+      additionalProperties: false
+      required: [name, roleId, allowedCidrs, expiresAt]
+      properties:
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        roleId:
+          $ref: '#/components/schemas/ApiKeyIdentifier'
+        allowedCidrs:
+          $ref: '#/components/schemas/ApiKeyAllowedCidrs'
+        expiresAt:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+      example:
+        name: Inventory sync
+        roleId: 24a3af0c24f74e84953a7ba789106cdf
+        allowedCidrs: ['192.0.2.0/24']
+        expiresAt: null
+    UpdateApiKey:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        roleId:
+          $ref: '#/components/schemas/ApiKeyIdentifier'
+        allowedCidrs:
+          $ref: '#/components/schemas/ApiKeyAllowedCidrs'
+        expiresAt:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+      example:
+        expiresAt: null
+    IssuedApiKey:
+      type: object
+      additionalProperties: false
+      required: [key, apiKey]
+      properties:
+        key:
+          $ref: '#/components/schemas/ApiKey'
+        apiKey:
+          type: string
+          pattern: '^broom_v2_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$'
+          description: |
+            Full credential returned only at issuance. The identifier matches
+            key.id and the secret is 32 random bytes encoded in unpadded Base64URL.
+    ApiKeyGrants:
+      type: array
+      uniqueItems: true
+      description: |
+        Each grant has the form resource:action or operation:action. Actions
+        are read, create, update, delete, and admin. Each grants a separate
+        capability. Admin never grants account, role, or key management.
+        The first contract accepts machines:read. The planned grants
+        machines:create, machines:update, machines:delete, wake:update, and
+        power:update are reserved for future operations and cannot be assigned.
+      items:
+        type: string
+        enum: ['machines:read']
+      example: ['machines:read']
+    ApiKeyRole:
+      type: object
+      additionalProperties: false
+      required: [id, name, grants, activeKeyCount]
+      properties:
+        id:
+          $ref: '#/components/schemas/ApiKeyIdentifier'
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
+        activeKeyCount:
+          type: integer
+          minimum: 0
+      example:
+        id: 24a3af0c24f74e84953a7ba789106cdf
+        name: Inventory reader
+        grants: ['machines:read']
+        activeKeyCount: 1
+    ApiKeyRoleList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKeyRole'
+    CreateApiKeyRole:
+      type: object
+      additionalProperties: false
+      required: [name, grants]
+      properties:
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
+      example:
+        name: Inventory reader
+        grants: ['machines:read']
+    UpdateApiKeyRole:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
+      example:
+        grants: []
     Error:
       type: object
       required: [code, message]
@@ -392,3 +904,75 @@ components:
           example:
             code: internal_error
             message: Internal server error
+    ApiKeyMetadata:
+      description: API key metadata.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiKey'
+    ApiKeyRoleMetadata:
+      description: API key role and its active key count.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiKeyRole'
+    InvalidApiKeyRequest:
+      description: Invalid path ID, request fields, or grant.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: invalid_request
+            message: Provide at least one valid source CIDR
+    ApiKeyUnauthorized:
+      description: Valid session or API key required. Expired or revoked keys are invalid.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: unauthorized
+            message: Valid credentials required
+    ApiKeyForbidden:
+      description: The API key lacks the required grant or its source IP is outside the allowed CIDRs.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: forbidden
+            message: Access denied
+    ApiKeyResourceNotFound:
+      description: The requested key or role does not exist.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: Key or role not found
+    InactiveApiKey:
+      description: An expired or revoked key cannot be updated.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Issue a new key to replace an expired or revoked key
+    ApiKeyRoleInUse:
+      description: The role is assigned to at least one active key.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Revoke or reassign the role's active keys before deleting it

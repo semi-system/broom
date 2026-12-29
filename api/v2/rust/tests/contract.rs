@@ -175,8 +175,8 @@ fn version_and_access_match_the_draft() {
 fn health_is_public_and_aggregated() {
     let doc = contract();
     assert_eq!(
-        doc["components"]["securitySchemes"],
-        json!({"session": {"type": "apiKey", "in": "cookie", "name": "broom_session"}})
+        doc["components"]["securitySchemes"]["session"],
+        json!({"type": "apiKey", "in": "cookie", "name": "broom_session"})
     );
 
     let summary = &doc["paths"]["/api/v2/health"]["get"];
@@ -187,6 +187,87 @@ fn health_is_public_and_aggregated() {
     assert_eq!(
         doc["components"]["schemas"]["HealthReport"]["required"],
         json!(["status", "components"])
+    );
+}
+
+#[test]
+fn api_key_management_requires_an_owner_session() {
+    let doc = contract();
+    for (suffix, methods) in [
+        ("api-keys", &["get", "post"][..]),
+        ("api-keys/{keyId}", &["get", "patch"][..]),
+        ("api-keys/{keyId}/revoke", &["post"][..]),
+        ("api-key-roles", &["get", "post"][..]),
+        ("api-key-roles/{roleId}", &["get", "patch", "delete"][..]),
+    ] {
+        let path = format!("/api/v2/{suffix}");
+        for &method in methods {
+            let operation = &doc["paths"][&path][method];
+            assert_eq!(
+                operation["security"],
+                json!([{"session": []}]),
+                "{method} {path}"
+            );
+            assert_eq!(operation["x-broom-access"], "owner", "{method} {path}");
+        }
+    }
+    let issue = &doc["paths"]["/api/v2/api-keys"]["post"]["responses"]["201"];
+    assert_eq!(
+        issue["headers"]["Cache-Control"]["$ref"],
+        "#/components/headers/NoStore"
+    );
+    assert_eq!(
+        issue["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/IssuedApiKey"
+    );
+    let secret_schemas: Vec<&str> = doc["components"]["schemas"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter_map(|(name, schema)| schema["properties"].get("apiKey").map(|_| name.as_str()))
+        .collect();
+    assert_eq!(secret_schemas, ["IssuedApiKey"]);
+}
+
+#[test]
+fn only_machine_reads_accept_api_keys_in_the_draft() {
+    let doc = contract();
+    assert_eq!(doc["security"], json!([{"session": []}]));
+    let key_scheme = &doc["components"]["securitySchemes"]["apiKey"];
+    assert_eq!(key_scheme["type"], "http");
+    assert_eq!(key_scheme["scheme"], "bearer");
+    assert_eq!(key_scheme["bearerFormat"], "broom_v2");
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            let accepts_key = operation["security"]
+                .as_array()
+                .is_some_and(|alternatives| {
+                    alternatives
+                        .iter()
+                        .any(|scheme| scheme.get("apiKey").is_some())
+                });
+            assert_eq!(
+                accepts_key,
+                method == "get" && matches!(path.as_str(), COLLECTION | ITEM),
+                "{method} {path}"
+            );
+        }
+    }
+    for path in [COLLECTION, ITEM] {
+        assert_eq!(
+            doc["paths"][path]["get"]["security"],
+            json!([{"session": []}, {"apiKey": []}])
+        );
+        assert!(
+            doc["paths"][path]["get"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("machines:read")
+        );
+    }
+    assert_eq!(
+        doc["components"]["schemas"]["ApiKeyGrants"]["items"]["enum"],
+        json!(["machines:read"])
     );
 }
 

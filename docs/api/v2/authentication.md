@@ -1,28 +1,30 @@
 ---
 title: API v2 authentication
-description: Access public health reports and use browser sessions for protected operations.
+description: Access public health reports, use browser sessions, and review draft API key access.
 permalink: /api/v2/authentication.html
 date: 2026-12-28
-last_modified_at: 2026-12-28
+last_modified_at: 2026-12-29
 ---
 
 [API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
 
 ## Access matrix
 
-| Request | Anonymous | Member | Owner |
+| Request | Anonymous | Member session | Owner session | API key |
 | --- | --- | --- | --- | --- |
-| Server health | Full report | Full report | Full report |
-| List or read machines | 401 | Allowed | Allowed |
-| Register a machine | 401 | 403 | Allowed |
+| Server health | Full report | Full report | Full report | Full report |
+| List or read machines (draft) | 401 | Allowed | Allowed | Allowed with `machines:read` |
+| Register a machine (draft) | 401 | 403 | Allowed | Owner session required |
+| Manage API keys or roles (draft) | 401 | 403 | Allowed | Owner session required |
 
 Use the existing `broom_session` cookie for browser requests. A member is
-a signed-in account without owner privileges. The draft does not issue
-general-purpose API tokens.
+a signed-in account without owner privileges. The [API key draft](/api/v2/api-keys.html)
+describes Bearer authentication for the two v2 Machines reads, including
+source restrictions and credential precedence.
 
 ## Health requests
 
 Every caller receives the same report from `GET /api/v2/health`.
 Session cookies do not affect the result.
 
-Redact session cookies from logs and traces.
+Redact session cookies and Authorization headers from logs and traces.

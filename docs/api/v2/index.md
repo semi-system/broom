@@ -1,6 +1,6 @@
 ---
 title: Broom API v2 draft
-description: Use the public health check and review proposed machine management operations.
+description: Use the public health check and review draft machine management and API key operations.
 permalink: /api/v2/
 redirect_from: /api/v2.html
 date: 2026-12-28
@@ -9,10 +9,10 @@ last_modified_at: 2026-12-29
 
 [All APIs](/api/) | [Current v1 routes](/api/v1.html)
 
-Health is available in the management server. Machine management in v2
-is a design draft. Use [v1](/api/v1.html) for machine requests on an
-installed system. The [v2 OpenAPI contract](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
-covers both.
+Health is available in the management server. V2 machine management and
+API keys are design drafts. Use [v1](/api/v1.html) for machine requests
+on an installed system. The [v2 OpenAPI contract](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
+covers both the running endpoint and the draft operations.
 
 To enable interactive v2 documentation, set `BROOM_V2_DOCS=1` in the
 management service's environment and restart it. Sign in to the web admin
@@ -25,12 +25,15 @@ enabled. Health is public with either setting.
 | Task | Request | Access |
 | --- | --- | --- |
 | [Check the server](/api/v2/health.html) | `GET /api/v2/health` | Public overall status and component results. |
-| [List registrations](/api/v2/machines.html#page-through-registrations) | `GET /api/v2/machines` | Signed-in account |
-| [Read a registration](/api/v2/machines.html) | `GET /api/v2/machines/{id}` | Signed-in account |
-| [Register a machine](/api/v2/machines.html#register-a-machine) | `POST /api/v2/machines` | Owner |
+| [List registrations](/api/v2/machines.html#page-through-registrations) | `GET /api/v2/machines` | Session or API key with `machines:read` |
+| [Read a registration](/api/v2/machines.html) | `GET /api/v2/machines/{id}` | Session or API key with `machines:read` |
+| [Register a machine](/api/v2/machines.html#register-a-machine) | `POST /api/v2/machines` | Owner session |
+| [Manage API keys](/api/v2/api-keys.html#manage-and-rotate-keys) | `/api/v2/api-keys` | Owner session |
+| [Manage API key roles](/api/v2/api-keys.html#manage-and-rotate-keys) | `/api/v2/api-key-roles` | Owner session |
 
 ## Design guides
 
 - [Conventions](/api/v2/conventions.html) covers URLs, JSON fields and pagination.
-- [Authentication](/api/v2/authentication.html) explains session access.
+- [Authentication](/api/v2/authentication.html) explains session and draft Bearer access.
+- [API keys](/api/v2/api-keys.html) covers roles, issuance, source networks, and audit records.
 - [Errors](/api/v2/errors.html) distinguishes failed requests from negative health results.
