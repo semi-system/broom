@@ -961,6 +961,23 @@ fn ok(h: &Http, path: &str, body: Value) -> Value {
     r.json()
 }
 
+/// Make primary, on the primary `h`. That the other one has a copy of the data comes with its next heartbeat, up to a
+/// second after it said which disks it has: until then this is refused.
+fn hand_over(h: &Http, server: &Value) {
+    let mut said = String::new();
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(10) {
+        let r = h.post("/api/cluster/primary", server);
+        match r.status {
+            200 => return,
+            428 => assert_eq!(pw::again(h, "admin", PASSWORD), 200),
+            _ => said = r.text(),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("not handed over: {said}");
+}
+
 /// A golden made of a file that is in its folder already.
 fn golden(h: &Http, home: &Home, name: &str, disk: &[u8]) {
     let img = home.0.join(format!("goldens/{name}/golden.img"));
@@ -2077,7 +2094,7 @@ fn disks_follow_the_new_primary() {
         });
         let server = |t: &Two, n: usize| json!({"id": cluster(&t.a)["servers"][n]["id"]});
 
-        ok(&t.a, "/api/cluster/primary", server(&t, 1));
+        hand_over(&t.a, &server(&t, 1));
         until("it takes an update", 10, || {
             Iscsi::login_at(SRV2, &format!("{iqn}:games-steam.g1")).is_ok()
         });
@@ -2086,7 +2103,7 @@ fn disks_follow_the_new_primary() {
             on(&t.b, "steam", SRV)["ver"] == 2 && has(&t.b, "steam", SRV)
         });
         reads(SRV, &format!("{iqn}:games-steam.g2"), &data(2));
-        ok(&t.b, "/api/cluster/primary", server(&t, 0));
+        hand_over(&t.b, &server(&t, 0));
         led_by(&t, SRV, 10);
 
         // Each makes its own version 3.
@@ -2274,7 +2291,7 @@ fn an_image_only_the_old_primary_has_is_not_lost() {
         let c = cluster(&t.b);
         let l = c["servers"].as_array().unwrap();
         let id = json!({"id": l.iter().find(|s| s["addr"] == SRV).unwrap()["id"]});
-        ok(&t.b, "/api/cluster/primary", id);
+        hand_over(&t.b, &id);
         led_by(&t, SRV, 40);
         assert!(names(&t.a).contains(&"pc7".into()));
     });
