@@ -54,6 +54,7 @@ assets!(
     "static/swagger/swagger-ui.css",
     "static/swagger/LICENSE.txt",
     "static/assets/icons.svg",
+    "static/assets/logo.svg",
     "static/page-machines.html",
     "static/page-images.html",
     "static/page-network.html",

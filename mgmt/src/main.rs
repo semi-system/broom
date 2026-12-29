@@ -673,6 +673,7 @@ async fn main() {
         .route("/bootstrap.bundle.min.js", get(asset))
         .route("/chart.umd.min.js", get(asset))
         .route("/icons.svg", get(asset)) // public: the login page uses it too
+        .route("/logo.svg", get(asset)) // public too
         // One URL per page (F5 / bookmarks keep the page); same shell, JS picks the page from the path.
         .merge(
             PAGES

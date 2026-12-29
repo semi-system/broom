@@ -7,5 +7,5 @@
 - `i18n/` — one JSON file per language (`en`, `vi`, `fa`)
 - `novnc/` — vendored noVNC
 
-The browser URLs stay flat (`/app.js`, `/app.css`, `/icons.svg`).
+The browser URLs stay flat (`/app.js`, `/app.css`, `/icons.svg`, `/logo.svg`).
 - `swagger/` — vendored Swagger UI (the API page, `/api-docs`) + its page and init script
