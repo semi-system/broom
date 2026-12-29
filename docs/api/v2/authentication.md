@@ -20,7 +20,9 @@ last_modified_at: 2026-12-29
 Use the existing `broom_session` cookie for browser requests. A member is
 a signed-in account without owner privileges. The [API key draft](/api/v2/api-keys.html)
 describes Bearer authentication for the two v2 Machines reads, including
-source restrictions and credential precedence.
+source restrictions and credential precedence. These Bearer requests may
+use HTTP or HTTPS. Web-panel requests using session cookies follow the
+server's existing HTTPS settings.
 
 ## Health requests
 

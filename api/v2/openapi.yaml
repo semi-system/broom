@@ -488,7 +488,9 @@ components:
       scheme: bearer
       bearerFormat: broom_v2
       description: |
-        Use Authorization over HTTPS with broom_v2_<keyId>.<secret>.
+        Send Authorization: Bearer broom_v2_<keyId>.<secret> over HTTP or
+        HTTPS. Bearer requests on supported operations can use either
+        listener independently of the web panel's HTTPS redirect setting.
         Only operations with this security scheme accept API keys.
   headers:
     NoStore:

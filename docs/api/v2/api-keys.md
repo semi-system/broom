@@ -69,11 +69,15 @@ keys use the updated grants on their next request. The role's
 
 ## Use a key
 
-Send the credential over HTTPS in the request header:
+Send the credential on an HTTP or HTTPS request:
 
 ```http
 Authorization: Bearer broom_v2_<keyId>.<secret>
 ```
+
+Supported Bearer operations can use either listener independently of the
+web panel's HTTPS redirect setting. Prefer HTTPS on shared networks to
+protect the credential in transit.
 
 The public `keyId` is a server-assigned identifier encoded as 32 lowercase
 hexadecimal characters. The secret is 32 random bytes encoded as 43
