@@ -109,6 +109,7 @@ const NOT_API: &[&str] = &[
     "/bootstrap.bundle.min.js",
     "/chart.umd.min.js",
     "/icons.svg",
+    "/logo.svg",
     "/ui/{page}",
     "/vm-console",
     "/vm-console.js",

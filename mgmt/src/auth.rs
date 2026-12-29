@@ -581,6 +581,7 @@ pub(crate) fn is_public(method: &axum::http::Method, path: &str) -> bool {
             || path == "/net-confirm.js"
             || path == "/crypto.js"
             || path == "/icons.svg"
+            || path == "/logo.svg"
             || path == "/app.css"
             || path == "/bootstrap.min.css")
 }

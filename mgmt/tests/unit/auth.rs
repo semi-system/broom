@@ -34,8 +34,8 @@ fn public_paths() {
     let pub_get = |p| is_public(&Method::GET, p);
     let pub_post = |p| is_public(&Method::POST, p);
     assert!(
-        pub_get("/login") && pub_get("/login.js"),
-        "the standalone sign-in page + its script are public"
+        pub_get("/login") && pub_get("/login.js") && pub_get("/logo.svg"),
+        "the standalone sign-in page + its script and logo are public"
     );
     assert!(
         pub_get("/app.css")
