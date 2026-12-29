@@ -6,8 +6,7 @@ info:
     API v2 draft for the management UI. These routes are not mounted yet.
     Existing v1 clients keep their original unversioned URLs.
     The default credential is a signed-in browser session. x-broom-access
-    describes the access policy. Health operations override the default
-    with explicit alternatives. Only the health summary allows anonymous use.
+    describes the access policy. Only the health summary overrides the default to allow anonymous use.
     Clients should branch on the error code, not the human-readable message.
 servers:
   - url: /
@@ -30,15 +29,11 @@ paths:
       summary: Check the server and its configured services
       description: |
         Anonymous callers and signed-in non-owners receive only status.
-        Owners and broom-watchdog also receive the component map. If a
-        Watchdog header is present it takes precedence over cookies. Never
-        fall back to anonymous or session access after a signature failure.
-        Invalid session credentials alone return 401.
+        Owners also receive the component map. An invalid session returns 401.
       x-broom-access: public
       security:
         - {}
         - session: []
-        - watchdog: []
       responses:
         '200':
           description: Healthy or degraded. A degraded service can still accept work.
@@ -90,7 +85,7 @@ paths:
               examples:
                 anonymous:
                   value: {status: unhealthy}
-                watchdog:
+                owner:
                   value:
                     status: unhealthy
                     components:
@@ -108,15 +103,14 @@ paths:
     get:
       tags: [Health]
       operationId: getComponentHealth
-      summary: Check one service as an owner or broom-watchdog
+      summary: Check one service as an owner
       description: |
-        Authenticate before looking up the case-sensitive component name.
-        A Watchdog header takes precedence over cookies. A disabled component
-        is known and returns 200. An unrecognized name returns 404.
-      x-broom-access: owner-or-watchdog
+        Require an owner session before looking up the case-sensitive component
+        name. Missing or invalid sessions return 401. Members receive 403.
+        A disabled component returns 200. An unrecognized name returns 404.
+      x-broom-access: owner
       security:
         - session: []
-        - watchdog: []
       parameters:
         - name: component
           in: path
@@ -286,19 +280,6 @@ components:
       type: apiKey
       in: cookie
       name: broom_session
-    watchdog:
-      type: apiKey
-      in: header
-      name: X-Broom-Watchdog
-      description: |
-        Reserved for the local broom-watchdog service on the two health GETs.
-        Accept this credential only on the local Watchdog socket. Reject
-        invalid signatures, replays and use on public listeners with 401.
-        Send a fresh v1.<timestamp>.<nonce>.<signature> for each request.
-        Use HMAC-SHA256 with a host-specific key, a 30-second clock window
-        and single-use nonces. Verification is independent of the database.
-        See https://broom.hainth.edu.vn/architecture/watchdog.html for the
-        exact signed bytes. Never send the key itself or log this header.
   headers:
     NoStore:
       required: true
@@ -343,7 +324,7 @@ components:
           $ref: '#/components/schemas/HealthComponents'
     HealthComponents:
       type: object
-      description: Present only for owners and authenticated Watchdog requests.
+      description: Present only for owners.
       additionalProperties: false
       required: [database, storage, boot-assets, iscsi, tftp, dhcp, dns, https]
       properties:

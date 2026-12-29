@@ -8,8 +8,7 @@ last_modified_at: 2026-12-28
 
 [API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
 
-Machine operations require a signed-in browser session. The Watchdog
-credential cannot read or change registrations.
+Machine operations require a signed-in browser session.
 
 | Method | Path | Account | Success |
 | --- | --- | --- | --- |

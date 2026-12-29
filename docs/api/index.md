@@ -11,7 +11,7 @@ last_modified_at: 2026-12-28
 | Version | Status | Where to start |
 | --- | --- | --- |
 | [v1 overview](/api/v1/) | Current server | Browse the [route catalog](/api/v1.html) or inspect schemas on your server. |
-| [v2 management API](/api/v2/) | Design draft | Review health checks, Watchdog authentication and machine registration. |
+| [v2 management API](/api/v2/) | Design draft | Review health checks and machine registration. |
 
 ## Which URL should I use?
 

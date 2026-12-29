@@ -29,8 +29,7 @@ A 503 confirms that the management process answered the request.
 
 ## Inspect component states
 
-An owner session or a verified [Watchdog header](/api/v2/authentication.html)
-adds the complete component map. In this HTTP 200 example, the DNS service
+An [owner session](/api/v2/authentication.html) adds the complete component map. In this HTTP 200 example, the DNS service
 failed and built-in DHCP was deliberately turned off.
 
 ```json
@@ -70,7 +69,7 @@ A required `unhealthy` or `unknown` takes precedence. Otherwise, any
 
 ## Check one component
 
-An owner or Watchdog can send `GET /api/v2/health/dns`. For the example
+An owner can send `GET /api/v2/health/dns`. For the example
 above, that specific request returns HTTP 503.
 
 ```json

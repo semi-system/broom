@@ -22,7 +22,7 @@ HTTP 409.
 | HTTP | Code | Client action |
 | --- | --- | --- |
 | 400 | `invalid_request` | Check the request fields, ID and pagination bounds. |
-| 401 | `unauthorized` | Renew the session or check the Watchdog credential and clock. |
+| 401 | `unauthorized` | Sign in or renew the session. |
 | 403 | `forbidden` | Check the account's access to the operation. |
 | 404 | `not_found` | Check the machine ID or component name. |
 | 409 | `conflict` | Resolve the conflicting registration or lease. |

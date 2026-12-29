@@ -171,6 +171,23 @@ fn version_and_access_match_the_draft() {
     }
 }
 
+#[test]
+fn health_uses_session_access() {
+    let doc = contract();
+    assert_eq!(
+        doc["components"]["securitySchemes"],
+        json!({"session": {"type": "apiKey", "in": "cookie", "name": "broom_session"}})
+    );
+
+    let summary = &doc["paths"]["/api/v2/health"]["get"];
+    assert_eq!(summary["security"], json!([{}, {"session": []}]));
+    assert_eq!(summary["x-broom-access"], "public");
+
+    let component = &doc["paths"]["/api/v2/health/{component}"]["get"];
+    assert_eq!(component["security"], json!([{"session": []}]));
+    assert_eq!(component["x-broom-access"], "owner");
+}
+
 #[tokio::test]
 async fn errors_match_documented_responses() {
     let doc = contract();

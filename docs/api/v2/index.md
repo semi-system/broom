@@ -1,6 +1,6 @@
 ---
 title: Broom API v2 draft
-description: Review the proposed health checks, Watchdog access and machine management operations.
+description: Review the proposed health checks, session access and machine management operations.
 permalink: /api/v2/
 redirect_from: /api/v2.html
 date: 2026-12-28
@@ -18,8 +18,8 @@ defines the proposed requests, responses and examples.
 
 | Task | Request | Access |
 | --- | --- | --- |
-| [Check the server](/api/v2/health.html) | `GET /api/v2/health` | Public summary. Owners and Watchdog receive details. |
-| [Check one service](/api/v2/health.html#check-one-component) | `GET /api/v2/health/{component}` | Owner or Watchdog |
+| [Check the server](/api/v2/health.html) | `GET /api/v2/health` | Public summary. Owners receive details. |
+| [Check one service](/api/v2/health.html#check-one-component) | `GET /api/v2/health/{component}` | Owner |
 | [List registrations](/api/v2/machines.html#page-through-registrations) | `GET /api/v2/machines` | Signed-in account |
 | [Read a registration](/api/v2/machines.html) | `GET /api/v2/machines/{id}` | Signed-in account |
 | [Register a machine](/api/v2/machines.html#register-a-machine) | `POST /api/v2/machines` | Owner |
@@ -27,6 +27,6 @@ defines the proposed requests, responses and examples.
 ## Design guides
 
 - [Conventions](/api/v2/conventions.html) covers URLs, JSON fields and pagination.
-- [Authentication](/api/v2/authentication.html) explains session and Watchdog credentials.
+- [Authentication](/api/v2/authentication.html) explains session access.
 - [Errors](/api/v2/errors.html) distinguishes failed requests from negative health results.
-- [Watchdog architecture](/architecture/watchdog.html) describes signing, key rotation and recovery boundaries.
+- [Watchdog architecture](/architecture/watchdog.html) describes local health probes and recovery boundaries.

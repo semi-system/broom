@@ -29,8 +29,8 @@ the major version. Reserve a new major version for incompatible changes.
 
 | Method | Path | Operation | Account | Success |
 | --- | --- | --- | --- | --- |
-| GET | /api/v2/health | getHealth | public summary, owner or Watchdog details | 200 or 503 with status |
-| GET | /api/v2/health/{component} | getComponentHealth | owner or Watchdog | 200 or 503 with status |
+| GET | /api/v2/health | getHealth | public summary, owner details | 200 or 503 with status |
+| GET | /api/v2/health/{component} | getComponentHealth | owner | 200 or 503 with status |
 | GET | /api/v2/machines | listMachines | any signed-in user | 200 with a page |
 | GET | /api/v2/machines/{id} | getMachine | any signed-in user | 200 with a Machine |
 | POST | /api/v2/machines | createMachine | owner | 201 with a Machine and Location |
