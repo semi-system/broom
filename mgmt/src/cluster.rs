@@ -1584,16 +1584,37 @@ async fn join_with(st: SharedState, b: JoinBody) -> Result<Json<serde_json::Valu
     let name = join_now(&st, own, to, &code, s).await?;
     let _ = tokio::task::spawn_blocking(move || drop_targets(&targets)).await;
     restart_net(&st).await; // its DHCP server, if it had one, ends here
-    if !own_disks.is_empty() {
+    tokio::spawn(say_left_over(st.clone(), own_disks));
+    tracing::info!("cluster: joined the one of {to}; the database before it: {name}");
+    Ok(Json(serde_json::json!({"ok": true, "kept": name})))
+}
+
+/// Tell the administrator which of `before`, the disks from before the joining, nothing uses now. Only the cluster's data
+/// says it: a disk that the cluster has too is used again, or set aside with a word of its own (files.rs).
+async fn say_left_over(st: SharedState, before: Vec<String>) {
+    if before.is_empty() {
+        return;
+    }
+    while copies::head().uid == 0 {
+        if LIVE.lock().is_none() {
+            return; // it left before it got the data: they are its own again
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let left = blocking(&st, move |st| {
+        let used = own_disks(st).0;
+        let left = before.into_iter().filter(|p| !used.contains(p));
+        Ok(left.filter(|p| std::path::Path::new(p).exists()).collect())
+    });
+    let left: Vec<String> = left.await.unwrap_or_default();
+    if !left.is_empty() {
         let e = format!(
             "Servers: what this server had before it joined stays in its folders, takes room there, and is on no page \
              any more: {}. Delete by hand what nobody needs.",
-            own_disks.join(", ")
+            left.join(", ")
         );
         crate::notices::warn(&st, "cluster:before", &e);
     }
-    tracing::info!("cluster: joined the one of {to}; the database before it: {name}");
-    Ok(Json(serde_json::json!({"ok": true, "kept": name})))
 }
 
 /// The disks and images this server has by itself: their folders, for the administrator, and the images' targets.

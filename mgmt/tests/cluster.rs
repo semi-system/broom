@@ -1245,6 +1245,34 @@ fn what_a_server_had_before_is_kept() {
     });
 }
 
+/// A server that was in the cluster joins again, with a golden of its own besides the cluster's: only its own one is said
+/// to be left over, never the one that is used again. "Delete it by hand" about a disk in use is bad advice.
+#[test]
+fn a_disk_the_cluster_has_is_not_left_over() {
+    sandbox("a_disk_the_cluster_has_is_not_left_over", || {
+        let mut t = two("cluster-left-over");
+        golden(&t.a, &t.home_a, "w11", &pattern(1 << 20, 1));
+        t.join();
+        until("the cluster's golden", 60, || has(&t.a, "w11", SRV2));
+        assert_eq!(t.b.post("/api/cluster/leave", &json!({})).status, 200);
+        golden(&t.b, &t.home_b, "mine", &pattern(1 << 20, 2));
+        let body = json!({"addr": SRV, "code": t.code(), "replace": true});
+        ok(&t.b, "/api/cluster/join", body);
+        t.sign_in_again();
+        let left = || {
+            let n = t.b.get("/api/notices").json();
+            let of = |n: &Value| n["text"].as_str().unwrap().to_string();
+            let mut l = n.as_array().unwrap().iter().map(of);
+            l.find(|t| t.contains("before it joined"))
+        };
+        until("said to the admin", 15, || left().is_some());
+        let n = left().unwrap();
+        assert!(n.contains("goldens/mine"), "{n}");
+        assert!(!n.contains("goldens/w11"), "{n}");
+        assert!(has(&t.a, "w11", SRV2), "used again");
+    });
+}
+
 /// A disk deleted and made again under the same name, both with a version 1, while a PC of the second server still reads
 /// the old one: that PC keeps its own, the page says why the new one waits, and once the PC is gone nothing of the old
 /// disk is served any more.
