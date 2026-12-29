@@ -9,7 +9,7 @@ see [High availability and load balancing](../docs/ha_and_lb.md). The reasons be
 
 | Part | Status |
 |---|---|
-| Sections 1 to 8 | Built, in the open draft [PR #44](https://github.com/semi-system/broom/pull/44). Not yet tried on two physical servers |
+| Sections 1 to 8 | Built in [PR #44](https://github.com/semi-system/broom/pull/44). Clustering is **experimental and not ready for production**: tested on virtual machines only |
 | Section 9, health checks | Planned. The API is designed in [PR #51](https://github.com/semi-system/broom/pull/51) |
 | Section 10, PostgreSQL | Agreed as an option, not designed in detail |
 
@@ -31,8 +31,8 @@ Every later design has to keep these.
 A server works in one of two modes.
 
 - **Standalone** is the default. The server shares nothing with other Broom servers and opens no port for them.
-- **Clustering** starts when an owner adds a server on the **Servers** page. The servers share their data and disks, and
-  take over from each other.
+- **Clustering** (experimental) starts when an owner adds a server on the **Servers** page. The servers share their data
+  and disks, and take over from each other.
 
 Every server runs the same program. A server of a cluster has a role, which can change while it runs: one is the
 **primary**, the others are **secondaries**.

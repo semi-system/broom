@@ -868,6 +868,8 @@
   "sv_pcs": "Số máy",
   "sv_mode_single": "Standalone (chạy riêng)",
   "sv_mode_cluster": "Clustering (chạy theo cụm)",
+  "sv_exp": "Thử nghiệm",
+  "sv_exp_help": "Clustering còn đang thử nghiệm, chưa sẵn sàng để dùng thật: đến nay mới được thử trên máy ảo. Hãy thử kỹ trước khi cả phòng máy phụ thuộc vào nó, và giữ một bản sao lưu cơ sở dữ liệu.",
   "sv_single": "Server này chạy riêng: không đồng bộ gì với server Broom khác và không mở cổng nào cho chúng. Một mạng có thể có nhiều server chạy riêng, nhưng chỉ một server được bật DHCP.",
   "sv_to_clustering": "Chuyển sang Clustering (chạy theo cụm)",
   "sv_what_it_does": "Nhiều server Broom cho một phòng máy. Server nào cũng có danh sách máy, cài đặt và tài khoản của server chính. Các đĩa mà máy trạm khởi động được sao chép sang từng server. Khi một server ngừng, máy trạm của nó khởi động từ server khác; khi server chính vắng mặt nửa phút, một server khác lên làm chính.",

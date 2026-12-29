@@ -5,12 +5,17 @@ description: Run a Broom cluster, distribute PC boots across servers, and recove
 
 [← Documentation](index.md)
 
+> **Clustering is experimental and not ready for production.** It was tested on virtual machines only, see
+> [Implementation and validation](#implementation-and-validation). Try it before a whole room depends on it, and keep a
+> backup of the database. Standalone, the default, is not affected.
+
 ## Standalone or Clustering
 
 A Broom server works in one of two modes. The **Servers** page shows which one next to its title.
 
 | | Standalone | Clustering |
 |---|---|---|
+| Status | the default | experimental |
 | When | after the install, and after a server leaves a cluster | after **Add a server** or **Join a cluster** |
 | Shared with other servers | nothing | machines, settings, accounts and the disks PCs boot from |
 | A server fails | nothing takes over by itself | another server serves its PCs, and becomes the primary when needed |
@@ -30,8 +35,8 @@ Broom can run two or more servers on the same subnet. The primary handles DHCP a
 serve PCs, so a secondary can carry part of the room during normal operation. If a server fails, its PCs can boot
 from another server that has the disks they need. A diskless PC that loses its running session must restart.
 
-This page describes the HA work in the open draft PR and the design discussion that followed.
-[PR #44](https://github.com/semi-system/broom/pull/44)
+This page describes the HA work of [PR #44](https://github.com/semi-system/broom/pull/44) and the design discussion
+that came with it.
 
 ## Set up a cluster
 
@@ -78,7 +83,7 @@ Maintenance boots use the primary.
   Reapply any changes you still need. If only one side accepted administrator changes, its journal takes precedence.
   Fixed IP assignments stay the same, and each server allocates dynamic addresses from its own slice of the pool.
 
-## Shared data and disk replication in PR #44
+## Shared data and disk replication
 
 Each server keeps its own SQLite database. Machines, groups, shared settings and accounts replicate from the primary.
 The journal records shared changes in the same transaction as the write. The primary waits up to one second for
@@ -138,7 +143,7 @@ recovered.
 
 That proposal aimed to avoid per-write network acknowledgements and SCSI Persistent Reservations. It left the lock
 mechanism and delivery of newly referenced blocks open. The follow-up favored this approach for diskless boot disks.
-A separate DRBD-like mechanism for mutable data was discussed and left outside the proposal. The draft PR implements
+A separate DRBD-like mechanism for mutable data was discussed and left outside the proposal. PR #44 implements
 verified disk replication as described above.
 [Initial proposal](https://github.com/semi-system/broom/issues/19#issuecomment-7902449122)
 [Diskless follow-up](https://github.com/semi-system/broom/issues/19#issuecomment-7902460956)
@@ -177,7 +182,7 @@ It is not built yet. See [PostgreSQL as an option](../architecture/1-deployment.
 
 ## Implementation and validation
 
-The issue updates record seven phases delivered in the draft PR.
+The issue updates record seven phases delivered in PR #44.
 
 | Phase | Milestone |
 |---|---|
@@ -194,11 +199,32 @@ DHCP servers and lease clocks, clustered update scheduling and repeated legacy B
 [Issue #19 progress updates](https://github.com/semi-system/broom/issues/19#issuecomment-8033306788)
 [Hardening pass](https://github.com/semi-system/broom/issues/19#issuecomment-8051180694)
 
-The PR reports 618 unit tests, 50 tests that run Broom and four two-build tests, with 15 ignored. It also reports
-Clippy and formatting checks. Integration coverage used two real Broom processes in separate network namespaces to
-exercise joins, outages, replication, split and rejoin, remote control and rolling updates. The tests also used QEMU
-for firmware and iPXE and headless Edge for the **Servers** page. The PR body records UEFI failover as pending at
-that point. A later PR commit adds real-firmware UEFI failover coverage in CI, including Secure Boot. The discussion
-records physical-PC and two-physical-server testing as still pending.
-[PR #44 test notes](https://github.com/semi-system/broom/pull/44)
-[UEFI follow-up](https://github.com/semi-system/broom/commit/61c76e9)
+**Automated tests** run in CI for every code change. They start real Broom processes in separate network namespaces and cover
+joins, outages, replication, split and rejoin, remote control and rolling updates. The PC firmware's failover to another
+server runs in QEMU: UEFI, Secure Boot and legacy BIOS.
+
+**On virtual machines** the last run was on 29 December 2026: two VMware servers and a PC with a real Windows 10 image,
+started with UEFI and Secure Boot.
+
+| Case | Result |
+|---|---|
+| Broom restarted on the primary | the PC keeps its disk |
+| Primary powered off, the PC runs from the other server | the PC notices nothing; the other server is the primary after 30 seconds |
+| The server with the PC's disk powered off | the PC freezes; after a reset it is back in Windows in 49 seconds, from the other server, with the same address |
+| Network cable of the server out for 45 seconds | the PC goes on without a restart |
+| Servers cut off from each other, changes on both | one primary afterwards; the changes of the other side are listed on **Servers** |
+
+One of ten PC starts got no address by PXE although the server had answered. The virtual network card is suspected, which
+is not proven.
+
+**Not tested:** physical servers, a room of real PCs, and a cluster that runs for weeks.
+
+### Known limit: two primaries
+
+Two servers cannot tell whether the other one is dead or only the network between them is cut. After a cut both are
+primary until they hear each other again. Broom does not prevent this, it limits what follows, as described under
+[What happens during failover](#what-happens-during-failover). A direct cable between the servers, besides the PCs'
+network, makes it unlikely.
+
+[Hardening pass and progress](https://github.com/semi-system/broom/issues/19#issuecomment-8051180694) ·
+[PR #44](https://github.com/semi-system/broom/pull/44)

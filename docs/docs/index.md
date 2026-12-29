@@ -12,7 +12,7 @@ reference, grouped like the web admin's menu.
 | Page | What it covers |
 |---|---|
 | [Server](server.md) | install, fixed server address, server disks, live load, alerts, RAM cache, logs, benchmark |
-| [High availability and load balancing](ha_and_lb.md) | cluster setup, PC boot distribution, server failover |
+| [High availability and load balancing](ha_and_lb.md) | cluster setup, PC boot distribution, server failover (experimental) |
 | [Network](network.md) | DHCP, PXE, Secure Boot, strict reset, DNS for healthy machines |
 | [Hybrid images, iSCSI disks and drivers](images.md) | goldens, upload, capture, versions, shared disks, driver packages |
 | [Diskless and maintenance](diskless.md) | PCs without a disk, maintenance sessions, the VM, adding a network card |

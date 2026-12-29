@@ -56,7 +56,7 @@ function svLink(s){if(!s.link)return '';
 function renderServers(){const $=id=>document.getElementById(id),d=svNow;if(!$('sv_in'))return;
   const lead=d.role==='primary'&&d.sure,others=(d.servers||[]).filter(s=>!s.me);
   $('sv_trouble').hidden=!d.trouble;$('sv_trouble').textContent=d.trouble||'';
-  $('sv_alone').hidden=$('sv_single').hidden=d.in;$('sv_in').hidden=!d.in;
+  $('sv_alone').hidden=$('sv_single').hidden=d.in;$('sv_in').hidden=!d.in;$('sv_exp').hidden=!d.in;
   $('sv_mode').hidden=false;$('sv_mode').className='badge '+(d.in?'text-bg-primary':'text-bg-secondary');
   $('sv_mode').textContent=d.in?_t('sv_mode_cluster','Clustering'):_t('sv_mode_single','Standalone');
   $('sv_not_ready').textContent=d.not_ready||'';$('sv_first').disabled=!!d.not_ready;

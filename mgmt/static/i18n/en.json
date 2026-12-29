@@ -875,6 +875,8 @@
   "sv_pcs": "PCs",
   "sv_mode_single": "Standalone",
   "sv_mode_cluster": "Clustering",
+  "sv_exp": "Experimental",
+  "sv_exp_help": "Clustering is experimental and not ready for production: so far it was tested on virtual machines only. Try it before a whole room depends on it, and keep a backup of the database.",
   "sv_single": "This server works on its own: it shares nothing with other Broom servers and opens no port for them. Several standalone servers may be on one network, but only one of them may have its DHCP server on.",
   "sv_to_clustering": "Change to Clustering",
   "sv_what_it_does": "Several Broom servers for one room. Each has the machines, settings and accounts of the primary. The disks PCs boot from are copied to each. When one is down, its PCs start from another; when the primary stays away for half a minute, another server becomes the primary.",

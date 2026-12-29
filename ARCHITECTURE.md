@@ -231,7 +231,8 @@ use separate configuration files.
 ## Several servers
 
 A server is **standalone**, the default, or part of a **cluster**. A standalone one shares nothing with other servers
-and opens no port for them. The rest of this section is about clusters.
+and opens no port for them. Clusters are experimental and not ready for production. The rest of this section is about
+them.
 
 Servers join on the Servers page ([overview](docs/architecture/1-deployment.md),
 [design](docs/superpowers/specs/2026-12-24-ha-design.md),
