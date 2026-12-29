@@ -508,6 +508,9 @@ pub(crate) fn still_allowed(w: Option<&Who>, need: &Need) -> bool {
 /// Paths reachable without a session: boot/client endpoints + the login API + the static shell (HTML only, no data).
 pub(crate) fn is_public(method: &axum::http::Method, path: &str) -> bool {
     use axum::http::Method;
+    if crate::health::is_request(method, path) {
+        return true;
+    }
     const OPEN: &[&str] = &[
         "/boot.ipxe",
         "/boot/start",

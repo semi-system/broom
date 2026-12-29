@@ -43,6 +43,9 @@ parking_lot = "0.12.5"   # Mutex without poisoning: a panicking handler must not
 mimalloc = "0.1.52"   # global allocator: musl's malloc serializes threads (iSCSI daemon QD32 reads: 2× slower with it)
 utoipa = "6.0.0"   # OpenAPI document of the web API (openapi.rs): each module describes its own routes
 
+[dev-dependencies]
+tokio = { version = "1.53.3", features = ["test-util"] }
+
 [features]
 # Release build (CI): web UI / iPXE / scripts not embedded — loaded from the release's broom-assets.zip (assets.rs).
 # build.sh turns it on by itself when assets.pin holds a pin.

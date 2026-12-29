@@ -36,6 +36,13 @@ fn stage_dir() -> String {
         .into_owned()
 }
 
+pub(crate) const GOLDEN_FILES: [&str; 4] = [
+    "efi.tar.gz",
+    "child-template.vhdx",
+    "child-template.off",
+    "base-template.vhdx",
+];
+
 /// The Windows scripts (scripts/<name>) the stage puts in BROOMWIN broom\ (the golden only holds fixed stubs that run
 /// them). ASCII only.
 /// - broom-done.ps1: first logon (when base.vhdx is created on each machine): writes base.ok to BROOMWIN, then restarts
@@ -211,12 +218,7 @@ pub fn publish(
     // the previous hash during a publish never gets the new templates next to its old golden).
     // (The Windows scripts are not per image: install_scripts.)
     let mut sums = format!("{hash}  golden\n");
-    for f in [
-        "efi.tar.gz",
-        "child-template.vhdx",
-        "child-template.off",
-        "base-template.vhdx",
-    ] {
+    for f in GOLDEN_FILES {
         let h =
             crate::hash::file_hash(&format!("{out}/{f}")).ok_or(format!("sha256 of {f} failed"))?;
         sums.push_str(&format!("{h}  {f}\n"));

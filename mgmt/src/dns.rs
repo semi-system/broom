@@ -203,6 +203,36 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
+/// Exercise the local listener and its policy response without an upstream lookup.
+pub(crate) async fn health(server: Ipv4Addr) -> Result<(), String> {
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .await
+        .map_err(|err| err.to_string())?;
+    socket
+        .connect((server, 53))
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut query = vec![0x42, 0x52, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in FIREFOX_CANARY.split('.') {
+        query.push(label.len() as u8);
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.extend_from_slice(&[0, 0, 1, 0, 1]); // root label, A, IN
+    socket.send(&query).await.map_err(|err| err.to_string())?;
+    let mut response = [0; 512];
+    let n = socket
+        .recv(&mut response)
+        .await
+        .map_err(|err| err.to_string())?;
+    // Approved clients receive NXDOMAIN for the canary. Other clients receive REFUSED.
+    for rcode in [3, 5] {
+        if answer(&query, rcode).as_deref() == Some(&response[..n]) {
+            return Ok(());
+        }
+    }
+    Err("invalid DNS health response".into())
+}
+
 pub fn allowed_count() -> usize {
     ALLOWED.lock().ips.len()
 }

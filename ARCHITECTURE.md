@@ -51,13 +51,13 @@ The management process uses Tokio and Axum. The browser UI uses JavaScript and B
 Server-sent events report publish progress. WebSockets carry remote console traffic.
 The server can provide DHCP, TFTP and DNS on the client network.
 
-The running management API is v1. It keeps its original `/api/...` URLs and
+The v1 management API keeps its original `/api/...` URLs and
 serves a generated description at `/api/openapi.json` after sign-in.
 The [v2 contract](api/v2/openapi.yaml) reserves `/api/v2/...` for new
 operations. Its [standalone Rust crate](api/v2/rust/) is tested separately
 and is not mounted in `bootrom-mgmt`. See the [API guide](api/README.md).
-The proposed public [health endpoint](docs/api/v2/health.md) reports
-management and component health to monitoring clients.
+The public [v2 health endpoint](docs/api/v2/health.md) reports management and
+component health to monitoring clients.
 
 ## Process boundary
 

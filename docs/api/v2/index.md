@@ -1,18 +1,24 @@
 ---
 title: Broom API v2 draft
-description: Review the proposed health checks, session access and machine management operations.
+description: Use the public health check and review proposed machine management operations.
 permalink: /api/v2/
 redirect_from: /api/v2.html
 date: 2026-12-28
-last_modified_at: 2026-12-28
+last_modified_at: 2026-12-29
 ---
 
 [All APIs](/api/) | [Current v1 routes](/api/v1.html)
 
-**Design draft.** No v2 routes are mounted in the running server.
-Use [v1](/api/v1.html) for an installed system. The
-[OpenAPI contract](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
-defines the proposed requests, responses and examples.
+Health is available in the management server. Machine management in v2
+is a design draft. Use [v1](/api/v1.html) for machine requests on an
+installed system. The [v2 OpenAPI contract](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
+covers both.
+
+To enable interactive v2 documentation, set `BROOM_V2_DOCS=1` in the
+management service's environment and restart it. Sign in to the web admin
+and open `/v2/docs` on the same server. The Swagger page and its YAML at
+`/v2/docs/openapi.yaml` are disabled by default and require a session when
+enabled. Health is public with either setting.
 
 ## Choose a task
 

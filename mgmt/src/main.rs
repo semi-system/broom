@@ -42,6 +42,7 @@ mod golden;
 mod goldenram;
 mod groups;
 mod hash;
+mod health;
 mod hostnet;
 mod images;
 mod inventory;
@@ -367,6 +368,7 @@ pub(crate) const WEB_TOTAL: usize = 4096;
 pub struct AppState {
     /// Storage driver (db/): SQLite built in, others plug in behind the same trait.
     pub db: Box<dyn db::Db>,
+    pub(crate) health: health::Health,
     /// Publish job status by image name: "⏳ ..." running | "✓ ..." done | "✗ ..." failed.
     pub jobs: Mutex<std::collections::HashMap<String, String>>,
     /// Job changes (name, status) → SSE "job" events.
@@ -558,6 +560,7 @@ async fn main() {
     std::fs::create_dir_all(tftp_dir()).ok();
     let state: SharedState = Arc::new(AppState {
         db: database,
+        health: health::Health::default(),
         jobs: Mutex::new(std::collections::HashMap::new()),
         job_tx: tokio::sync::broadcast::channel(64).0,
         versions_lock: Mutex::new(()),
@@ -650,6 +653,7 @@ async fn main() {
     tokio::spawn(sysmon::run(state.clone()));
     tokio::spawn(update::background(state.clone())); // auto update + schedule
 
+    let v2_docs = std::env::var("BROOM_V2_DOCS").is_ok_and(|value| value == "1");
     let app = Router::new()
         .route("/login", get(login_page)) // standalone sign-in page (auth.rs); public
         .route("/i18n.js", get(asset)) // the UI's translations (static/i18n/); public: the sign-in page
@@ -715,6 +719,8 @@ async fn main() {
         .merge(users::routes()) // accounts (owners)
         .merge(openapi::routes()) // the API as an OpenAPI document
         .merge(apidocs::routes()) // the same, as a page (Swagger UI)
+        .merge(apidocs::v2_routes(v2_docs))
+        .merge(health::routes())
         // Serve boot assets over HTTP (kernel/initrd much faster than TFTP).
         // /tftp/... -> <home>/tftp/... (e.g. http://SERVER/tftp/broom-stage/vmlinuz); a Windows golden set to RAM
         // from its RAM copy.

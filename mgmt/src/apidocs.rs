@@ -17,6 +17,17 @@ pub fn routes() -> Router<SharedState> {
         .route("/api-docs/{file}", get(file))
 }
 
+pub(crate) fn v2_routes(enabled: bool) -> Router<SharedState> {
+    let router = Router::new();
+    if enabled {
+        router
+            .route("/v2/docs", get(v2_page))
+            .route("/v2/docs/openapi.yaml", get(v2_spec))
+    } else {
+        router
+    }
+}
+
 /// The files of the page: name in the URL → (asset, content type).
 const FILES: &[(&str, &str, &str)] = &[
     (
@@ -49,6 +60,23 @@ const FILES: &[(&str, &str, &str)] = &[
 /// GET /api-docs — the API page.
 async fn page() -> Html<&'static str> {
     Html(crate::assets::text("static/swagger/index.html"))
+}
+
+async fn v2_page() -> Html<String> {
+    Html(
+        crate::assets::text("static/swagger/index.html")
+            .replace("/api/openapi.json", "/v2/docs/openapi.yaml"),
+    )
+}
+
+async fn v2_spec() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/yaml"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../../api/v2/openapi.yaml"),
+    )
 }
 
 /// GET /api-docs/{file} — Swagger UI's script and stylesheet, and its licenses.

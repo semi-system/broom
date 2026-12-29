@@ -594,6 +594,7 @@ fn qemu_paths_keep_their_commas() {
 fn state() -> crate::SharedState {
     std::sync::Arc::new(crate::AppState {
         db: crate::db::open(":memory:").unwrap(),
+        health: Default::default(),
         jobs: Default::default(),
         job_tx: tokio::sync::broadcast::channel(8).0,
         versions_lock: Default::default(),

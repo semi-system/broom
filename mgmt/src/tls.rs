@@ -408,8 +408,8 @@ fn der(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     (b.len() >= len).then(|| (tag, &b[..len], &b[len..]))
 }
 
-/// A certificate's notAfter (X.509: Certificate → tbsCertificate → [version] serial sigAlg issuer validity), unix seconds.
-pub(crate) fn der_not_after(cert: &[u8]) -> Option<u64> {
+/// X.509 Certificate → tbsCertificate → [version] serial sigAlg issuer validity.
+fn validity(cert: &[u8]) -> Option<&[u8]> {
     let (0x30, c, _) = der(cert)? else {
         return None;
     };
@@ -423,8 +423,11 @@ pub(crate) fn der_not_after(cert: &[u8]) -> Option<u64> {
         t = der(t)?.2; // serial, signature algorithm, issuer
     }
     let (0x30, v, _) = der(t)? else { return None };
-    let (_, _, v) = der(v)?; // notBefore
-    let (tag, s, _) = der(v)?;
+    Some(v)
+}
+
+/// Interpret an ASN.1 UTCTime or GeneralizedTime from the validity sequence.
+fn der_time(tag: u8, s: &[u8]) -> Option<u64> {
     let s = std::str::from_utf8(s).ok()?;
     let (y, rest) = match tag {
         0x17 => {
@@ -438,6 +441,38 @@ pub(crate) fn der_not_after(cert: &[u8]) -> Option<u64> {
     let date = time::Date::from_calendar_date(y, time::Month::try_from(n(0)?).ok()?, n(2)?).ok()?;
     let at = time::PrimitiveDateTime::new(date, time::Time::from_hms(n(4)?, n(6)?, n(8)?).ok()?);
     u64::try_from(at.assume_utc().unix_timestamp()).ok()
+}
+
+/// A certificate's notAfter in Unix seconds.
+pub(crate) fn der_not_after(cert: &[u8]) -> Option<u64> {
+    let (_, _, end) = der(validity(cert)?)?;
+    let (tag, time, _) = der(end)?;
+    der_time(tag, time)
+}
+
+pub(crate) fn health_port() -> u16 {
+    HTTPS_PORT.load(Ordering::Relaxed)
+}
+
+pub(crate) async fn health(port: u16) -> Result<(), String> {
+    if !LISTENING.load(Ordering::Relaxed) {
+        return Err("HTTPS listener is not running".into());
+    }
+    let resolver = RESOLVER.get().ok_or("HTTPS certificate is not loaded")?;
+    let key = resolver.0.read().clone();
+    let leaf = key.cert.first().ok_or("HTTPS certificate is missing")?;
+    let (tag, start, end) = der(validity(leaf.as_ref()).ok_or("invalid HTTPS certificate")?)
+        .ok_or("missing HTTPS certificate start date")?;
+    let start = der_time(tag, start).ok_or("invalid HTTPS certificate start date")?;
+    let (tag, end, _) = der(end).ok_or("missing HTTPS certificate expiry")?;
+    let end = der_time(tag, end).ok_or("invalid HTTPS certificate expiry")?;
+    if !(start..end).contains(&crate::now_secs()) {
+        return Err("HTTPS certificate is outside its validity period".into());
+    }
+    tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|err| format!("HTTPS listener: {err}"))?;
+    Ok(())
 }
 
 /// HTTPS connections, their TLS handshakes done concurrently (a slow client never holds the others up).
@@ -583,7 +618,10 @@ pub(crate) fn plain_http(
 
 /// HTTP side (:80): while HTTPS is up and on, admin pages → https://, admin API → 403.
 pub async fn http_side(State(st): State<SharedState>, req: Request<Body>, next: Next) -> Response {
-    if !LISTENING.load(Ordering::Relaxed) || !enabled(&st) {
+    if crate::health::is_request(req.method(), req.uri().path())
+        || !LISTENING.load(Ordering::Relaxed)
+        || !enabled(&st)
+    {
         return next.run(req).await;
     }
     let host = req

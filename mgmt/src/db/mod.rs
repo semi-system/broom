@@ -2,6 +2,7 @@
 // below; all SQL lives in a driver file. Built-in: SQLite (db/sqlite.rs).
 // Adding MySQL/Postgres = a new file implementing `Db` + one branch in `open()`.
 use serde::Serialize;
+use std::collections::HashMap;
 
 mod sqlite;
 
@@ -107,6 +108,8 @@ pub struct BenchRow {
 pub trait Db: Send + Sync {
     // --- config (key/value) ---
     fn get_config(&self, key: &str, default: &str) -> String;
+    /// Read settings and images for a health round. Missing settings are omitted.
+    fn health_inputs(&self, keys: &[&str]) -> DbResult<(HashMap<String, String>, Vec<Image>)>;
     fn set_config(&self, key: &str, value: &str) -> DbResult<()>;
     /// Gone (a deleted machine's settings).
     fn delete_config(&self, key: &str) -> DbResult<()>;

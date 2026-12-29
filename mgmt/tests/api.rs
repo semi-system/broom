@@ -7,6 +7,35 @@ use common::*;
 use serde_json::json;
 
 #[test]
+fn v2_docs_when_enabled() {
+    sandbox("v2_docs_when_enabled", || {
+        let home = Home::new("v2-docs");
+        let _srv = Server::start_bin(
+            &home,
+            std::path::Path::new(env!("CARGO_BIN_EXE_bootrom-mgmt")),
+            &[],
+            &[("BROOM_V2_DOCS", "1")],
+        );
+        let anon = Http::new();
+        let nav = anon.request("GET", "/v2/docs", &[("Accept", "text/html")], b"");
+        assert_eq!((nav.status, nav.header("location")), (303, Some("/login")));
+        assert_eq!(anon.get("/v2/docs/openapi.yaml").status, 401);
+        let owner = admin(&home);
+        let page = owner.get("/v2/docs");
+        assert_eq!(page.status, 200);
+        assert!(
+            page.text()
+                .contains("data-spec-url=\"/v2/docs/openapi.yaml\"")
+        );
+        assert_eq!(owner.get("/api-docs/init.js").status, 200);
+        let spec = owner.get("/v2/docs/openapi.yaml");
+        assert_eq!(spec.status, 200);
+        assert_eq!(spec.header("content-type"), Some("application/yaml"));
+        assert_eq!(spec.text(), include_str!("../../api/v2/openapi.yaml"));
+    });
+}
+
+#[test]
 fn api_contract() {
     sandbox("api_contract", || {
         let home = Home::new("api");
@@ -72,6 +101,9 @@ fn api_contract() {
             "public"
         );
         assert_eq!(doc["paths"]["/api/users"]["get"]["x-broom-access"], "owner");
+        assert!(doc["paths"].get("/api/v2/health").is_none());
+        assert_eq!(h.get("/v2/docs").status, 404);
+        assert_eq!(h.get("/v2/docs/openapi.yaml").status, 404);
         let nav = anon.request("GET", "/api-docs", &[("Accept", "text/html")], b"");
         assert_eq!((nav.status, nav.header("location")), (303, Some("/login")));
         let page = h.get("/api-docs");
@@ -96,6 +128,22 @@ fn api_contract() {
             cookie: Some("broom_session=99999999999.00ff".into()),
             ..Http::new()
         };
+        let health = anon.get("/api/v2/health");
+        assert_eq!(health.header("cache-control"), Some("no-store"));
+        let report = health.json();
+        match report["status"].as_str() {
+            Some("ok" | "degraded") => assert_eq!(health.status, 200),
+            Some("unavailable") => assert_eq!(health.status, 503),
+            _ => panic!("invalid health report: {report}"),
+        }
+        assert_eq!(report["components"].as_object().unwrap().len(), 8);
+        assert_eq!(report["components"]["database"], "ok");
+        assert_eq!(report["components"]["https"], "disabled");
+        let forged_health = forged.get("/api/v2/health");
+        assert_eq!(forged_health.status, health.status);
+        assert_eq!(forged_health.json(), report);
+        let wrong_host = anon.request("GET", "/api/v2/health", &[("Host", "other.example")], b"");
+        assert_eq!(wrong_host.status, 421);
         assert_eq!(
             forged.get("/api/status").status,
             401,

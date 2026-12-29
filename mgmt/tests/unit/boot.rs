@@ -479,6 +479,7 @@ fn a_waiting_machine_is_logged_once() {
 fn state() -> crate::SharedState {
     std::sync::Arc::new(crate::AppState {
         db: crate::db::open(":memory:").unwrap(),
+        health: Default::default(),
         jobs: Default::default(),
         job_tx: tokio::sync::broadcast::channel(8).0,
         versions_lock: Default::default(),

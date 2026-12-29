@@ -773,6 +773,13 @@ pub(crate) fn router_boot_file(secure_boot_clients: bool) -> &'static str {
     }
 }
 
+/// Whether the current TFTP and DHCP listener tasks are running.
+pub(crate) fn listeners(st: &SharedState) -> (bool, bool) {
+    let net = st.net.lock();
+    let running = |index: usize| net.get(index).is_some_and(|task| !task.is_finished());
+    (running(0), running(1))
+}
+
 /// (Re)start the network boot services: TFTP (:69, iPXE) always, the DHCP server (:67) only when it is on
 /// (`dhcp_mode` = "full"). With the DHCP server off, the LAN's own DHCP (a router) points PXE clients here with
 /// next-server/option 66 + boot file/option 67, and tftp.rs's autoexec.ipxe sends iPXE on to the boot menu.

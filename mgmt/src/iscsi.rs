@@ -90,6 +90,34 @@ pub fn stats() -> Option<crate::iscsid::Resp> {
     call(&Req::List).ok()
 }
 
+/// Check the existing control socket without starting the daemon.
+pub(crate) async fn health() -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let mut socket = tokio::net::UnixStream::connect(SOCK)
+        .await
+        .map_err(|err| err.to_string())?;
+    socket
+        .write_all(b"\"Version\"\n")
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut line = Vec::new();
+    BufReader::new(socket.take(4096))
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|err| err.to_string())?;
+    if !line.ends_with(b"\n") {
+        return Err("incomplete iSCSI response".into());
+    }
+    let response: Resp = serde_json::from_slice(&line).map_err(|err| err.to_string())?;
+    if let Some(err) = response.err {
+        return Err(err);
+    }
+    if response.version.is_empty() {
+        return Err("missing iSCSI daemon version".into());
+    }
+    Ok(())
+}
+
 /// Serve exactly these games disks.
 pub fn games_set(disks: Vec<crate::iscsid::games::Config>) -> Result<(), String> {
     call_up(&Req::GamesSet { disks }).map(|_| ())

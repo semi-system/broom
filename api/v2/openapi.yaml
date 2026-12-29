@@ -3,7 +3,10 @@ info:
   title: Broom Management API
   version: 2.0.0-draft.2
   description: |
-    API v2 draft for the management UI. These routes are not mounted yet.
+    The public Health operation is available on the running management server.
+    Machines operations are a design draft.
+    Enable the v2 Swagger UI with BROOM_V2_DOCS=1, restart the management
+    service, and sign in to open /v2/docs.
     Existing v1 clients keep their original unversioned URLs.
     The default credential is a signed-in browser session. x-broom-access
     describes the access policy. The health endpoint is public.
@@ -21,7 +24,7 @@ tags:
     externalDocs:
       url: https://broom.hainth.edu.vn/api/v2/health.html
   - name: Machines
-    description: Registered machines and their configured network identity.
+    description: Draft operations for managing registered machines and their configured network identity.
 paths:
   /api/v2/health:
     get:

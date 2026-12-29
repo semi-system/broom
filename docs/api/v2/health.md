@@ -56,8 +56,10 @@ five-second cache is internal to Broom.
 
 ## Component probes
 
-The server runs these read-only probes in parallel with per-probe timeouts
-and an overall deadline. A probe reports `ok` on success, `unavailable` on
+Each module runs a server-side probe. The public endpoint aggregates all
+results into one response. The server allows up to 500 ms for configuration
+reads, up to one second per probe, and up to two seconds for the round.
+A probe reports `ok` on success, `unavailable` on
 failure or timeout, and `disabled` for an explicitly turned-off feature.
 Disabled components do not affect overall health. If configuration is
 unreadable, treat the affected check as required and unavailable.
@@ -66,11 +68,11 @@ unreadable, treat the affected check as required and unavailable.
 | --- | --- | --- |
 | `database` | Run a lightweight read-only query. | Required boot operations cannot continue from cache if PostgreSQL is unavailable. |
 | `storage` | Check that configured volumes are mounted and accessible. | Always |
-| `boot-assets` | Check that files needed by enabled boot modes are readable. | Always |
+| `boot-assets` | Check the iPXE loaders, published Linux and Windows boot assets, and diskless goldens assigned to groups. | Always |
 | `tftp` | Check that the boot listener started and is running. | Always |
 | `iscsi` | Request read-only status from the local daemon. | Configured disks depend on it |
 | `dhcp` | Check that the built-in listener started and is running. | Built-in DHCP is enabled |
-| `dns` | Send a bounded query to the configured resolver. | Optional |
+| `dns` | Query the local DNS listener and validate its policy response. | Optional |
 | `https` | Check that the HTTPS listener is running and its current certificate is valid. | Optional |
 
 If PostgreSQL is unavailable but the cache still lets clients boot,

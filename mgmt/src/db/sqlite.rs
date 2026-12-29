@@ -3,6 +3,8 @@
 // (r2d2) only if there are ever many concurrent writers.
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::collections::HashMap;
+use std::time::Duration;
 
 use super::{BenchRow, Db, DbResult, Driver, Image, Lease, Machine, NewImage};
 
@@ -255,6 +257,37 @@ impl Db for Sqlite {
             .prepare_cached("SELECT value FROM config WHERE key=?1")
             .and_then(|mut s| s.query_row([key], |r| r.get(0)))
             .unwrap_or_else(|_| default.to_string())
+    }
+
+    fn health_inputs(&self, keys: &[&str]) -> DbResult<(HashMap<String, String>, Vec<Image>)> {
+        let c = self
+            .c
+            .try_lock_for(Duration::from_millis(100))
+            .ok_or("database connection busy")?;
+        let mut query = c
+            .prepare_cached("SELECT value FROM config WHERE key=?1")
+            .map_err(e)?;
+        let mut settings = HashMap::new();
+        for &key in keys {
+            if let Some(value) = query
+                .query_row([key], |row| row.get(0))
+                .optional()
+                .map_err(e)?
+            {
+                settings.insert(key.to_owned(), value);
+            }
+        }
+        let mut query = c
+            .prepare(&format!(
+                "SELECT {IMAGE_COLS} FROM images WHERE boot_script IS NOT NULL"
+            ))
+            .map_err(e)?;
+        let images = query
+            .query_map([], image_row)
+            .map_err(e)?
+            .collect::<Result<_, _>>()
+            .map_err(e)?;
+        Ok((settings, images))
     }
 
     fn update_config(

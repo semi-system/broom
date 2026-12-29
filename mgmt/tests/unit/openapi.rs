@@ -115,6 +115,8 @@ const NOT_API: &[&str] = &[
     "/novnc/{*path}",
     "/api-docs",
     "/api-docs/{file}",
+    "/v2/docs",
+    "/v2/docs/openapi.yaml",
 ];
 
 /// Every `.route("…")` of the server's source.
@@ -148,9 +150,17 @@ fn every_route_is_in_the_document_and_back() {
     let described: std::collections::BTreeSet<String> =
         document().paths.paths.keys().cloned().collect();
     let routed = routed_paths();
+    // The mounted v2 route is specified in the separate v2 contract.
+    let health = crate::health::PATH;
+    assert!(routed.contains(health));
+    assert!(!described.contains(health));
+    let v2 = include_str!("../../../api/v2/openapi.yaml");
+    assert!(v2.lines().any(|line| line == format!("  {health}:")));
     let missing: Vec<&String> = routed
         .iter()
-        .filter(|p| !NOT_API.contains(&p.as_str()) && !described.contains(*p))
+        .filter(|p| {
+            p.as_str() != health && !NOT_API.contains(&p.as_str()) && !described.contains(*p)
+        })
         .collect();
     assert!(
         missing.is_empty(),

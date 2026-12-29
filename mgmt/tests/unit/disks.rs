@@ -40,6 +40,7 @@ fn reports_are_the_machines_own_and_one_a_minute() {
 fn state() -> crate::SharedState {
     std::sync::Arc::new(crate::AppState {
         db: crate::db::open(":memory:").unwrap(),
+        health: Default::default(),
         jobs: Default::default(),
         job_tx: tokio::sync::broadcast::channel(8).0,
         versions_lock: Default::default(),
