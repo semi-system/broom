@@ -18,8 +18,7 @@ defines the proposed requests, responses and examples.
 
 | Task | Request | Access |
 | --- | --- | --- |
-| [Check the server](/api/v2/health.html) | `GET /api/v2/health` | Public summary. Owners receive details. |
-| [Check one service](/api/v2/health.html#check-one-component) | `GET /api/v2/health/{component}` | Owner |
+| [Check the server](/api/v2/health.html) | `GET /api/v2/health` | Public overall status and component results. |
 | [List registrations](/api/v2/machines.html#page-through-registrations) | `GET /api/v2/machines` | Signed-in account |
 | [Read a registration](/api/v2/machines.html) | `GET /api/v2/machines/{id}` | Signed-in account |
 | [Register a machine](/api/v2/machines.html#register-a-machine) | `POST /api/v2/machines` | Owner |
@@ -29,4 +28,3 @@ defines the proposed requests, responses and examples.
 - [Conventions](/api/v2/conventions.html) covers URLs, JSON fields and pagination.
 - [Authentication](/api/v2/authentication.html) explains session access.
 - [Errors](/api/v2/errors.html) distinguishes failed requests from negative health results.
-- [Watchdog architecture](/architecture/watchdog.html) describes local health probes and recovery boundaries.

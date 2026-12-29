@@ -1,6 +1,6 @@
 ---
 title: API v2 authentication
-description: Access public health summaries and use browser sessions for protected operations.
+description: Access public health reports and use browser sessions for protected operations.
 permalink: /api/v2/authentication.html
 date: 2026-12-28
 last_modified_at: 2026-12-28
@@ -12,8 +12,7 @@ last_modified_at: 2026-12-28
 
 | Request | Anonymous | Member | Owner |
 | --- | --- | --- | --- | --- |
-| Server health | Summary | Summary | Details |
-| Component health | 401 | 403 | Allowed |
+| Server health | Full report | Full report | Full report |
 | List or read machines | 401 | Allowed | Allowed |
 | Register a machine | 401 | 403 | Allowed |
 
@@ -23,9 +22,7 @@ general-purpose API tokens.
 
 ## Health requests
 
-Send `GET /api/v2/health` without a cookie to read the aggregate status.
-An invalid session returns 401. For component requests, check the session
-and owner role before looking up the component name. Missing or invalid
-sessions return 401. Signed-in members receive 403.
+Every caller receives the same report from `GET /api/v2/health`.
+Session cookies do not affect the result.
 
 Redact session cookies from logs and traces.

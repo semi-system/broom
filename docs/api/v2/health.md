@@ -1,88 +1,71 @@
 ---
 title: API v2 health checks
-description: Read the public status, interpret component states and distinguish service failures from failed checks.
+description: Check overall health and every component through one public endpoint.
 permalink: /api/v2/health.html
 date: 2026-12-28
-last_modified_at: 2026-12-28
+last_modified_at: 2026-12-29
 ---
 
 [API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
 
-## Check the server
-
-An external monitor sends `GET /api/v2/health` without credentials.
-Anonymous callers and signed-in members see just one field.
-
-```json
-{"status": "healthy"}
-```
-
-| HTTP | Status | Meaning |
-| --- | --- | --- |
-| 200 | `healthy` | All enabled checks passed. |
-| 200 | `degraded` | Some work can continue. Inspect the component map. |
-| 503 | `unhealthy` | At least one required check failed or could not be confirmed. |
-
-A monitor that checks only HTTP codes will miss warnings. Read the status
-to alert on degradation. Do not use aggregate health as a restart trigger.
-A 503 confirms that the management process answered the request.
-
-## Inspect component states
-
-An [owner session](/api/v2/authentication.html) adds the complete component map. In this HTTP 200 example, the DNS service
-failed and built-in DHCP was deliberately turned off.
+`GET /api/v2/health` returns the same report to every caller. Each response
+contains the overall `status`, the state of every component, and the
+`Cache-Control: no-store` header.
 
 ```json
 {
   "status": "degraded",
   "components": {
-    "database": "healthy",
-    "storage": "healthy",
-    "boot-assets": "healthy",
-    "iscsi": "healthy",
-    "tftp": "healthy",
+    "database": "ok",
+    "storage": "ok",
+    "boot-assets": "ok",
+    "tftp": "ok",
+    "iscsi": "ok",
     "dhcp": "disabled",
-    "dns": "unhealthy",
-    "https": "healthy"
+    "dns": "unavailable",
+    "https": "ok"
   }
 }
 ```
 
-| Component | Observation | Required for overall health |
+| HTTP | Status | Meaning |
 | --- | --- | --- |
-| `database` | A bounded read of management data succeeds. | Always |
-| `storage` | Required volumes are mounted and accessible. Low space is a warning. | Always |
-| `boot-assets` | Files needed by the configured boot modes are readable. | Always |
-| `tftp` | The boot file listener is running. | Always |
-| `iscsi` | The disk daemon responds to a read-only status request. Zero sessions is valid. | When configured disks depend on it |
-| `dhcp` | The built-in listener is running in full mode. | When built-in DHCP is enabled |
-| `dns` | Configured DNS service is active. | Optional |
-| `https` | The configured TLS listener is active with a valid certificate. | Optional |
+| 200 | `ok` | All enabled components passed. |
+| 200 | `degraded` | A component is unavailable, but required capabilities still work. |
+| 503 | `unavailable` | At least one required component is unavailable. |
 
-Use `disabled` only for a deliberately inactive feature. A failed startup
-does not count as disabled. If a dependency's configuration cannot be
-read, report `unknown` and treat an uncertain requirement as required.
+Alert on `degraded` in the response body even when the HTTP code is 200.
+HTTP 503 signals that a required capability is unavailable. Monitoring clients record check time and measure response
+time from request start to response completion.
 
-A required `unhealthy` or `unknown` takes precedence. Otherwise, any
-`degraded` check or an optional `unhealthy` or `unknown` yields
-`degraded`. Ignore disabled services. All remaining cases are healthy.
+## Component probes
 
-## Check one component
+The server runs these read-only probes in parallel with per-probe timeouts
+and an overall deadline. A probe reports `ok` on success, `unavailable` on
+failure or timeout, and `disabled` for an explicitly turned-off feature.
+Disabled components do not affect overall health. If configuration is
+unreadable, treat the affected check as required and unavailable.
 
-An owner can send `GET /api/v2/health/dns`. For the example
-above, that specific request returns HTTP 503.
+| Component | Probe | Required when |
+| --- | --- | --- |
+| `database` | Run a lightweight read-only query. | Required boot operations cannot continue from cache if PostgreSQL is unavailable. |
+| `storage` | Check that configured volumes are mounted and accessible. | Always |
+| `boot-assets` | Check that files needed by enabled boot modes are readable. | Always |
+| `tftp` | Check that the boot listener started and is running. | Always |
+| `iscsi` | Request read-only status from the local daemon. | Configured disks depend on it |
+| `dhcp` | Check that the built-in listener started and is running. | Built-in DHCP is enabled |
+| `dns` | Send a bounded query to the configured resolver. | Optional |
+| `https` | Check that the HTTPS listener is running and its current certificate is valid. | Optional |
 
-```json
-{"status": "unhealthy"}
-```
+If PostgreSQL is unavailable but the cache still lets clients boot,
+report `database: unavailable` and return `200 degraded` as long as no other
+required check fails. If clients cannot boot from cache, the database
+failure makes the report `503 unavailable`.
 
-A single check returns 200 for `healthy`, `degraded` or `disabled`, and
-503 for `unhealthy` or `unknown`. Unknown means the component exists
-but lacks a reliable observation. An unrecognized name returns 404
-after authorization. Names are lowercase and case-sensitive.
+Health checks only observe and report. They do not restart services or VMs,
+change DHCP state, or trigger HA failover.
 
-All health responses use `Cache-Control: no-store`. Neither result format
-contains addresses, paths, versions, counters, credentials or raw errors.
-Checks are read-only. See [errors](/api/v2/errors.html) for failed requests
-and [Watchdog recovery](/architecture/watchdog.html#recovery-policy) for
-how to interpret an unreachable process.
+Keep diagnostic details in server logs. The public result exposes only
+component names and states. A 503 confirms that the management process
+answered. Use the report to alert on dependency failures and let the host
+supervisor handle process exits.
