@@ -10,7 +10,7 @@ last_modified_at: 2026-12-28
 
 ## URLs and versions
 
-Use the Broom server's origin. The OpenAPI server URL is `/` and every
+Use the Broom server's HTTPS origin for every v2 request. The OpenAPI server URL is `/` and every
 path includes `/api/v2`. For example, an SDK configured with the origin
 `https://broom.example` should call `https://broom.example/api/v2/machines`.
 Adding the prefix to the origin as well would duplicate it.

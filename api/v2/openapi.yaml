@@ -3,6 +3,7 @@ info:
   title: Broom Management API
   version: 2.0.0-draft.3
   description: |
+    All v2 operations require HTTPS, including public health checks.
     The public Health operation is available on the running management server.
     Machines operations and API key management are design drafts.
     Enable the v2 Swagger UI with BROOM_V2_DOCS=1, restart the management
@@ -13,6 +14,7 @@ info:
     Clients should branch on the error code, not the human-readable message.
 servers:
   - url: /
+    description: Broom server HTTPS origin
 security:
   - session: []
 tags:
@@ -488,9 +490,7 @@ components:
       scheme: bearer
       bearerFormat: broom_v2
       description: |
-        Send Authorization: Bearer broom_v2_<keyId>.<secret> over HTTP or
-        HTTPS. Bearer requests on supported operations can use either
-        listener independently of the web panel's HTTPS redirect setting.
+        Send Authorization: Bearer broom_v2_<keyId>.<secret> over HTTPS.
         Only operations with this security scheme accept API keys.
   headers:
     NoStore:

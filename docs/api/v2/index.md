@@ -9,6 +9,8 @@ last_modified_at: 2026-12-29
 
 [All APIs](/api/) | [Current v1 routes](/api/v1.html)
 
+All API v2 requests require HTTPS, including the public health check.
+
 Health is available in the management server. V2 machine management and
 API keys are design drafts. Use [v1](/api/v1.html) for machine requests
 on an installed system. The [v2 OpenAPI contract](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
@@ -16,7 +18,7 @@ covers both the running endpoint and the draft operations.
 
 To enable interactive v2 documentation, set `BROOM_V2_DOCS=1` in the
 management service's environment and restart it. Sign in to the web admin
-and open `/v2/docs` on the same server. The Swagger page and its YAML at
+and open `/v2/docs` on the server’s HTTPS origin. The Swagger page and its YAML at
 `/v2/docs/openapi.yaml` are disabled by default and require a session when
 enabled. Health is public with either setting.
 

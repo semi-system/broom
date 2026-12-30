@@ -8,7 +8,7 @@ last_modified_at: 2026-12-29
 
 [API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
 
-`GET /api/v2/health` returns the same report to every caller. Each response
+Over HTTPS, `GET /api/v2/health` returns the same report to every caller. Each response
 contains the overall `status`, the state of every component, and the
 `Cache-Control: no-store` header.
 
