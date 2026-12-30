@@ -1,0 +1,342 @@
+paths:
+  /api/v2/api-keys:
+    get:
+      tags: [API Keys]
+      operationId: listApiKeys
+      summary: List API keys
+      description: |
+        Returns metadata for visible keys, including expired and revoked keys.
+        A Bearer key sees itself and its descendants. Secrets are never returned.
+      responses:
+        '200':
+          description: Visible API key metadata in the items array.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [API Keys]
+      operationId: createApiKey
+      summary: Issue an API key
+      description: |
+        For the first key, use an Owner session without a Bearer header.
+        Replace the example CIDR with the application's source network.
+        Omitted grants default to an empty list. Save `apiKey` now for Bearer
+        authentication. Only this response includes it. Use `key.id` to manage the key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApiKey'
+      responses:
+        '201':
+          description: Issued API key and its metadata.
+          headers:
+            Location:
+              required: true
+              description: Relative URL of the issued key's metadata.
+              schema:
+                type: string
+                example: /api/v2/api-keys/87d200fba20540cb955bbaa02336fae4
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedApiKey'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/ApiKeyWriteConflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/api-keys/{keyId}:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyId'
+    get:
+      tags: [API Keys]
+      operationId: getApiKey
+      summary: Read API key metadata
+      description: |
+        Use the public ID from `key.id`. Check `status` for inherited revocation
+        or expiry. The secret cannot be retrieved.
+      responses:
+        '200':
+          $ref: '#/components/responses/ApiKeyMetadata'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [API Keys]
+      operationId: updateApiKey
+      summary: Update an active API key
+      description: |
+        Omitted fields keep their value. An explicit null expiry removes the
+        expiry date. Supplied CIDRs or grants replace the corresponding list.
+        Send `{"grants": []}` to clear all permissions. Narrowing permissions,
+        source networks or lifetime permanently revokes child branches that
+        no longer fit. Invalid updates leave the original policy intact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateApiKey'
+      responses:
+        '200':
+          $ref: '#/components/responses/ApiKeyMetadata'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/InactiveApiKey'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v2/api-keys/{keyId}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/ApiKeyId'
+    post:
+      tags: [API Keys]
+      operationId: revokeApiKey
+      summary: Revoke an API key
+      description: |
+        Revokes the key and invalidates its descendants. Metadata stays available.
+        For rotation, issue the replacement independently of the key being revoked.
+        Repeating the request with an authorized caller returns 204.
+      responses:
+        '204':
+          description: Key revoked or already revoked.
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/ApiKeyWriteConflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  schemas:
+    ApiKeyIdentifier:
+      type: string
+      pattern: '^[0-9a-f]{32}$'
+      description: Server-assigned identifier encoded as 32 lowercase hexadecimal characters.
+      example: 87d200fba20540cb955bbaa02336fae4
+    ApiKeyName:
+      type: string
+      minLength: 1
+      description: Display name. It must contain a non-whitespace character.
+      example: Inventory sync
+    ApiKeyAllowedCidrs:
+      type: array
+      minItems: 1
+      description: |
+        Allowed IPv4 or IPv6 source CIDRs. Broom checks the direct peer IP
+        and ignores forwarded IP headers. Any matching network permits the
+        source. Use /32 or /128 for a single address. Use 0.0.0.0/0 or ::/0
+        to allow all sources of the corresponding address family.
+      items:
+        type: string
+        minLength: 1
+      example: ['192.0.2.0/24', '2001:db8:1::/64']
+    ApiKeyExpiry:
+      type: string
+      format: date-time
+      nullable: true
+      description: Supply a future timestamp with an offset on creation or update. Null means no expiration.
+      example: '2027-03-31T16:00:00Z'
+    ApiKey:
+      type: object
+      additionalProperties: false
+      required: [id, name, grants, allowedCidrs, expiresAt, createdAt, createdBy, parentKeyId, revokedAt, lastUsedAt, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/ApiKeyIdentifier'
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
+        allowedCidrs:
+          $ref: '#/components/schemas/ApiKeyAllowedCidrs'
+        expiresAt:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+        createdAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: Issuing account name or api-key followed by a colon and the issuing key ID.
+        parentKeyId:
+          type: string
+          nullable: true
+          description: Issuing key ID, or null for an account.
+        revokedAt:
+          description: May be null when an ancestor was revoked. Check status for effective access.
+          type: string
+          format: date-time
+          nullable: true
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Most recent authorized use on this server, or null before first use here.
+        status:
+          type: string
+          enum: [active, expired, revoked]
+          description: Revocation takes precedence over expiration.
+      example:
+        id: 87d200fba20540cb955bbaa02336fae4
+        name: Inventory sync
+        grants: ['machines:read']
+        allowedCidrs: ['192.0.2.0/24']
+        expiresAt: null
+        createdAt: '2026-12-29T09:00:00Z'
+        createdBy: admin
+        parentKeyId: null
+        revokedAt: null
+        lastUsedAt: '2026-12-29T09:15:00Z'
+        status: active
+    ApiKeyList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKey'
+    CreateApiKey:
+      type: object
+      additionalProperties: false
+      required: [name, allowedCidrs, expiresAt]
+      properties:
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
+        allowedCidrs:
+          $ref: '#/components/schemas/ApiKeyAllowedCidrs'
+        expiresAt:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+      example:
+        name: Inventory sync
+        grants: ['machines:read']
+        allowedCidrs: ['192.0.2.0/24']
+        expiresAt: null
+    UpdateApiKey:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          $ref: '#/components/schemas/ApiKeyName'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
+        allowedCidrs:
+          $ref: '#/components/schemas/ApiKeyAllowedCidrs'
+        expiresAt:
+          $ref: '#/components/schemas/ApiKeyExpiry'
+      example:
+        expiresAt: null
+    IssuedApiKey:
+      type: object
+      additionalProperties: false
+      required: [key, apiKey]
+      properties:
+        key:
+          $ref: '#/components/schemas/ApiKey'
+        apiKey:
+          type: string
+          pattern: '^broom_v2_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$'
+          description: |
+            Full credential returned only at issuance. The identifier matches
+            key.id and the secret is 32 random bytes encoded in unpadded Base64URL.
+    ApiKeyGrants:
+      type: array
+      uniqueItems: true
+      description: |
+        Each key holds its own list of shared account permission IDs.
+        New permissions require explicit grants. The [permissions guide](https://broom.hainth.edu.vn/docs/api/v2/permissions.html#permission-catalog)
+        explains these IDs and lists mounted operations. A caller can delegate
+        only permissions it holds.
+      items:
+        $ref: '#/components/schemas/Permission'
+      example: ['machines:read']
+  responses:
+    ApiKeyMetadata:
+      description: API key metadata.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiKey'
+    InvalidApiKeyRequest:
+      description: Invalid path ID, request fields, or grant.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: invalid_request
+            message: Invalid request body, query or ID
+    ApiKeyResourceNotFound:
+      description: The key does not exist or is outside the calling key’s scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: Resource not found
+    ApiKeyWriteConflict:
+      description: The operation conflicts with the current server role or key state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Resource conflict
+    InactiveApiKey:
+      description: The server cannot accept writes, or the key is expired or revoked.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Resource conflict

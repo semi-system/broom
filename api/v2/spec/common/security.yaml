@@ -1,0 +1,13 @@
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: broom_session
+    apiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: broom_v2
+      description: |
+        Use `Authorization: Bearer broom_v2_<keyId>.<secret>`. Prefer HTTPS.
+        Only operations with this security scheme accept API keys.

@@ -1,0 +1,38 @@
+openapi: 3.0.3
+info:
+  title: Broom Management API
+  version: 2.0.0-draft.7
+  description: |
+    Public health checks support HTTP and HTTPS. Protected operations require
+    HTTPS while Broom has it enabled and listening. Otherwise HTTP is accepted
+    with the same authentication and permission checks. Use HTTPS when available.
+    The public Health operations are available on the running management server.
+    Enable the v2 Swagger UI with `BROOM_V2_DOCS=1`, restart the management
+    service, and sign in to open /v2/docs.
+    Existing v1 clients keep their original unversioned URLs.
+    Use either `Authorization: Bearer <api-key>` or `Cookie: broom_session=<session-id>`.
+    Bearer takes precedence. An invalid Bearer never falls back to a session.
+    Each protected operation declares its required permission in x-broom-permission.
+    Clients should branch on the error code, not the human-readable message.
+servers:
+  - url: /
+    description: Broom server origin (protected operations use HTTPS when enabled and listening)
+security:
+  - apiKey: []
+  - session: []
+tags:
+  - name: Health
+    description: |
+      Public, read-only checks over HTTP or HTTPS. No credentials are required.
+      All checks share a five-second snapshot.
+    externalDocs:
+      url: https://broom.hainth.edu.vn/docs/api/v2/health.html
+  - name: Machines
+    description: Operations for managing registered machines and their configured network identity.
+  - name: API Keys
+    description: |
+      A key can manage itself and its descendants only. Issuance and updates
+      cannot exceed the caller's permissions, source networks or lifetime.
+      Revocation and expiry also invalidate descendants.
+    externalDocs:
+      url: https://broom.hainth.edu.vn/docs/api/v2/api-keys.html

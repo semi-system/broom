@@ -1,0 +1,281 @@
+paths:
+  /api/v2/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check the server and its configured services
+      description: |
+        Use this public endpoint to monitor the server as a whole.
+        All callers receive the same report. No session or API key is required.
+
+        Check the JSON `status` even on HTTP 200. A server can still boot PCs
+        while an optional service is down. For example, if only the local DNS
+        probe fails, this endpoint returns HTTP 200 with `degraded`, while
+        `GET /api/v2/health/dns` returns HTTP 503 with `unavailable`.
+
+        All health URLs share a five-second snapshot, including failures.
+        The first request after expiry refreshes all probes. Concurrent
+        callers share that round. Configuration reads have a 500 ms limit,
+        individual probes one second, and the round two seconds. A timeout
+        counts as unavailable. Invalid configuration can make an affected
+        check required. Responses set `Cache-Control: no-store`.
+      responses:
+        '200':
+          description: All enabled checks passed (`ok`) or only optional checks failed (`degraded`).
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              example:
+                status: degraded
+                components:
+                  database: ok
+                  storage: ok
+                  boot-assets: ok
+                  tftp: ok
+                  iscsi: ok
+                  dhcp: disabled
+                  dns: unavailable
+                  https: ok
+                  cluster: disabled
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/HealthReport'
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [ok, degraded]
+        '503':
+          description: At least one required capability is unavailable.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              example:
+                status: unavailable
+                components:
+                  database: ok
+                  storage: unavailable
+                  boot-assets: ok
+                  tftp: ok
+                  iscsi: ok
+                  dhcp: disabled
+                  dns: ok
+                  https: ok
+                  cluster: disabled
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/HealthReport'
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum: [unavailable]
+  /api/v2/health/database:
+    get:
+      tags: [Health]
+      operationId: getDatabaseHealth
+      summary: Check database access
+      description: |
+        Reads boot configuration and image metadata from SQLite. A failed or
+        timed-out read makes the overall report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/storage:
+    get:
+      tags: [Health]
+      operationId: getStorageHealth
+      summary: Check storage volumes
+      description: |
+        Checks that the image directory and each configured volume are
+        accessible. A missing mount or unreadable directory makes the overall
+        report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/boot-assets:
+    get:
+      tags: [Health]
+      operationId: getBootAssetsHealth
+      summary: Check boot assets
+      description: |
+        Checks iPXE loaders and the files needed by published images and
+        assigned diskless goldens. Missing or unreadable required files make
+        the overall report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/tftp:
+    get:
+      tags: [Health]
+      operationId: getTftpHealth
+      summary: Check the TFTP listener
+      description: |
+        Checks that the local TFTP listener is running. A stopped listener
+        makes the overall report unavailable. This probe does not transfer a
+        boot file.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/iscsi:
+    get:
+      tags: [Health]
+      operationId: getIscsiHealth
+      summary: Check the iSCSI daemon
+      description: |
+        Requests the local iSCSI daemon version. A failed probe makes the
+        overall report unavailable when game disks, diskless goldens or Linux
+        images depend on it. Otherwise it degrades the report.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/dhcp:
+    get:
+      tags: [Health]
+      operationId: getDhcpHealth
+      summary: Check the DHCP listener
+      description: |
+        Checks the local DHCP listener without requesting a lease. When
+        built-in DHCP is off, the result is `disabled`. In full mode a stopped
+        listener makes the overall report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/dns:
+    get:
+      tags: [Health]
+      operationId: getDnsHealth
+      summary: Check local DNS
+      description: |
+        Sends a UDP query that Broom answers locally without contacting an
+        upstream resolver. A failed probe degrades the overall report. With
+        DNS off, the result is `disabled`.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/https:
+    get:
+      tags: [Health]
+      operationId: getHttpsHealth
+      summary: Check the HTTPS listener and certificate
+      description: |
+        Checks the local listener, the loaded certificate’s validity dates and
+        a loopback TCP connection. A failed probe degrades the overall report.
+        With HTTPS off or no configured port, the result is `disabled`.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/cluster:
+    get:
+      tags: [Health]
+      operationId: getClusterHealth
+      summary: Check cluster peer heartbeats
+      description: |
+        Reports `disabled` in standalone mode. In a cluster, every configured
+        peer must have a recent heartbeat over the LAN or direct link. A
+        missing or stale peer, or an empty peer list, degrades the overall
+        report.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+
+components:
+  schemas:
+    ComponentStatus:
+      type: string
+      enum: [ok, unavailable, disabled]
+      description: Disabled means explicitly turned off. A failed or timed-out check is unavailable.
+    HealthReport:
+      type: object
+      additionalProperties: false
+      required: [status, components]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, unavailable]
+          description: |
+            A required unavailable component makes the report unavailable.
+            An optional unavailable component makes it degraded if all required
+            components are ok. Otherwise the status is ok.
+        components:
+          $ref: '#/components/schemas/HealthComponents'
+    HealthComponents:
+      type: object
+      additionalProperties: false
+      required: [database, storage, boot-assets, tftp, iscsi, dhcp, dns, https, cluster]
+      properties:
+        database:
+          $ref: '#/components/schemas/ComponentStatus'
+        storage:
+          $ref: '#/components/schemas/ComponentStatus'
+        boot-assets:
+          $ref: '#/components/schemas/ComponentStatus'
+        tftp:
+          $ref: '#/components/schemas/ComponentStatus'
+        iscsi:
+          $ref: '#/components/schemas/ComponentStatus'
+        dhcp:
+          $ref: '#/components/schemas/ComponentStatus'
+        dns:
+          $ref: '#/components/schemas/ComponentStatus'
+        https:
+          $ref: '#/components/schemas/ComponentStatus'
+        cluster:
+          $ref: '#/components/schemas/ComponentStatus'
+  responses:
+    ComponentUnavailable:
+      description: This component is `unavailable`, even if the overall report is only `degraded`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          example:
+            status: unavailable
+          schema:
+            type: object
+            additionalProperties: false
+            required: [status]
+            properties:
+              status:
+                type: string
+                enum: [unavailable]
+    ComponentAvailable:
+      description: The check passed (`ok`) or the component is turned off (`disabled`).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          example:
+            status: ok
+          schema:
+            type: object
+            additionalProperties: false
+            required: [status]
+            properties:
+              status:
+                type: string
+                enum: [ok, disabled]

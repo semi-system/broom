@@ -1,4 +1,4 @@
-//! Synchronize the generated fields while preserving the handwritten contract.
+//! Build the standalone OpenAPI document from the handwritten modules and live routes.
 use super::{Access, register_routes, tests::state};
 use crate::auth::permissions::CATALOG;
 use serde_json::{Value, json};
@@ -9,13 +9,10 @@ use std::{
     path::Path,
 };
 
-const ACCESS_START: &str = "      # BEGIN GENERATED ACCESS";
-const ACCESS_END: &str = "      # END GENERATED ACCESS";
-const ENUM_START: &str = "      # BEGIN GENERATED PERMISSIONS";
-const ENUM_END: &str = "      # END GENERATED PERMISSIONS";
+use serde_yaml_ng::{Mapping, Value as Yaml};
+
 const TABLE_START: &str = "<!-- BEGIN GENERATED PERMISSIONS -->";
 const TABLE_END: &str = "<!-- END GENERATED PERMISSIONS -->";
-const PERMISSION_LINE: &str = "        **Required permission:** ";
 
 type Operations = BTreeMap<(String, String), Access>;
 
@@ -63,104 +60,117 @@ fn documented_operations(doc: &Value) -> BTreeMap<(String, String), &Value> {
         .collect()
 }
 
-fn render_operation(source: &str, access: Access) -> String {
-    let fields = match access {
-        Access::Public => "      security: []\n".into(),
-        Access::Require(_) => format!(
-            "      x-broom-permission: {}\n",
-            permission_id(access).unwrap()
-        ),
-        Access::Authenticated => String::new(),
-    };
-    // A new operation needs only its ordinary OpenAPI fields.
-    let block = if source.contains(ACCESS_START) {
-        between(source, ACCESS_START, ACCESS_END, &fields)
-    } else {
-        let (id, body) = source
-            .split_once('\n')
-            .expect("operation ends with a newline");
-        format!("{id}\n{ACCESS_START}\n{fields}{ACCESS_END}\n{body}")
-    };
-    let description = "\n      description: |\n";
-    if let Some((before, body)) = block.split_once(description) {
-        let body = if body.starts_with(PERMISSION_LINE) {
-            let (_, rest) = body
-                .split_once('\n')
-                .expect("permission line ends with a newline");
-            rest.strip_prefix('\n').unwrap_or(rest)
-        } else {
-            body
-        };
-        let prefix = permission_id(access).map_or_else(String::new, |id| {
-            let separator = if body.starts_with("        ") {
-                "\n"
-            } else {
-                ""
-            };
-            format!("{PERMISSION_LINE}`{id}`\n{separator}")
-        });
-        if !body.starts_with("        ") && prefix.is_empty() {
-            format!("{before}\n{body}")
-        } else {
-            format!("{before}{description}{prefix}{body}")
-        }
-    } else if let Some(id) = permission_id(access) {
+fn merge_entries(target: &mut Mapping, entries: Mapping, file: &Path) {
+    for (key, value) in entries {
         assert!(
-            !block
-                .lines()
-                .any(|line| line.starts_with("      description:")),
-            "use a literal block for the operation description"
+            !target.contains_key(&key),
+            "duplicate {key:?} in {}",
+            file.display()
         );
-        let (before, after) = block.split_once("      # END GENERATED ACCESS\n").unwrap();
-        format!("{before}{ACCESS_END}{description}{PERMISSION_LINE}`{id}`\n{after}")
-    } else {
-        block
+        target.insert(key, value);
     }
 }
 
-fn render_contract(source: &str, routes: &Operations, ids: &BTreeSet<&str>) -> String {
-    let doc: Value = serde_yaml_ng::from_str(source).expect("valid OpenAPI YAML");
-    let operations = documented_operations(&doc);
-    assert_eq!(
-        routes.keys().collect::<BTreeSet<_>>(),
-        operations.keys().collect::<BTreeSet<_>>(),
-        "the mounted routes and documented operations must match"
+fn merge_module(doc: &mut Yaml, module: Mapping, file: &Path) {
+    for (section, value) in module {
+        let Yaml::Mapping(entries) = value else {
+            panic!("expected a mapping for {section:?} in {}", file.display());
+        };
+        match section.as_str() {
+            Some("paths") => merge_entries(doc["paths"].as_mapping_mut().unwrap(), entries, file),
+            Some("components") => {
+                let components = doc["components"].as_mapping_mut().unwrap();
+                for (kind, definitions) in entries {
+                    let Yaml::Mapping(definitions) = definitions else {
+                        panic!("expected component definitions in {}", file.display());
+                    };
+                    let group = components
+                        .entry(kind)
+                        .or_insert_with(|| Yaml::Mapping(Mapping::new()));
+                    merge_entries(group.as_mapping_mut().unwrap(), definitions, file);
+                }
+            }
+            _ => panic!("unexpected section {section:?} in {}", file.display()),
+        }
+    }
+}
+
+fn load_contract(dir: &Path) -> Yaml {
+    let root = dir.join("root.yaml");
+    let mut doc: Yaml = serde_yaml_ng::from_str(&fs::read_to_string(&root).unwrap()).unwrap();
+    for section in ["paths", "components"] {
+        assert!(doc.get(section).is_none(), "{section} belongs in a module");
+        doc[section] = Yaml::Mapping(Mapping::new());
+    }
+    for folder in [dir.to_owned(), dir.join("common")] {
+        let mut files: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path != &root && path.extension().is_some_and(|ext| ext == "yaml"))
+            .collect();
+        files.sort();
+        for file in files {
+            let module = serde_yaml_ng::from_str(&fs::read_to_string(&file).unwrap())
+                .unwrap_or_else(|err| panic!("{}: {err}", file.display()));
+            merge_module(&mut doc, module, &file);
+        }
+    }
+    doc
+}
+
+fn render_contract(mut doc: Yaml, routes: &Operations, ids: &BTreeSet<&str>) -> String {
+    let source = serde_json::to_value(&doc).unwrap();
+    let operations = documented_operations(&source);
+    assert!(
+        routes.keys().eq(operations.keys()),
+        "mounted routes and documented operations differ"
     );
-    let mut edits = Vec::new();
-    for (pair, access) in routes {
-        let id = operations[pair]["operationId"]
-            .as_str()
-            .expect("operationId");
-        let anchor = format!("\n      operationId: {id}\n");
-        let (before, remaining) = source
-            .split_once(&anchor)
-            .unwrap_or_else(|| panic!("missing operationId line for {id}"));
-        assert!(!remaining.contains(&anchor), "duplicate operationId {id}");
-        let start = before.len() + 1;
-        let end = source[start..]
-            .split_inclusive('\n')
-            .scan(start, |offset, line| {
-                let line_start = *offset;
-                *offset += line.len();
-                Some((line_start, line))
-            })
-            .skip(1)
-            .find(|(_, line)| !line.trim().is_empty() && !line.starts_with("      "))
-            .map_or(source.len(), |(offset, _)| offset);
-        edits.push((start, end, render_operation(&source[start..end], *access)));
+    let mut operation_ids = BTreeSet::new();
+    for ((path, method), operation) in operations {
+        let id = operation["operationId"].as_str().expect("operationId");
+        assert!(operation_ids.insert(id), "duplicate operationId {id}");
+        assert!(
+            operation.get("security").is_none() && operation.get("x-broom-permission").is_none(),
+            "access is generated for {id}"
+        );
+        let op = &mut doc["paths"][&path][&method];
+        let access = routes[&(path, method)];
+        if matches!(access, Access::Public) {
+            op["security"] = Yaml::Sequence(Vec::new());
+        }
+        if let Some(permission) = permission_id(access) {
+            op["x-broom-permission"] = permission.into();
+            let mut description = format!("**Required permission:** `{permission}`\n");
+            if let Some(body) = operation["description"].as_str() {
+                description.push('\n');
+                description.push_str(body);
+            }
+            op["description"] = description.into();
+        }
     }
-    let mut output = source.to_owned();
-    edits.sort_unstable_by_key(|(start, _, _)| *start);
-    for (start, end, contents) in edits.into_iter().rev() {
-        output.replace_range(start..end, &contents);
+    let permission = doc["components"]["schemas"]["Permission"]
+        .as_mapping_mut()
+        .expect("Permission schema");
+    assert!(
+        permission
+            .insert("enum".into(), serde_yaml_ng::to_value(ids).unwrap())
+            .is_none(),
+        "permission enum is generated"
+    );
+    // YAML 1.1 readers otherwise turn RFC 3339 example strings into timestamps.
+    let mut output = String::from("# Generated from api/v2/spec. See api/README.md.\n");
+    for line in serde_yaml_ng::to_string(&doc).unwrap().lines() {
+        if let Some((key, value)) = line.split_once(": ")
+            && time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
+                .is_ok()
+        {
+            writeln!(output, "{key}: '{value}'").unwrap();
+        } else {
+            writeln!(output, "{line}").unwrap();
+        }
     }
-    let variants: String = ids.iter().map(|id| format!("        - '{id}'\n")).collect();
-    between(
-        &output,
-        ENUM_START,
-        ENUM_END,
-        &format!("      enum:\n{variants}"),
-    )
+    assert_eq!(serde_yaml_ng::from_str::<Yaml>(&output).unwrap(), doc);
+    output
 }
 
 fn check_contract(source: &str, routes: &Operations, ids: &BTreeSet<&str>) {
@@ -227,7 +237,7 @@ fn generated_v2_docs_are_current() {
 
     let spec_source = fs::read_to_string(&spec).unwrap();
     let guide_source = fs::read_to_string(&guide).unwrap();
-    let rendered_spec = render_contract(&spec_source, &routes, &ids);
+    let rendered_spec = render_contract(load_contract(&root.join("api/v2/spec")), &routes, &ids);
     let rendered_guide = between(
         &guide_source,
         TABLE_START,

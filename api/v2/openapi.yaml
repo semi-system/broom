@@ -1,3 +1,4 @@
+# Generated from api/v2/spec. See api/README.md.
 openapi: 3.0.3
 info:
   title: Broom Management API
@@ -15,391 +16,34 @@ info:
     Each protected operation declares its required permission in x-broom-permission.
     Clients should branch on the error code, not the human-readable message.
 servers:
-  - url: /
-    description: Broom server origin (protected operations use HTTPS when enabled and listening)
+- url: /
+  description: Broom server origin (protected operations use HTTPS when enabled and listening)
 security:
-  - apiKey: []
-  - session: []
+- apiKey: []
+- session: []
 tags:
-  - name: Health
-    description: |
-      Public, read-only checks over HTTP or HTTPS. No credentials are required.
-      All checks share a five-second snapshot.
-    externalDocs:
-      url: https://broom.hainth.edu.vn/docs/api/v2/health.html
-  - name: Machines
-    description: Operations for managing registered machines and their configured network identity.
-  - name: API Keys
-    description: |
-      A key can manage itself and its descendants only. Issuance and updates
-      cannot exceed the caller's permissions, source networks or lifetime.
-      Revocation and expiry also invalidate descendants.
-    externalDocs:
-      url: https://broom.hainth.edu.vn/docs/api/v2/api-keys.html
+- name: Health
+  description: |
+    Public, read-only checks over HTTP or HTTPS. No credentials are required.
+    All checks share a five-second snapshot.
+  externalDocs:
+    url: https://broom.hainth.edu.vn/docs/api/v2/health.html
+- name: Machines
+  description: Operations for managing registered machines and their configured network identity.
+- name: API Keys
+  description: |
+    A key can manage itself and its descendants only. Issuance and updates
+    cannot exceed the caller's permissions, source networks or lifetime.
+    Revocation and expiry also invalidate descendants.
+  externalDocs:
+    url: https://broom.hainth.edu.vn/docs/api/v2/api-keys.html
 paths:
-  /api/v2/health:
-    get:
-      tags: [Health]
-      operationId: getHealth
-      summary: Check the server and its configured services
-      description: |
-        Use this public endpoint to monitor the server as a whole.
-        All callers receive the same report. No session or API key is required.
-
-        Check the JSON `status` even on HTTP 200. A server can still boot PCs
-        while an optional service is down. For example, if only the local DNS
-        probe fails, this endpoint returns HTTP 200 with `degraded`, while
-        `GET /api/v2/health/dns` returns HTTP 503 with `unavailable`.
-
-        All health URLs share a five-second snapshot, including failures.
-        The first request after expiry refreshes all probes. Concurrent
-        callers share that round. Configuration reads have a 500 ms limit,
-        individual probes one second, and the round two seconds. A timeout
-        counts as unavailable. Invalid configuration can make an affected
-        check required. Responses set `Cache-Control: no-store`.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          description: All enabled checks passed (`ok`) or only optional checks failed (`degraded`).
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
-          content:
-            application/json:
-              example:
-                status: degraded
-                components:
-                  database: ok
-                  storage: ok
-                  boot-assets: ok
-                  tftp: ok
-                  iscsi: ok
-                  dhcp: disabled
-                  dns: unavailable
-                  https: ok
-                  cluster: disabled
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/HealthReport'
-                  - type: object
-                    properties:
-                      status:
-                        type: string
-                        enum: [ok, degraded]
-        '503':
-          description: At least one required capability is unavailable.
-          headers:
-            Cache-Control:
-              $ref: '#/components/headers/NoStore'
-          content:
-            application/json:
-              example:
-                status: unavailable
-                components:
-                  database: ok
-                  storage: unavailable
-                  boot-assets: ok
-                  tftp: ok
-                  iscsi: ok
-                  dhcp: disabled
-                  dns: ok
-                  https: ok
-                  cluster: disabled
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/HealthReport'
-                  - type: object
-                    properties:
-                      status:
-                        type: string
-                        enum: [unavailable]
-  /api/v2/health/database:
-    get:
-      tags: [Health]
-      operationId: getDatabaseHealth
-      summary: Check database access
-      description: |
-        Reads boot configuration and image metadata from SQLite. A failed or
-        timed-out read makes the overall report unavailable.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/storage:
-    get:
-      tags: [Health]
-      operationId: getStorageHealth
-      summary: Check storage volumes
-      description: |
-        Checks that the image directory and each configured volume are
-        accessible. A missing mount or unreadable directory makes the overall
-        report unavailable.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/boot-assets:
-    get:
-      tags: [Health]
-      operationId: getBootAssetsHealth
-      summary: Check boot assets
-      description: |
-        Checks iPXE loaders and the files needed by published images and
-        assigned diskless goldens. Missing or unreadable required files make
-        the overall report unavailable.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/tftp:
-    get:
-      tags: [Health]
-      operationId: getTftpHealth
-      summary: Check the TFTP listener
-      description: |
-        Checks that the local TFTP listener is running. A stopped listener
-        makes the overall report unavailable. This probe does not transfer a
-        boot file.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/iscsi:
-    get:
-      tags: [Health]
-      operationId: getIscsiHealth
-      summary: Check the iSCSI daemon
-      description: |
-        Requests the local iSCSI daemon version. A failed probe makes the
-        overall report unavailable when game disks, diskless goldens or Linux
-        images depend on it. Otherwise it degrades the report.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/dhcp:
-    get:
-      tags: [Health]
-      operationId: getDhcpHealth
-      summary: Check the DHCP listener
-      description: |
-        Checks the local DHCP listener without requesting a lease. When
-        built-in DHCP is off, the result is `disabled`. In full mode a stopped
-        listener makes the overall report unavailable.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/dns:
-    get:
-      tags: [Health]
-      operationId: getDnsHealth
-      summary: Check local DNS
-      description: |
-        Sends a UDP query that Broom answers locally without contacting an
-        upstream resolver. A failed probe degrades the overall report. With
-        DNS off, the result is `disabled`.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/https:
-    get:
-      tags: [Health]
-      operationId: getHttpsHealth
-      summary: Check the HTTPS listener and certificate
-      description: |
-        Checks the local listener, the loaded certificate’s validity dates and
-        a loopback TCP connection. A failed probe degrades the overall report.
-        With HTTPS off or no configured port, the result is `disabled`.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/health/cluster:
-    get:
-      tags: [Health]
-      operationId: getClusterHealth
-      summary: Check cluster peer heartbeats
-      description: |
-        Reports `disabled` in standalone mode. In a cluster, every configured
-        peer must have a recent heartbeat over the LAN or direct link. A
-        missing or stale peer, or an empty peer list, degrades the overall
-        report.
-      # BEGIN GENERATED ACCESS
-      security: []
-      # END GENERATED ACCESS
-      responses:
-        '200':
-          $ref: '#/components/responses/ComponentAvailable'
-        '503':
-          $ref: '#/components/responses/ComponentUnavailable'
-  /api/v2/machines:
-    get:
-      tags: [Machines]
-      operationId: listMachines
-      summary: List registered machines
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: machines:read
-      # END GENERATED ACCESS
-      description: |
-        **Required permission:** `machines:read`
-
-        Results are ordered by increasing ID. Omit after on the first request.
-        Pass nextAfter as after on the next request until nextAfter is null.
-        Each page reads the current inventory. Changes between requests may
-        affect later pages.
-      parameters:
-        - name: after
-          in: query
-          description: Return only machines with an ID greater than this value.
-          schema:
-            $ref: '#/components/schemas/MachineId'
-        - name: limit
-          in: query
-          description: Maximum number of registrations to return.
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
-      responses:
-        '200':
-          description: One page of registered machines
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MachineList'
-        '400':
-          $ref: '#/components/responses/InvalidRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '500':
-          $ref: '#/components/responses/InternalError'
-    post:
-      tags: [Machines]
-      operationId: createMachine
-      summary: Register a machine
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: machines:create
-      # END GENERATED ACCESS
-      description: |
-        **Required permission:** `machines:create`
-
-        Omit ip and hostname or send null to leave them unassigned.
-        The MAC, assigned IP and hostname must be unique. An address
-        leased to a different machine also causes a conflict.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateMachine'
-      responses:
-        '201':
-          description: Registered machine with its assigned ID
-          headers:
-            Location:
-              required: true
-              description: Relative URL of the created machine
-              schema:
-                type: string
-                example: /api/v2/machines/42
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Machine'
-        '400':
-          $ref: '#/components/responses/InvalidRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '413':
-          $ref: '#/components/responses/TooLarge'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '500':
-          $ref: '#/components/responses/InternalError'
-  /api/v2/machines/{id}:
-    get:
-      tags: [Machines]
-      operationId: getMachine
-      summary: Get a registered machine
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: machines:read
-      # END GENERATED ACCESS
-      description: |
-        **Required permission:** `machines:read`
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/MachineId'
-      responses:
-        '200':
-          description: Registered machine
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Machine'
-        '400':
-          $ref: '#/components/responses/InvalidRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '500':
-          $ref: '#/components/responses/InternalError'
   /api/v2/api-keys:
     get:
-      tags: [API Keys]
+      tags:
+      - API Keys
       operationId: listApiKeys
       summary: List API keys
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: api-keys:read
-      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:read`
 
@@ -418,13 +62,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+      x-broom-permission: api-keys:read
     post:
-      tags: [API Keys]
+      tags:
+      - API Keys
       operationId: createApiKey
       summary: Issue an API key
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: api-keys:create
-      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:create`
 
@@ -468,16 +111,15 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+      x-broom-permission: api-keys:create
   /api/v2/api-keys/{keyId}:
     parameters:
-      - $ref: '#/components/parameters/ApiKeyId'
+    - $ref: '#/components/parameters/ApiKeyId'
     get:
-      tags: [API Keys]
+      tags:
+      - API Keys
       operationId: getApiKey
       summary: Read API key metadata
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: api-keys:read
-      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:read`
 
@@ -496,13 +138,12 @@ paths:
           $ref: '#/components/responses/ApiKeyResourceNotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+      x-broom-permission: api-keys:read
     patch:
-      tags: [API Keys]
+      tags:
+      - API Keys
       operationId: updateApiKey
       summary: Update an active API key
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: api-keys:update
-      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:update`
 
@@ -536,16 +177,15 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+      x-broom-permission: api-keys:update
   /api/v2/api-keys/{keyId}/revoke:
     parameters:
-      - $ref: '#/components/parameters/ApiKeyId'
+    - $ref: '#/components/parameters/ApiKeyId'
     post:
-      tags: [API Keys]
+      tags:
+      - API Keys
       operationId: revokeApiKey
       summary: Revoke an API key
-      # BEGIN GENERATED ACCESS
-      x-broom-permission: api-keys:revoke
-      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:revoke`
 
@@ -567,155 +207,357 @@ paths:
           $ref: '#/components/responses/ApiKeyWriteConflict'
         '500':
           $ref: '#/components/responses/InternalError'
-
-components:
-  securitySchemes:
-    session:
-      type: apiKey
-      in: cookie
-      name: broom_session
-    apiKey:
-      type: http
-      scheme: bearer
-      bearerFormat: broom_v2
+      x-broom-permission: api-keys:revoke
+  /api/v2/health:
+    get:
+      tags:
+      - Health
+      operationId: getHealth
+      summary: Check the server and its configured services
       description: |
-        Use `Authorization: Bearer broom_v2_<keyId>.<secret>`. Prefer HTTPS.
-        Only operations with this security scheme accept API keys.
-  headers:
-    NoStore:
-      required: true
-      description: Clients and intermediaries must not store the response.
-      schema:
-        type: string
-        enum: [no-store]
-  parameters:
-    ApiKeyId:
-      name: keyId
-      in: path
-      required: true
-      schema:
-        $ref: '#/components/schemas/ApiKeyIdentifier'
-  schemas:
-    ComponentStatus:
-      type: string
-      enum: [ok, unavailable, disabled]
-      description: Disabled means explicitly turned off. A failed or timed-out check is unavailable.
-    HealthReport:
-      type: object
-      additionalProperties: false
-      required: [status, components]
-      properties:
-        status:
-          type: string
-          enum: [ok, degraded, unavailable]
-          description: |
-            A required unavailable component makes the report unavailable.
-            An optional unavailable component makes it degraded if all required
-            components are ok. Otherwise the status is ok.
-        components:
-          $ref: '#/components/schemas/HealthComponents'
-    HealthComponents:
-      type: object
-      additionalProperties: false
-      required: [database, storage, boot-assets, tftp, iscsi, dhcp, dns, https, cluster]
-      properties:
-        database:
-          $ref: '#/components/schemas/ComponentStatus'
-        storage:
-          $ref: '#/components/schemas/ComponentStatus'
-        boot-assets:
-          $ref: '#/components/schemas/ComponentStatus'
-        tftp:
-          $ref: '#/components/schemas/ComponentStatus'
-        iscsi:
-          $ref: '#/components/schemas/ComponentStatus'
-        dhcp:
-          $ref: '#/components/schemas/ComponentStatus'
-        dns:
-          $ref: '#/components/schemas/ComponentStatus'
-        https:
-          $ref: '#/components/schemas/ComponentStatus'
-        cluster:
-          $ref: '#/components/schemas/ComponentStatus'
-    MachineId:
-      type: integer
-      format: int64
-      minimum: 1
-      example: 42
-    MacAddress:
-      type: string
-      description: Six colon-separated octets. Responses use lowercase.
-      pattern: '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
-      example: '02:00:00:00:00:2a'
-    Hostname:
-      type: string
-      nullable: true
-      description: Windows computer name. An all-numeric name is invalid.
-      minLength: 1
-      maxLength: 15
-      pattern: '^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$'
-      not:
-        type: string
-        pattern: '^[0-9]+$'
-      example: PC-42
-    MachineIp:
-      type: string
-      format: ipv4
-      nullable: true
-      description: Reserved IPv4 address, independent of the current lease. Unspecified, broadcast and multicast addresses are invalid.
-      example: 192.0.2.42
-    CreateMachine:
-      type: object
-      additionalProperties: false
-      required: [mac]
-      properties:
-        mac:
-          $ref: '#/components/schemas/MacAddress'
-        hostname:
-          $ref: '#/components/schemas/Hostname'
-        ip:
-          $ref: '#/components/schemas/MachineIp'
-      example:
-        mac: '02:00:00:00:00:2A'
-        hostname: PC-42
-    Machine:
-      type: object
-      required: [id, mac, hostname, ip]
-      properties:
-        id:
+        Use this public endpoint to monitor the server as a whole.
+        All callers receive the same report. No session or API key is required.
+
+        Check the JSON `status` even on HTTP 200. A server can still boot PCs
+        while an optional service is down. For example, if only the local DNS
+        probe fails, this endpoint returns HTTP 200 with `degraded`, while
+        `GET /api/v2/health/dns` returns HTTP 503 with `unavailable`.
+
+        All health URLs share a five-second snapshot, including failures.
+        The first request after expiry refreshes all probes. Concurrent
+        callers share that round. Configuration reads have a 500 ms limit,
+        individual probes one second, and the round two seconds. A timeout
+        counts as unavailable. Invalid configuration can make an affected
+        check required. Responses set `Cache-Control: no-store`.
+      responses:
+        '200':
+          description: All enabled checks passed (`ok`) or only optional checks failed (`degraded`).
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              example:
+                status: degraded
+                components:
+                  database: ok
+                  storage: ok
+                  boot-assets: ok
+                  tftp: ok
+                  iscsi: ok
+                  dhcp: disabled
+                  dns: unavailable
+                  https: ok
+                  cluster: disabled
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/HealthReport'
+                - type: object
+                  properties:
+                    status:
+                      type: string
+                      enum:
+                      - ok
+                      - degraded
+        '503':
+          description: At least one required capability is unavailable.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              example:
+                status: unavailable
+                components:
+                  database: ok
+                  storage: unavailable
+                  boot-assets: ok
+                  tftp: ok
+                  iscsi: ok
+                  dhcp: disabled
+                  dns: ok
+                  https: ok
+                  cluster: disabled
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/HealthReport'
+                - type: object
+                  properties:
+                    status:
+                      type: string
+                      enum:
+                      - unavailable
+      security: []
+  /api/v2/health/database:
+    get:
+      tags:
+      - Health
+      operationId: getDatabaseHealth
+      summary: Check database access
+      description: |
+        Reads boot configuration and image metadata from SQLite. A failed or
+        timed-out read makes the overall report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/storage:
+    get:
+      tags:
+      - Health
+      operationId: getStorageHealth
+      summary: Check storage volumes
+      description: |
+        Checks that the image directory and each configured volume are
+        accessible. A missing mount or unreadable directory makes the overall
+        report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/boot-assets:
+    get:
+      tags:
+      - Health
+      operationId: getBootAssetsHealth
+      summary: Check boot assets
+      description: |
+        Checks iPXE loaders and the files needed by published images and
+        assigned diskless goldens. Missing or unreadable required files make
+        the overall report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/tftp:
+    get:
+      tags:
+      - Health
+      operationId: getTftpHealth
+      summary: Check the TFTP listener
+      description: |
+        Checks that the local TFTP listener is running. A stopped listener
+        makes the overall report unavailable. This probe does not transfer a
+        boot file.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/iscsi:
+    get:
+      tags:
+      - Health
+      operationId: getIscsiHealth
+      summary: Check the iSCSI daemon
+      description: |
+        Requests the local iSCSI daemon version. A failed probe makes the
+        overall report unavailable when game disks, diskless goldens or Linux
+        images depend on it. Otherwise it degrades the report.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/dhcp:
+    get:
+      tags:
+      - Health
+      operationId: getDhcpHealth
+      summary: Check the DHCP listener
+      description: |
+        Checks the local DHCP listener without requesting a lease. When
+        built-in DHCP is off, the result is `disabled`. In full mode a stopped
+        listener makes the overall report unavailable.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/dns:
+    get:
+      tags:
+      - Health
+      operationId: getDnsHealth
+      summary: Check local DNS
+      description: |
+        Sends a UDP query that Broom answers locally without contacting an
+        upstream resolver. A failed probe degrades the overall report. With
+        DNS off, the result is `disabled`.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/https:
+    get:
+      tags:
+      - Health
+      operationId: getHttpsHealth
+      summary: Check the HTTPS listener and certificate
+      description: |
+        Checks the local listener, the loaded certificate’s validity dates and
+        a loopback TCP connection. A failed probe degrades the overall report.
+        With HTTPS off or no configured port, the result is `disabled`.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/health/cluster:
+    get:
+      tags:
+      - Health
+      operationId: getClusterHealth
+      summary: Check cluster peer heartbeats
+      description: |
+        Reports `disabled` in standalone mode. In a cluster, every configured
+        peer must have a recent heartbeat over the LAN or direct link. A
+        missing or stale peer, or an empty peer list, degrades the overall
+        report.
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+      security: []
+  /api/v2/machines:
+    get:
+      tags:
+      - Machines
+      operationId: listMachines
+      summary: List registered machines
+      description: |
+        **Required permission:** `machines:read`
+
+        Results are ordered by increasing ID. Omit after on the first request.
+        Pass nextAfter as after on the next request until nextAfter is null.
+        Each page reads the current inventory. Changes between requests may
+        affect later pages.
+      parameters:
+      - name: after
+        in: query
+        description: Return only machines with an ID greater than this value.
+        schema:
           $ref: '#/components/schemas/MachineId'
-        mac:
-          $ref: '#/components/schemas/MacAddress'
-        hostname:
-          $ref: '#/components/schemas/Hostname'
-        ip:
-          $ref: '#/components/schemas/MachineIp'
-      example:
-        id: 42
-        mac: '02:00:00:00:00:2a'
-        hostname: PC-42
-        ip: null
-    MachineList:
-      type: object
-      required: [items, nextAfter]
-      properties:
-        items:
-          type: array
-          maxItems: 200
-          items:
-            $ref: '#/components/schemas/Machine'
-        nextAfter:
+      - name: limit
+        in: query
+        description: Maximum number of registrations to return.
+        schema:
           type: integer
-          format: int64
           minimum: 1
-          nullable: true
-          description: Last returned ID when more results exist, otherwise null.
-      example:
-        items: []
-        nextAfter: null
+          maximum: 200
+          default: 50
+      responses:
+        '200':
+          description: One page of registered machines
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineList'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+      x-broom-permission: machines:read
+    post:
+      tags:
+      - Machines
+      operationId: createMachine
+      summary: Register a machine
+      description: |
+        **Required permission:** `machines:create`
+
+        Omit ip and hostname or send null to leave them unassigned.
+        The MAC, assigned IP and hostname must be unique. An address
+        leased to a different machine also causes a conflict.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMachine'
+      responses:
+        '201':
+          description: Registered machine with its assigned ID
+          headers:
+            Location:
+              required: true
+              description: Relative URL of the created machine
+              schema:
+                type: string
+                example: /api/v2/machines/42
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalError'
+      x-broom-permission: machines:create
+  /api/v2/machines/{id}:
+    get:
+      tags:
+      - Machines
+      operationId: getMachine
+      summary: Get a registered machine
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/MachineId'
+      responses:
+        '200':
+          description: Registered machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+      x-broom-permission: machines:read
+      description: |
+        **Required permission:** `machines:read`
+components:
+  schemas:
     ApiKeyIdentifier:
       type: string
-      pattern: '^[0-9a-f]{32}$'
+      pattern: ^[0-9a-f]{32}$
       description: Server-assigned identifier encoded as 32 lowercase hexadecimal characters.
       example: 87d200fba20540cb955bbaa02336fae4
     ApiKeyName:
@@ -734,7 +576,9 @@ components:
       items:
         type: string
         minLength: 1
-      example: ['192.0.2.0/24', '2001:db8:1::/64']
+      example:
+      - 192.0.2.0/24
+      - 2001:db8:1::/64
     ApiKeyExpiry:
       type: string
       format: date-time
@@ -744,7 +588,18 @@ components:
     ApiKey:
       type: object
       additionalProperties: false
-      required: [id, name, grants, allowedCidrs, expiresAt, createdAt, createdBy, parentKeyId, revokedAt, lastUsedAt, status]
+      required:
+      - id
+      - name
+      - grants
+      - allowedCidrs
+      - expiresAt
+      - createdAt
+      - createdBy
+      - parentKeyId
+      - revokedAt
+      - lastUsedAt
+      - status
       properties:
         id:
           $ref: '#/components/schemas/ApiKeyIdentifier'
@@ -778,13 +633,18 @@ components:
           description: Most recent authorized use on this server, or null before first use here.
         status:
           type: string
-          enum: [active, expired, revoked]
+          enum:
+          - active
+          - expired
+          - revoked
           description: Revocation takes precedence over expiration.
       example:
         id: 87d200fba20540cb955bbaa02336fae4
         name: Inventory sync
-        grants: ['machines:read']
-        allowedCidrs: ['192.0.2.0/24']
+        grants:
+        - machines:read
+        allowedCidrs:
+        - 192.0.2.0/24
         expiresAt: null
         createdAt: '2026-12-29T09:00:00Z'
         createdBy: admin
@@ -795,7 +655,8 @@ components:
     ApiKeyList:
       type: object
       additionalProperties: false
-      required: [items]
+      required:
+      - items
       properties:
         items:
           type: array
@@ -804,7 +665,10 @@ components:
     CreateApiKey:
       type: object
       additionalProperties: false
-      required: [name, allowedCidrs, expiresAt]
+      required:
+      - name
+      - allowedCidrs
+      - expiresAt
       properties:
         name:
           $ref: '#/components/schemas/ApiKeyName'
@@ -816,8 +680,10 @@ components:
           $ref: '#/components/schemas/ApiKeyExpiry'
       example:
         name: Inventory sync
-        grants: ['machines:read']
-        allowedCidrs: ['192.0.2.0/24']
+        grants:
+        - machines:read
+        allowedCidrs:
+        - 192.0.2.0/24
         expiresAt: null
     UpdateApiKey:
       type: object
@@ -837,13 +703,15 @@ components:
     IssuedApiKey:
       type: object
       additionalProperties: false
-      required: [key, apiKey]
+      required:
+      - key
+      - apiKey
       properties:
         key:
           $ref: '#/components/schemas/ApiKey'
         apiKey:
           type: string
-          pattern: '^broom_v2_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$'
+          pattern: ^broom_v2_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$
           description: |
             Full credential returned only at issuance. The identifier matches
             key.id and the secret is 32 random bytes encoded in unpadded Base64URL.
@@ -857,149 +725,342 @@ components:
         only permissions it holds.
       items:
         $ref: '#/components/schemas/Permission'
-      example: ['machines:read']
+      example:
+      - machines:read
+    ComponentStatus:
+      type: string
+      enum:
+      - ok
+      - unavailable
+      - disabled
+      description: Disabled means explicitly turned off. A failed or timed-out check is unavailable.
+    HealthReport:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - components
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+          - degraded
+          - unavailable
+          description: |
+            A required unavailable component makes the report unavailable.
+            An optional unavailable component makes it degraded if all required
+            components are ok. Otherwise the status is ok.
+        components:
+          $ref: '#/components/schemas/HealthComponents'
+    HealthComponents:
+      type: object
+      additionalProperties: false
+      required:
+      - database
+      - storage
+      - boot-assets
+      - tftp
+      - iscsi
+      - dhcp
+      - dns
+      - https
+      - cluster
+      properties:
+        database:
+          $ref: '#/components/schemas/ComponentStatus'
+        storage:
+          $ref: '#/components/schemas/ComponentStatus'
+        boot-assets:
+          $ref: '#/components/schemas/ComponentStatus'
+        tftp:
+          $ref: '#/components/schemas/ComponentStatus'
+        iscsi:
+          $ref: '#/components/schemas/ComponentStatus'
+        dhcp:
+          $ref: '#/components/schemas/ComponentStatus'
+        dns:
+          $ref: '#/components/schemas/ComponentStatus'
+        https:
+          $ref: '#/components/schemas/ComponentStatus'
+        cluster:
+          $ref: '#/components/schemas/ComponentStatus'
+    MachineId:
+      type: integer
+      format: int64
+      minimum: 1
+      example: 42
+    MacAddress:
+      type: string
+      description: Six colon-separated octets. Responses use lowercase.
+      pattern: ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$
+      example: 02:00:00:00:00:2a
+    Hostname:
+      type: string
+      nullable: true
+      description: Windows computer name. An all-numeric name is invalid.
+      minLength: 1
+      maxLength: 15
+      pattern: ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$
+      not:
+        type: string
+        pattern: ^[0-9]+$
+      example: PC-42
+    MachineIp:
+      type: string
+      format: ipv4
+      nullable: true
+      description: Reserved IPv4 address, independent of the current lease. Unspecified, broadcast and multicast addresses are invalid.
+      example: 192.0.2.42
+    CreateMachine:
+      type: object
+      additionalProperties: false
+      required:
+      - mac
+      properties:
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        hostname:
+          $ref: '#/components/schemas/Hostname'
+        ip:
+          $ref: '#/components/schemas/MachineIp'
+      example:
+        mac: 02:00:00:00:00:2A
+        hostname: PC-42
+    Machine:
+      type: object
+      required:
+      - id
+      - mac
+      - hostname
+      - ip
+      properties:
+        id:
+          $ref: '#/components/schemas/MachineId'
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        hostname:
+          $ref: '#/components/schemas/Hostname'
+        ip:
+          $ref: '#/components/schemas/MachineIp'
+      example:
+        id: 42
+        mac: 02:00:00:00:00:2a
+        hostname: PC-42
+        ip: null
+    MachineList:
+      type: object
+      required:
+      - items
+      - nextAfter
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/Machine'
+        nextAfter:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: Last returned ID when more results exist, otherwise null.
+      example:
+        items: []
+        nextAfter: null
+    Error:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          enum:
+          - invalid_request
+          - unauthorized
+          - https_required
+          - forbidden
+          - not_found
+          - conflict
+          - too_large
+          - unsupported_media_type
+          - internal_error
+        message:
+          type: string
+          minLength: 1
     Permission:
       type: string
       description: |
         A canonical resource:action ID in the shared account permission catalog.
         A caller can delegate only permissions it holds.
-      # BEGIN GENERATED PERMISSIONS
       enum:
-        - 'api-keys:create'
-        - 'api-keys:read'
-        - 'api-keys:revoke'
-        - 'api-keys:update'
-        - 'bench:read'
-        - 'bench:request'
-        - 'bench:server'
-        - 'cluster:admin'
-        - 'cluster:read'
-        - 'cluster:update'
-        - 'config:admin'
-        - 'config:read'
-        - 'config:update'
-        - 'dhcp:read'
-        - 'dhcp:update'
-        - 'diag:batch'
-        - 'diag:cancel'
-        - 'diag:delete'
-        - 'diag:read'
-        - 'diag:start'
-        - 'diag:update'
-        - 'diskless:admin'
-        - 'diskless:create'
-        - 'diskless:delete'
-        - 'diskless:discard'
-        - 'diskless:maint'
-        - 'diskless:read'
-        - 'diskless:rebuild'
-        - 'diskless:save'
-        - 'diskless:update'
-        - 'disks:broom'
-        - 'disks:hide'
-        - 'disks:read'
-        - 'disks:update'
-        - 'dns:read'
-        - 'dns:update'
-        - 'drivers:create'
-        - 'drivers:delete'
-        - 'drivers:read'
-        - 'drivers:update'
-        - 'games:admin'
-        - 'games:create'
-        - 'games:delete'
-        - 'games:discard'
-        - 'games:read'
-        - 'games:save'
-        - 'games:set-update-machine'
-        - 'games:update'
-        - 'groups:create'
-        - 'groups:delete'
-        - 'groups:read'
-        - 'groups:update'
-        - 'hostnet:apply'
-        - 'hostnet:confirm'
-        - 'hostnet:read'
-        - 'hostnet:rollback'
-        - 'images:admin'
-        - 'images:create'
-        - 'images:dedup'
-        - 'images:delete'
-        - 'images:export'
-        - 'images:from-version'
-        - 'images:publish'
-        - 'images:read'
-        - 'images:rollback'
-        - 'images:snapshot'
-        - 'images:update'
-        - 'images:version-delete'
-        - 'logs:read'
-        - 'machines:admin'
-        - 'machines:create'
-        - 'machines:delete'
-        - 'machines:power'
-        - 'machines:read'
-        - 'machines:update'
-        - 'machines:wake'
-        - 'maintain:admin'
-        - 'notices:dismiss'
-        - 'notices:read'
-        - 'onboard:cancel'
-        - 'onboard:read'
-        - 'onboard:retry'
-        - 'onboard:start'
-        - 'packages:install'
-        - 'packages:read'
-        - 'remote:admin'
-        - 'remote:read'
-        - 'remote:rekey'
-        - 'remote:view'
-        - 'roles:create'
-        - 'roles:delete'
-        - 'roles:read'
-        - 'roles:update'
-        - 'server:read'
-        - 'tls:admin'
-        - 'tls:read'
-        - 'tls:update'
-        - 'update:apply'
-        - 'update:check'
-        - 'update:dismiss'
-        - 'update:read'
-        - 'update:update'
-        - 'users:admin'
-        - 'users:create'
-        - 'users:delete'
-        - 'users:read'
-        - 'users:update'
-        - 'versions:admin'
-        - 'versions:drop-oldest'
-        - 'versions:pin'
-        - 'versions:read'
-        - 'vm:admin'
-        - 'vm:console'
-        - 'vm:read'
-        - 'vm:start'
-        - 'vm:stop'
-        - 'vm:update'
-        - 'volumes:create'
-        - 'volumes:delete'
-        - 'volumes:format'
-        - 'volumes:move'
-        - 'volumes:read'
-        - 'volumes:update'
-      # END GENERATED PERMISSIONS
-    Error:
-      type: object
-      required: [code, message]
-      properties:
-        code:
-          type: string
-          enum: [invalid_request, unauthorized, https_required, forbidden, not_found, conflict, too_large, unsupported_media_type, internal_error]
-        message:
-          type: string
-          minLength: 1
+      - api-keys:create
+      - api-keys:read
+      - api-keys:revoke
+      - api-keys:update
+      - bench:read
+      - bench:request
+      - bench:server
+      - cluster:admin
+      - cluster:read
+      - cluster:update
+      - config:admin
+      - config:read
+      - config:update
+      - dhcp:read
+      - dhcp:update
+      - diag:batch
+      - diag:cancel
+      - diag:delete
+      - diag:read
+      - diag:start
+      - diag:update
+      - diskless:admin
+      - diskless:create
+      - diskless:delete
+      - diskless:discard
+      - diskless:maint
+      - diskless:read
+      - diskless:rebuild
+      - diskless:save
+      - diskless:update
+      - disks:broom
+      - disks:hide
+      - disks:read
+      - disks:update
+      - dns:read
+      - dns:update
+      - drivers:create
+      - drivers:delete
+      - drivers:read
+      - drivers:update
+      - games:admin
+      - games:create
+      - games:delete
+      - games:discard
+      - games:read
+      - games:save
+      - games:set-update-machine
+      - games:update
+      - groups:create
+      - groups:delete
+      - groups:read
+      - groups:update
+      - hostnet:apply
+      - hostnet:confirm
+      - hostnet:read
+      - hostnet:rollback
+      - images:admin
+      - images:create
+      - images:dedup
+      - images:delete
+      - images:export
+      - images:from-version
+      - images:publish
+      - images:read
+      - images:rollback
+      - images:snapshot
+      - images:update
+      - images:version-delete
+      - logs:read
+      - machines:admin
+      - machines:create
+      - machines:delete
+      - machines:power
+      - machines:read
+      - machines:update
+      - machines:wake
+      - maintain:admin
+      - notices:dismiss
+      - notices:read
+      - onboard:cancel
+      - onboard:read
+      - onboard:retry
+      - onboard:start
+      - packages:install
+      - packages:read
+      - remote:admin
+      - remote:read
+      - remote:rekey
+      - remote:view
+      - roles:create
+      - roles:delete
+      - roles:read
+      - roles:update
+      - server:read
+      - tls:admin
+      - tls:read
+      - tls:update
+      - update:apply
+      - update:check
+      - update:dismiss
+      - update:read
+      - update:update
+      - users:admin
+      - users:create
+      - users:delete
+      - users:read
+      - users:update
+      - versions:admin
+      - versions:drop-oldest
+      - versions:pin
+      - versions:read
+      - vm:admin
+      - vm:console
+      - vm:read
+      - vm:start
+      - vm:stop
+      - vm:update
+      - volumes:create
+      - volumes:delete
+      - volumes:format
+      - volumes:move
+      - volumes:read
+      - volumes:update
   responses:
+    ApiKeyMetadata:
+      description: API key metadata.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiKey'
+    InvalidApiKeyRequest:
+      description: Invalid path ID, request fields, or grant.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: invalid_request
+            message: Invalid request body, query or ID
+    ApiKeyResourceNotFound:
+      description: The key does not exist or is outside the calling key’s scope.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: Resource not found
+    ApiKeyWriteConflict:
+      description: The operation conflicts with the current server role or key state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Resource conflict
+    InactiveApiKey:
+      description: The server cannot accept writes, or the key is expired or revoked.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Resource conflict
     ComponentUnavailable:
       description: This component is `unavailable`, even if the overall report is only `degraded`.
       headers:
@@ -1012,11 +1073,13 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [status]
+            required:
+            - status
             properties:
               status:
                 type: string
-                enum: [unavailable]
+                enum:
+                - unavailable
     ComponentAvailable:
       description: The check passed (`ok`) or the component is turned off (`disabled`).
       headers:
@@ -1029,11 +1092,14 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [status]
+            required:
+            - status
             properties:
               status:
                 type: string
-                enum: [ok, disabled]
+                enum:
+                - ok
+                - disabled
     InvalidRequest:
       description: Invalid request body, query or machine ID
       content:
@@ -1112,45 +1178,30 @@ components:
           example:
             code: internal_error
             message: Internal server error
-    ApiKeyMetadata:
-      description: API key metadata.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ApiKey'
-    InvalidApiKeyRequest:
-      description: Invalid path ID, request fields, or grant.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            code: invalid_request
-            message: Invalid request body, query or ID
-    ApiKeyResourceNotFound:
-      description: The key does not exist or is outside the calling key’s scope.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            code: not_found
-            message: Resource not found
-    ApiKeyWriteConflict:
-      description: The operation conflicts with the current server role or key state.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            code: conflict
-            message: Resource conflict
-    InactiveApiKey:
-      description: The server cannot accept writes, or the key is expired or revoked.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            code: conflict
-            message: Resource conflict
+  headers:
+    NoStore:
+      required: true
+      description: Clients and intermediaries must not store the response.
+      schema:
+        type: string
+        enum:
+        - no-store
+  parameters:
+    ApiKeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/ApiKeyIdentifier'
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: broom_session
+    apiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: broom_v2
+      description: |
+        Use `Authorization: Bearer broom_v2_<keyId>.<secret>`. Prefer HTTPS.
+        Only operations with this security scheme accept API keys.
