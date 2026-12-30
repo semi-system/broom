@@ -225,6 +225,10 @@ jobs:
           touch mgmt/ipxe/snponly.efi mgmt/ipxe/undionly.kpxe
           bash build.sh --dev
 
+      # The full cargo test above includes round one, including isolated fault injection.
+      - name: Repeat health checks twice
+        run: bash api/v2/check-health.sh 2
+
       # No clippy warning, tests included. After the build: the embedded snponly.efi only exists once iPXE is built.
       - name: clippy
         working-directory: mgmt

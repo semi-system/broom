@@ -17,6 +17,10 @@ fn v2_docs_when_enabled() {
             &[("BROOM_V2_DOCS", "1")],
         );
         let anon = Http::new();
+        assert_eq!(
+            anon.get("/api/v2/health/database").json(),
+            json!({"status":"ok"})
+        );
         let nav = anon.request("GET", "/v2/docs", &[("Accept", "text/html")], b"");
         assert_eq!((nav.status, nav.header("location")), (303, Some("/login")));
         assert_eq!(anon.get("/v2/docs/openapi.yaml").status, 401);
@@ -1148,5 +1152,127 @@ fn diskless_golden_from_an_upload() {
                 .status,
             400
         );
+    });
+}
+
+fn public_health(h: &Http, report: &serde_json::Value) {
+    let components = report["components"].as_object().unwrap();
+    assert_eq!(components.len(), 9);
+    assert_eq!(report.as_object().unwrap().len(), 2);
+    let mut checks = vec![("/api/v2/health".to_owned(), report.clone())];
+    for (name, status) in components {
+        checks.push((format!("/api/v2/health/{name}"), json!({"status":status})));
+    }
+    for (path, body) in checks {
+        for method in ["GET", "HEAD"] {
+            for headers in [&[][..], &[("Authorization", "Bearer invalid")][..]] {
+                let r = h.request(method, &path, headers, b"");
+                assert_eq!(r.status, 200, "{method} {path}");
+                assert_eq!(r.header("cache-control"), Some("no-store"));
+                assert_eq!(r.header("content-type"), Some("application/json"));
+                if method == "HEAD" {
+                    assert!(r.body.is_empty());
+                } else {
+                    assert_eq!(r.json(), body);
+                }
+            }
+        }
+        assert_eq!(h.post(&path, &json!({})).status, 405);
+    }
+    assert_eq!(h.get("/api/v2/health/unknown").status, 404);
+}
+
+#[test]
+fn health_transports() {
+    sandbox("health_transports", || {
+        let home = Home::new("health-transports");
+        let _server = Server::start_with(&home, &["--https-port", "443"]);
+        let http = Http::new();
+        let tls = Http::tls(&std::fs::read_to_string(home.0.join("tls/cert.pem")).unwrap());
+        configure_network(&admin_via(&home, &tls));
+        let report = await_health(
+            &http,
+            "ok",
+            &[("https", "ok"), ("dhcp", "ok"), ("cluster", "disabled")],
+        );
+        public_health(&http, &report);
+        public_health(&tls, &report);
+    });
+}
+
+#[test]
+fn health_fault_recovery() {
+    sandbox("health_fault_recovery", || {
+        use std::fs;
+        let home = Home::new("health-faults");
+        let _server = Server::start(&home);
+        let owner = admin(&home);
+        configure_network(&owner);
+        let dns = owner.post(
+            "/api/dns",
+            &json!({"mode":"on","resolve":"recursive","upstream":[CLI],"grace_min":0}),
+        );
+        assert_eq!(dns.status, 200, "{}", dns.text());
+        let h = Http::new();
+        let healthy = [
+            ("dns", "ok"),
+            ("storage", "ok"),
+            ("boot-assets", "ok"),
+            ("iscsi", "ok"),
+        ];
+        await_health(&h, "ok", &healthy);
+        let db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        // Point the probe at an unused loopback address in this private network.
+        let set_ip = |ip: &str| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE config SET value=?1 WHERE key='dhcp_server_ip'",
+                    [ip]
+                )
+                .unwrap(),
+                1
+            );
+        };
+        set_ip("127.0.0.2");
+        await_health(&h, "degraded", &[("dns", "unavailable")]);
+        let images = home.0.join("images");
+        let offline = home.0.join("offline");
+        fs::rename(&images, &offline).unwrap();
+        await_health(
+            &h,
+            "unavailable",
+            &[("dns", "unavailable"), ("storage", "unavailable")],
+        );
+        fs::rename(&offline, &images).unwrap();
+        await_health(&h, "degraded", &[("dns", "unavailable"), ("storage", "ok")]);
+        set_ip(SRV);
+        await_health(&h, "ok", &healthy);
+
+        // The sandbox gives the server and test a private /run. Disconnect
+        // the control socket without stopping the running daemon.
+        let socket = "/run/broom-iscsid.sock";
+        let away = "/run/broom-iscsid.sock.away";
+        fs::rename(socket, away).unwrap();
+        await_health(&h, "degraded", &[("iscsi", "unavailable")]);
+        let boot = home.0.join("tftp/broom/health-test");
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("vmlinuz"), [1]).unwrap();
+        fs::write(boot.join("initrd.img"), [1]).unwrap();
+        db.execute_batch(
+            "INSERT INTO images(name,os,boot_script) VALUES('health-test','linux','boot')",
+        )
+        .unwrap();
+        await_health(
+            &h,
+            "unavailable",
+            &[("iscsi", "unavailable"), ("boot-assets", "ok")],
+        );
+        fs::rename(away, socket).unwrap();
+        await_health(&h, "ok", &healthy);
+        fs::write(boot.join("vmlinuz"), []).unwrap();
+        await_health(&h, "unavailable", &[("boot-assets", "unavailable")]);
+        fs::write(boot.join("vmlinuz"), [1]).unwrap();
+        await_health(&h, "ok", &healthy);
     });
 }

@@ -211,6 +211,19 @@ fn aggregate_and_component_health_are_public() {
         .as_array()
         .unwrap();
     assert_eq!(names.len(), 9);
+    let schemas = &doc["components"]["schemas"];
+    let states = schemas["ComponentStatus"]["enum"].as_array().unwrap();
+    for (code, status) in [("200", "degraded"), ("503", "unavailable")] {
+        let response = &summary["responses"][code];
+        let example = &response["content"]["application/json"]["example"];
+        assert_eq!(example["status"], status);
+        let parts = example["components"].as_object().unwrap();
+        assert_eq!(parts.len(), names.len());
+        for name in names {
+            assert!(states.contains(&parts[name.as_str().unwrap()]));
+        }
+        assert!(response["headers"]["Cache-Control"]["$ref"].is_string());
+    }
     for name in names {
         let path = format!("/api/v2/health/{}", name.as_str().unwrap());
         let get = &doc["paths"][&path]["get"];
