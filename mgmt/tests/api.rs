@@ -707,6 +707,38 @@ fn https_admin() {
         );
         assert_eq!(tool.status, 403);
 
+        let v2_machines = "/api/v2/machines";
+        let issue_key = |grants: serde_json::Value| {
+            let r = h.post(
+                "/api/v2/api-keys",
+                &json!({
+                    "name": "transport test",
+                    "grants": grants,
+                    "allowedCidrs": [format!("{CLI}/32")],
+                    "expiresAt": null
+                }),
+            );
+            assert_eq!(r.status, 201, "{}", r.text());
+            r.json()["apiKey"].as_str().unwrap().to_owned()
+        };
+        let token = issue_key(json!(["machines:read"]));
+        let limited_token = issue_key(json!([]));
+        let key_request = |client: &Http, token: &str| {
+            client.request(
+                "GET",
+                v2_machines,
+                &[("Authorization", &format!("Bearer {token}"))],
+                b"",
+            )
+        };
+        assert_eq!(h.get(v2_machines).status, 200);
+        assert_eq!(key_request(&tls, &token).status, 200);
+        assert_eq!(key_request(&anon, &token).json()["code"], "https_required");
+        let spoofed = leaked.request("GET", v2_machines, &[("X-Forwarded-Proto", "https")], b"");
+        assert_eq!(spoofed.status, 403);
+        assert_eq!(spoofed.json()["code"], "https_required");
+        assert!(matches!(anon.get("/api/v2/health").status, 200 | 503));
+
         // The System page's view: a self-signed certificate, its fingerprint, its end (≤ 825 days away).
         let c = h.get("/api/config/tls").json();
         assert_eq!(
@@ -806,6 +838,14 @@ fn https_admin() {
             200
         );
         assert_eq!(leaked.get("/api/status").status, 200);
+        assert_eq!(leaked.get(v2_machines).status, 200);
+        assert_eq!(key_request(&anon, &token).status, 200);
+        assert_eq!(anon.get(v2_machines).status, 401);
+        assert_eq!(
+            key_request(&anon, &limited_token).json()["code"],
+            "forbidden"
+        );
+        assert!(matches!(anon.get("/api/v2/health").status, 200 | 503));
         assert_eq!(anon.get("/api/tls/port").json()["port"], 0);
         assert_eq!(
             leaked
@@ -814,6 +854,8 @@ fn https_admin() {
             200
         );
         assert_eq!(leaked.get("/api/status").status, 308);
+
+        assert_eq!(leaked.get(v2_machines).json()["code"], "https_required");
 
         // Signing out over HTTPS clears a Secure cookie.
         let out = h3.post("/api/auth/logout", &json!({}));

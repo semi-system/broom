@@ -93,6 +93,18 @@ pub(crate) fn enabled(st: &SharedState) -> bool {
     st.db.get_config(ON_KEY, "on") != "off"
 }
 
+/// Set by the HTTPS listener on requests that arrived over TLS.
+#[derive(Clone, Copy)]
+pub(crate) struct Https;
+
+pub(crate) fn enforces_https(st: &SharedState) -> bool {
+    LISTENING.load(Ordering::Relaxed) && enabled(st)
+}
+
+pub(crate) fn requires_upgrade(st: &SharedState, req: &Request<Body>) -> bool {
+    req.extensions().get::<Https>().is_none() && enforces_https(st)
+}
+
 /// What an installation from before HTTPS finds at its first start with it: the admin pages moved. Whether the first
 /// start of an existing installation (it has accounts and never chose) or a new one (nothing to tell).
 pub(crate) fn upgraded(choice: &str, accounts: usize) -> bool {
@@ -618,10 +630,7 @@ pub(crate) fn plain_http(
 
 /// HTTP side (:80): while HTTPS is up and on, admin pages → https://, admin API → 403.
 pub async fn http_side(State(st): State<SharedState>, req: Request<Body>, next: Next) -> Response {
-    if req.extensions().get::<crate::v2::Https>().is_some()
-        || !LISTENING.load(Ordering::Relaxed)
-        || !enabled(&st)
-    {
+    if !requires_upgrade(&st, &req) {
         return next.run(req).await;
     }
     let host = req
@@ -666,7 +675,7 @@ async fn status(State(st): State<SharedState>) -> Json<serde_json::Value> {
 /// the TLS handshake and the admin confirms its fingerprint (`fingerprint`, capture.rs).
 #[utoipa::path(get, path = "/api/tls/port", tag = "System", responses((status = 200, body = serde_json::Value)))]
 async fn for_tools(State(st): State<SharedState>) -> Json<serde_json::Value> {
-    let on = LISTENING.load(Ordering::Relaxed) && enabled(&st);
+    let on = enforces_https(&st);
     Json(serde_json::json!({
         "port": if on { HTTPS_PORT.load(Ordering::Relaxed) } else { 0 },
     }))

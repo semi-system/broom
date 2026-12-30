@@ -11,8 +11,8 @@ last_modified_at: 2026-12-30
 
 ## URLs and versions
 
-Use HTTPS for v2 requests. Only [public health checks](/docs/api/v2/health.html)
-also accept HTTP. The OpenAPI server URL is `/` and every
+Prefer HTTPS for v2 requests. The server requires HTTPS for protected
+operations while Broom has it enabled and listening. The OpenAPI server URL is `/` and every
 path includes `/api/v2`. For example, an SDK configured with the origin
 `https://broom.example` should call `https://broom.example/api/v2/machines`.
 Adding the prefix to the origin as well would duplicate it.

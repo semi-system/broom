@@ -68,7 +68,7 @@ async fn send(
             "127.0.0.1:9999".parse::<std::net::SocketAddr>().unwrap(),
         ));
     if identity != "http" {
-        builder = builder.extension(Https);
+        builder = builder.extension(crate::tls::Https);
     }
     if !identity.is_empty() {
         builder = builder.header(
@@ -108,13 +108,10 @@ const KEYS: &str = "/api/v2/api-keys";
 async fn transport_and_identity() {
     let a = app(state());
     for path in [MACHINES, KEYS, "/api/v2/machines/1"] {
-        assert_eq!(
-            send(&a, "GET", path, "http", Value::Null, 403).await["code"],
-            "https_required"
-        );
         send(&a, "GET", path, "", Value::Null, 401).await;
         send(&a, "GET", path, "invalid", Value::Null, 401).await;
     }
+    send(&a, "GET", MACHINES, "http", Value::Null, 200).await;
     send(&a, "GET", MACHINES, "member", Value::Null, 200).await;
     send(&a, "POST", MACHINES, "member", Value::Null, 403).await;
     send(&a, "GET", KEYS, "member", Value::Null, 403).await;
@@ -295,7 +292,7 @@ async fn v1_cookie_and_machine_compatibility() {
             "Authorization",
             format!("Bearer {}", issued["apiKey"].as_str().unwrap()),
         )
-        .extension(Https)
+        .extension(crate::tls::Https)
         .body(Body::empty())
         .unwrap();
     assert_eq!(both.oneshot(req).await.unwrap().status(), 401);

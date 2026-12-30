@@ -12,12 +12,14 @@ last_modified_at: 2026-12-30
 ## Public requests
 
 Health checks accept HTTP and HTTPS and ignore credentials. Send no cookies
-or tokens. All other v2 operations require HTTPS, even if the server has
-no working HTTPS listener. Plain HTTP returns `403 https_required`.
+or tokens.
 
 ## Authenticated requests
 
-Use one of the following headers over HTTPS.
+Protected operations require HTTPS while Broom has it enabled and listening.
+A plain HTTP request then returns `403 https_required`. If HTTPS is off or
+the listener failed to start, HTTP uses the same authentication and permission
+checks. Prefer HTTPS whenever available. Use one of the following headers.
 
 - API key — `Authorization: Bearer <api-key>`
 - Browser session — `Cookie: broom_session=<session-id>`

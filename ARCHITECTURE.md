@@ -56,7 +56,8 @@ serves a generated description at `/api/openapi.json` after sign-in.
 The [v2 router](mgmt/src/v2.rs) mounts public health checks, the
 [Machines adapter](api/v2/rust/) and API key management. The HTTPS listener
 marks requests before routing. Public operations accept either transport.
-Other operations require HTTPS and a valid Bearer token or session.
+Other operations require a valid Bearer token or session and enforce HTTPS
+while Broom has it enabled and listening.
 The [v2 contract](api/v2/openapi.yaml) records each required permission.
 The [shared permission catalog](mgmt/src/auth/permissions.rs) defines
 resource actions for accounts and keys. V1 handlers retain their existing guards.

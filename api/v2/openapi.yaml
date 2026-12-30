@@ -3,7 +3,9 @@ info:
   title: Broom Management API
   version: 2.0.0-draft.7
   description: |
-    Public health checks support HTTP and HTTPS. All other v2 operations require HTTPS.
+    Public health checks support HTTP and HTTPS. Protected operations require
+    HTTPS while Broom has it enabled and listening. Otherwise HTTP is accepted
+    with the same authentication and permission checks. Use HTTPS when available.
     The public Health operations are available on the running management server.
     Enable the v2 Swagger UI with BROOM_V2_DOCS=1, restart the management
     service, and sign in to open /v2/docs.
@@ -14,7 +16,7 @@ info:
     Clients should branch on the error code, not the human-readable message.
 servers:
   - url: /
-    description: Broom server origin (HTTPS required except for health checks)
+    description: Broom server origin (protected operations use HTTPS when enabled and listening)
 security:
   - apiKey: []
   - session: []
@@ -453,6 +455,10 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/ApiKeyWriteConflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
@@ -514,6 +520,8 @@ paths:
           $ref: '#/components/responses/ApiKeyResourceNotFound'
         '409':
           $ref: '#/components/responses/InactiveApiKey'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
@@ -543,6 +551,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/ApiKeyWriteConflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -557,7 +567,7 @@ components:
       scheme: bearer
       bearerFormat: broom_v2
       description: |
-        Send Authorization: Bearer broom_v2_<keyId>.<secret> over HTTPS.
+        Use Authorization: Bearer broom_v2_<keyId>.<secret>. Prefer HTTPS.
         Only operations with this security scheme accept API keys.
   headers:
     NoStore:
@@ -1034,7 +1044,7 @@ components:
             code: unauthorized
             message: Valid session or API key required
     Forbidden:
-      description: Use HTTPS (https_required) and check permissions and source networks (forbidden).
+      description: HTTPS is active (https_required), or permissions or source restrictions deny the request (forbidden).
       content:
         application/json:
           schema:
@@ -1111,8 +1121,17 @@ components:
           example:
             code: not_found
             message: Key not found
+    ApiKeyWriteConflict:
+      description: The operation conflicts with the current server role or key state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Resource conflict
     InactiveApiKey:
-      description: An expired or revoked key cannot be updated.
+      description: The server cannot accept writes, or the key is expired or revoked.
       content:
         application/json:
           schema:

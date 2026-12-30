@@ -45,7 +45,7 @@ uses the updated grants.
 
 ## Use a key
 
-Send the credential over HTTPS:
+Use this header for the credential. Prefer HTTPS.
 
 ```http
 Authorization: Bearer broom_v2_<keyId>.<secret>

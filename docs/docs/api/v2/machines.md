@@ -9,7 +9,7 @@ last_modified_at: 2026-12-30
 
 [API v2](/docs/api/v2/) | [Current v1 routes](/docs/api/v1.html)
 
-Use [either authentication method](/docs/api/v2/authentication.html) over HTTPS.
+Use [either authentication method](/docs/api/v2/authentication.html). Prefer HTTPS.
 
 | Method | Path | Permission | Success |
 | --- | --- | --- | --- |

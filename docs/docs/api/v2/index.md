@@ -11,7 +11,8 @@ last_modified_at: 2026-12-30
 
 **[Browse the API reference in Scalar](/docs/api/v2/reference/)**
 
-Public health checks support HTTP and HTTPS. All other v2 requests require HTTPS.
+Public health checks support HTTP and HTTPS. Protected requests require HTTPS
+while Broom has it enabled and listening.
 
 See the [OpenAPI contract](/docs/api/v2/openapi.yaml) for request and response schemas.
 
@@ -28,7 +29,7 @@ curl -i http://broom.example/api/v2/health/https
 
 To enable interactive v2 documentation, set `BROOM_V2_DOCS=1` in the
 management service's environment and restart it. Sign in to the web admin
-and open `/v2/docs` on the server’s HTTPS origin. The Swagger page and its YAML at
+and open `/v2/docs` on the server’s origin. The Swagger page and its YAML at
 `/v2/docs/openapi.yaml` are disabled by default and require a session when
 enabled. Health is public with either setting.
 
@@ -41,7 +42,7 @@ enabled. Health is public with either setting.
 
 ## Authenticated operations
 
-Use a [Bearer token or session cookie](/docs/api/v2/authentication.html) over HTTPS.
+Use a [Bearer token or session cookie](/docs/api/v2/authentication.html).
 
 | Task | Request | Access |
 | --- | --- | --- |

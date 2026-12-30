@@ -1,4 +1,4 @@
-//! Management v2 has its own access policies. Only the TLS listener inserts Https.
+//! Access policies for v2 management routes.
 mod keys;
 use crate::{
     SharedState,
@@ -17,9 +17,6 @@ use axum::{
     routing::{MethodFilter, MethodRouter, on},
 };
 use broom_api_v2::{CreateMachine, Error, Machine, Machines};
-
-#[derive(Clone, Copy)]
-pub(crate) struct Https;
 
 #[derive(Clone, Copy)]
 enum Access {
@@ -87,7 +84,7 @@ async fn guard(
         Access::Authenticated => None,
         Access::Require(p) => Some(p),
     };
-    if req.extensions().get::<Https>().is_none() {
+    if crate::tls::requires_upgrade(&st, &req) {
         return Err(Error::HttpsRequired);
     }
     let peer = req

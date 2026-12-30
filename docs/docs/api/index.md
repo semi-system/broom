@@ -20,8 +20,7 @@ Once v2 is stable, we'll begin phasing out v1.
 
 ## Where do I send requests?
 
-Send requests to your Broom server over HTTPS. Public v2 health checks
-also support HTTP. Replace `broom.example`
+Use your Broom server’s origin. Prefer HTTPS. Replace `broom.example`
 with your server's hostname in the examples below.
 
 | Version | Example request | Swagger UI |

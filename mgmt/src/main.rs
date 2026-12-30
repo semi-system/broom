@@ -770,7 +770,7 @@ async fn main() {
                 tls::note_upgrade(&state);
                 let https = app
                     .clone()
-                    .layer(axum::Extension(v2::Https))
+                    .layer(axum::Extension(tls::Https))
                     .layer(axum::middleware::from_fn(tls::secure_cookies));
                 info!(
                     "web admin on https://{}:{https_port}",
