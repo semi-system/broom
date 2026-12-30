@@ -83,8 +83,8 @@ impl<'de> Deserialize<'de> for Role {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod permissions;
 use permissions::{
-    DisklessAction, GameAction, MachineAction, MaintainAction, OnboardAction, Permission,
-    Permissions, RemoteAction, StandardAction, VersionAction, VmAction,
+    DisklessAction, GameAction, MachineAction, OnboardAction, Permission, Permissions,
+    RemoteAction, VersionAction, VmAction,
 };
 
 /// V1 capability IDs used by stored roles and the existing panel. Keep the
@@ -201,39 +201,44 @@ impl From<&Who> for permissions::Principal {
             return Self::Owner;
         }
         let mut permissions = Permissions::from([Permission::MACHINES_READ]);
-        permissions.extend(account.perms.iter().copied().map(Permission::from));
-        // V1 maintenance also covered specific commands in three other domains.
-        // Keep those explicit so no other domain inherits administrator access.
-        if account.perms.contains(&Perm::Maintain) {
-            permissions.extend([
-                Permission::Vm(VmAction::Start),
-                Permission::Vm(VmAction::Stop),
-                Permission::Vm(VmAction::Console),
-                Permission::Diskless(DisklessAction::Maint),
-                Permission::Diskless(DisklessAction::Save),
-                Permission::Diskless(DisklessAction::Discard),
-                Permission::Diskless(DisklessAction::Rebuild),
-                Permission::Onboard(OnboardAction::Start),
-                Permission::Onboard(OnboardAction::Cancel),
-                Permission::Onboard(OnboardAction::Retry),
-            ]);
+        for &perm in &account.perms {
+            permissions.extend(legacy_grants(perm));
         }
         Self::Account(permissions)
     }
 }
 
-/// Only v1 account capabilities use the implicit admin convention.
-impl From<Perm> for Permission {
-    fn from(capability: Perm) -> Self {
-        match capability {
-            Perm::Remote => Self::Remote(RemoteAction::Admin),
-            Perm::Wake => Self::Machines(MachineAction::Wake),
-            Perm::Power => Self::Machines(MachineAction::Power),
-            Perm::Games => Self::Games(GameAction::Standard(StandardAction::Admin)),
-            Perm::Vm => Self::Vm(VmAction::Admin),
-            Perm::Maintain => Self::Maintain(MaintainAction::Admin),
-            Perm::Versions => Self::Versions(VersionAction::Admin),
-        }
+// TODO(v1-removal): Remove this mapping once the web panel and
+// stored roles use V2 permissions and V1 is retired.
+fn legacy_grants(perm: Perm) -> &'static [Permission] {
+    use Permission::*;
+    match perm {
+        Perm::Remote => &[Remote(RemoteAction::View)],
+        Perm::Wake => &[Machines(MachineAction::Wake)],
+        Perm::Power => &[Machines(MachineAction::Power)],
+        Perm::Games => &[
+            Games(GameAction::SetUpdateMachine),
+            Games(GameAction::Save),
+            Games(GameAction::Discard),
+        ],
+        Perm::Vm => &[
+            Vm(VmAction::Start),
+            Vm(VmAction::Stop),
+            Vm(VmAction::Console),
+        ],
+        Perm::Maintain => &[
+            Vm(VmAction::Start),
+            Vm(VmAction::Stop),
+            Vm(VmAction::Console),
+            Diskless(DisklessAction::Maint),
+            Diskless(DisklessAction::Save),
+            Diskless(DisklessAction::Discard),
+            Diskless(DisklessAction::Rebuild),
+            Onboard(OnboardAction::Start),
+            Onboard(OnboardAction::Cancel),
+            Onboard(OnboardAction::Retry),
+        ],
+        Perm::Versions => &[Versions(VersionAction::Pin)],
     }
 }
 

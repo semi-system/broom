@@ -366,25 +366,23 @@ separate from ordinary reads and edits.
 
 ## Migrating accounts and the panel
 
-Keep the existing role JSON and v1 API format. Resolve legacy account
-capabilities when constructing the v2 identity. A known bare resource
-name maps to `resource:admin`. The two power commands map individually.
-V2 requests and API key grants require canonical IDs.
+V2 sessions use the existing v1 role JSON. Owners retain full access.
+Other signed-in accounts get `machines:read` plus the grants listed below
+for each capability in their role. API keys receive no grants from this table.
 
-| Stored v1 capability | V2 permission |
+| Stored v1 capability | V2 grants |
 | --- | --- |
-| `remote` | `remote:admin` |
-| `games` | `games:admin` |
-| `vm` | `vm:admin` |
-| `maintain` | `maintain:admin` |
-| `versions` | `versions:admin` |
+| `remote` | `remote:view` |
 | `wake` | `machines:wake` |
 | `power` | `machines:power` |
+| `games` | `games:set-update-machine`, `games:save`, `games:discard` |
+| `vm` | `vm:start`, `vm:stop`, `vm:console` |
+| `maintain` | `vm:start`, `vm:stop`, `vm:console`, `diskless:maint`, `diskless:save`, `diskless:discard`, `diskless:rebuild`, `onboard:start`, `onboard:cancel`, `onboard:retry` |
+| `versions` | `versions:pin` |
 
-Legacy `maintain` also covers commands in three other resources. The
-account adapter carries those over explicitly as `vm:start`, `vm:stop`,
-`vm:console`, `diskless:maint`, `diskless:save`, `diskless:discard`,
-`diskless:rebuild`, `onboard:start`, `onboard:cancel` and `onboard:retry`.
+The built-in Staff role combines `remote`, `wake` and `games`. No v1
+capability grants resource admin access. Remove this mapping once the
+panel and stored roles use v2 permissions and v1 is retired.
 
 Require the corresponding VM permission plus `diskless:maint` to start,
 stop or access a VM that retains Windows changes. For stop and console,

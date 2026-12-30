@@ -486,64 +486,117 @@ fn v2_key_grants_are_explicit_independent_and_validated() {
 }
 
 #[test]
-fn v2_legacy_admin_and_vm_modes() {
-    use permissions::{Principal, StandardAction};
-    let account = |role, perms| {
-        Principal::from(&Who {
+fn built_in_roles_preserve_access() {
+    let account = |role| {
+        permissions::Principal::from(&Who {
             name: "test".into(),
+            perms: perms_of(&role, &Default::default()),
             role,
-            perms,
         })
     };
-    let member = |perms| account(Role::Custom("operator".into()), perms);
-    let empty = member(Perms::new());
-    assert!(empty.can(Permission::MACHINES_READ));
-    assert!(!empty.can(Permission::Machines(MachineAction::Wake)));
-    let staff = account(Role::Staff, STAFF.into_iter().collect());
-    assert!(staff.can(Permission::Machines(MachineAction::Wake)));
-    assert!(!staff.can(Permission::Machines(MachineAction::Power)));
-    assert!(staff.can(Permission::Remote(RemoteAction::View)));
-    assert!(staff.can(Permission::Games(GameAction::SetUpdateMachine)));
-    assert!(staff.can(Permission::Games(GameAction::Standard(
-        StandardAction::Update
-    ))));
-    let vm = member(Perms::from([Perm::Vm]));
-    let maint = member(Perms::from([Perm::Maintain]));
-    for action in [VmAction::Start, VmAction::Stop, VmAction::Console] {
-        assert!(vm.can_use_vm(action, false));
-        assert!(!vm.can_use_vm(action, true));
-        assert!(maint.can_use_vm(action, true));
-    }
-    let owner = account(Role::Owner, Perms::new());
+    let staff = account(Role::Staff);
+    let expected = [
+        "machines:read",
+        "remote:view",
+        "machines:wake",
+        "games:set-update-machine",
+        "games:save",
+        "games:discard",
+    ];
+    assert_eq!(effective_grants(&staff), expected.into_iter().collect());
+    let owner = account(Role::Owner);
     assert!(
         permissions::CATALOG
             .iter()
             .all(|entry| owner.can(entry.permission))
     );
-    let admin = Principal::Account(Permissions::from([Permission::Machines(
-        MachineAction::Standard(StandardAction::Admin),
-    )]));
-    assert!(admin.can(Permission::Machines(MachineAction::Power)));
+}
+
+fn effective_grants(account: &permissions::Principal) -> std::collections::BTreeSet<&'static str> {
+    permissions::CATALOG
+        .iter()
+        .filter(|entry| account.can(entry.permission))
+        .map(|entry| entry.id)
+        .collect()
+}
+
+#[test]
+fn legacy_mapping_matches_v1_for_all_roles() {
+    // Keep the expected IDs independent of the production mapping.
+    let cases: &[(&str, &[&str])] = &[
+        ("remote", &["remote:view"]),
+        ("wake", &["machines:wake"]),
+        ("power", &["machines:power"]),
+        (
+            "games",
+            &["games:set-update-machine", "games:save", "games:discard"],
+        ),
+        ("vm", &["vm:start", "vm:stop", "vm:console"]),
+        (
+            "maintain",
+            &[
+                "vm:start",
+                "vm:stop",
+                "vm:console",
+                "diskless:maint",
+                "diskless:save",
+                "diskless:discard",
+                "diskless:rebuild",
+                "onboard:start",
+                "onboard:cancel",
+                "onboard:retry",
+            ],
+        ),
+        ("versions", &["versions:pin"]),
+    ];
+    assert_eq!(cases.len(), PERMS.len());
+    let all: Perms = serde_json::from_value(serde_json::json!(
+        cases.iter().map(|(id, _)| id).collect::<Vec<_>>()
+    ))
+    .unwrap();
+    assert_eq!(all, PERMS.map(|(perm, _)| perm).into_iter().collect());
+    for mask in 0..(1usize << cases.len()) {
+        let mut stored = Vec::new();
+        let mut expected = std::collections::BTreeSet::from(["machines:read"]);
+        for (bit, &(legacy, grants)) in cases.iter().enumerate() {
+            if mask & (1 << bit) != 0 {
+                stored.push(legacy);
+                expected.extend(grants.iter().copied());
+            }
+        }
+        let account = permissions::Principal::from(&Who {
+            name: "test".into(),
+            role: Role::Custom("operator".into()),
+            perms: serde_json::from_value(serde_json::json!(stored)).unwrap(),
+        });
+        assert_eq!(effective_grants(&account), expected, "role {stored:?}");
+
+        let maintain = stored.contains(&"maintain");
+        let vm = stored.contains(&"vm") || maintain;
+        for action in [VmAction::Start, VmAction::Stop, VmAction::Console] {
+            assert_eq!(
+                account.can_use_vm(action, false),
+                vm,
+                "{stored:?} {action:?} discard"
+            );
+            assert_eq!(
+                account.can_use_vm(action, true),
+                maintain,
+                "{stored:?} {action:?} keep"
+            );
+        }
+    }
 }
 
 #[test]
 fn legacy_ids_are_only_accepted_at_the_account_boundary() {
-    for (legacy, id) in [
-        ("remote", "remote:admin"),
-        ("games", "games:admin"),
-        ("versions", "versions:admin"),
-        ("vm", "vm:admin"),
-        ("maintain", "maintain:admin"),
-        ("wake", "machines:wake"),
-        ("power", "machines:power"),
-    ] {
-        let stored = serde_json::json!([legacy]);
+    for (perm, _) in PERMS {
+        let stored = serde_json::json!([perm]);
         let perms: Perms = serde_json::from_value(stored.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&perms).unwrap(), stored);
+        assert_eq!(perms, Perms::from([perm]));
         assert!(serde_json::from_value::<permissions::ApiKeyGrants>(stored).is_err());
-        let permission = Permission::from(*perms.first().unwrap());
-        assert_eq!(serde_json::to_value(permission).unwrap(), id);
     }
+    assert!(serde_json::from_str::<Perms>(r#"["unknown"]"#).is_err());
 }
 
 #[test]
