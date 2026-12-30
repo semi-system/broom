@@ -14,6 +14,50 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiKeyList'
+              examples:
+                mixed:
+                  summary: Active, expired and revoked keys
+                  value:
+                    items:
+                      - &active
+                        id: 87d200fba20540cb955bbaa02336fae4
+                        name: Inventory sync
+                        grants: ['machines:read']
+                        allowedCidrs: ['192.0.2.10/32']
+                        expiresAt: null
+                        createdAt: '2026-12-29T09:00:00Z'
+                        createdBy: admin
+                        parentKeyId: null
+                        revokedAt: null
+                        lastUsedAt: '2026-12-29T09:15:00Z'
+                        status: active
+                      - &expired
+                        id: 091b93081ebe42649539b4bf6a845f08
+                        name: Temporary audit
+                        grants: ['machines:read']
+                        allowedCidrs: ['2001:db8:1::/64']
+                        expiresAt: '2026-10-01T00:00:00Z'
+                        createdAt: '2026-09-01T00:00:00Z'
+                        createdBy: admin
+                        parentKeyId: null
+                        revokedAt: null
+                        lastUsedAt: null
+                        status: expired
+                      - &revoked
+                        id: 8e5645ab1add41f3b166e10a13c0dd05
+                        name: Retired importer
+                        grants: ['machines:create']
+                        allowedCidrs: ['192.0.2.41/32']
+                        expiresAt: null
+                        createdAt: '2026-11-01T00:00:00Z'
+                        createdBy: admin
+                        parentKeyId: null
+                        revokedAt: '2026-12-10T09:30:00Z'
+                        lastUsedAt: '2026-12-09T16:00:00Z'
+                        status: revoked
+                empty:
+                  summary: No visible keys
+                  value: {items: []}
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -27,6 +71,8 @@ paths:
       description: |
         For the first key, use an Owner session without a Bearer header.
         Replace the example CIDR with the application's source network.
+        Supply a name, at least one allowed network and a future expiry or null.
+        When using a Bearer key, the new key inherits its delegation limits.
         Omitted grants default to an empty list. Save `apiKey` now for Bearer
         authentication. Only this response includes it. Use `key.id` to manage the key.
       requestBody:
@@ -35,6 +81,32 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateApiKey'
+            examples:
+              inventory:
+                summary: Read machines from one IPv4 host
+                value:
+                  name: Inventory sync
+                  grants: ['machines:read']
+                  allowedCidrs: ['192.0.2.10/32']
+                  expiresAt: null
+              temporary:
+                summary: Time-limited access from IPv4 and IPv6 networks
+                value:
+                  name: Temporary audit
+                  grants: ['machines:read']
+                  allowedCidrs: ['192.0.2.0/24', '2001:db8:1::/64']
+                  expiresAt: '2030-01-01T00:00:00Z'
+              delegated:
+                summary: Issue a child key using a parent Bearer token
+                description: |
+                  The parent needs `api-keys:create` and `machines:read`.
+                  Its networks must include this host and its lifetime must
+                  cover the requested expiry. Broom infers the parent from the token.
+                value:
+                  name: Branch inventory
+                  grants: ['machines:read']
+                  allowedCidrs: ['2001:db8:1::42/128']
+                  expiresAt: '2029-01-01T00:00:00Z'
       responses:
         '201':
           description: Issued API key and its metadata.
@@ -51,6 +123,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/IssuedApiKey'
+              examples:
+                inventory:
+                  summary: One-time credential for inventory sync (fictional)
+                  value:
+                    key:
+                      id: 87d200fba20540cb955bbaa02336fae4
+                      name: Inventory sync
+                      grants: ['machines:read']
+                      allowedCidrs: ['192.0.2.10/32']
+                      expiresAt: null
+                      createdAt: '2026-12-29T09:00:00Z'
+                      createdBy: admin
+                      parentKeyId: null
+                      revokedAt: null
+                      lastUsedAt: null
+                      status: active
+                    apiKey: broom_v2_87d200fba20540cb955bbaa02336fae4.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
         '400':
           $ref: '#/components/responses/InvalidApiKeyRequest'
         '401':
@@ -74,10 +163,26 @@ paths:
       summary: Read API key metadata
       description: |
         Use the public ID from `key.id`. Check `status` for inherited revocation
-        or expiry. The secret cannot be retrieved.
+        or expiry. A revoked ancestor can disable this key even if its own
+        `revokedAt` is null. Missing and out-of-scope keys both return 404.
+        The secret cannot be retrieved.
       responses:
         '200':
-          $ref: '#/components/responses/ApiKeyMetadata'
+          description: Metadata including effective status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKey'
+              examples:
+                active:
+                  summary: Active key
+                  value: *active
+                expired:
+                  summary: Expired key
+                  value: *expired
+                revoked:
+                  summary: Revoked key
+                  value: *revoked
         '400':
           $ref: '#/components/responses/InvalidApiKeyRequest'
         '401':
@@ -104,6 +209,23 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UpdateApiKey'
+            examples:
+              readOnly:
+                summary: Replace all grants with machine read access
+                value:
+                  grants: ['machines:read']
+              pause:
+                summary: Clear all grants
+                value:
+                  grants: []
+              removeExpiry:
+                summary: Remove the expiry if delegation allows it
+                value:
+                  expiresAt: null
+              restrict:
+                summary: Replace all allowed networks with one IPv6 host
+                value:
+                  allowedCidrs: ['2001:db8:1::42/128']
       responses:
         '200':
           $ref: '#/components/responses/ApiKeyMetadata'
@@ -132,7 +254,9 @@ paths:
       summary: Revoke an API key
       description: |
         Revokes the key and invalidates its descendants. Metadata stays available.
-        For rotation, issue the replacement independently of the key being revoked.
+        To rotate a key, issue its replacement from an Owner session or
+        the old key’s parent. Switch the application first, then revoke the old ID.
+        Send no request body. Success returns an empty response.
         Repeating the request with an authorized caller returns 204.
       responses:
         '204':
@@ -299,13 +423,19 @@ components:
       example: ['machines:read']
   responses:
     ApiKeyMetadata:
-      description: API key metadata.
+      description: Updated metadata. Subsequent requests use the new policy.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ApiKey'
+          examples:
+            readOnly:
+              summary: Updated read-only key
+              value: *active
     InvalidApiKeyRequest:
-      description: Invalid path ID, request fields, or grant.
+      description: |
+        Check the 32-character lowercase hexadecimal ID, CIDRs, future
+        expiry and grant names. Duplicate grants and empty updates are invalid.
       content:
         application/json:
           schema:
