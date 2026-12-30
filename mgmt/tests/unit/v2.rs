@@ -89,18 +89,27 @@ async fn send(
         .await
         .unwrap();
     let status = response.status().as_u16();
-    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 1 << 20).await.unwrap();
     assert_eq!(status, code, "{method} {path}: {bytes:?}");
     if path == "/api/machines" && code == 400 {
         // The legacy endpoint describes conflicts in plain text.
         assert!(!bytes.is_empty());
         return Value::String(String::from_utf8(bytes.to_vec()).unwrap());
     }
-    if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
+    if status == 204 {
+        assert!(bytes.is_empty());
     }
+    if bytes.is_empty() {
+        return Value::Null;
+    }
+    let result: Value = serde_json::from_slice(&bytes).unwrap();
+    if path == KEYS && status == 201 {
+        let id = result["key"]["id"].as_str().unwrap();
+        assert_eq!(parts.headers["cache-control"], "no-store");
+        assert_eq!(parts.headers["location"], format!("{KEYS}/{id}"));
+    }
+    result
 }
 const MACHINES: &str = "/api/v2/machines";
 const KEYS: &str = "/api/v2/api-keys";
@@ -332,6 +341,18 @@ async fn persistent_key_and_expiry() {
         .set_config("v2_api_keys", &stored.to_string())
         .unwrap();
     send(&a, "GET", MACHINES, token, Value::Null, 401).await;
+    let path_key = format!("{KEYS}/{id}");
+    let expired = send(&a, "GET", &path_key, "owner", Value::Null, 200).await;
+    assert_eq!(expired["status"], "expired");
+    send(
+        &a,
+        "PATCH",
+        &path_key,
+        "owner",
+        json!({"expiresAt":null}),
+        409,
+    )
+    .await;
     drop(a);
     drop(st);
     std::fs::remove_file(path).unwrap();
@@ -395,5 +416,224 @@ async fn permissions_match_contract() {
             )
             .await;
         }
+    }
+}
+
+#[tokio::test]
+async fn key_defaults_and_metadata_after_revocation() {
+    let a = app(state());
+    let body = json!({"name":"sync","allowedCidrs":["127.0.0.1/32"],"expiresAt":null});
+    let issued = send(&a, "POST", KEYS, "owner", body, 201).await;
+    let meta = &issued["key"];
+    let path = format!("{KEYS}/{}", meta["id"].as_str().unwrap());
+    assert_eq!(meta["grants"], json!([]));
+    assert_eq!(meta["status"], "active");
+    assert_eq!(meta["createdBy"], "owner");
+    assert_eq!(meta["parentKeyId"], Value::Null);
+    assert!(meta.get("apiKey").is_none() && meta.get("digest").is_none());
+    send(
+        &a,
+        "GET",
+        MACHINES,
+        issued["apiKey"].as_str().unwrap(),
+        Value::Null,
+        403,
+    )
+    .await;
+    assert_eq!(
+        send(&a, "GET", &path, "owner", Value::Null, 200).await,
+        *meta
+    );
+    let revoke = format!("{path}/revoke");
+    send(&a, "POST", &revoke, "owner", Value::Null, 204).await;
+    let revoked = send(&a, "GET", &path, "owner", Value::Null, 200).await;
+    assert_eq!(revoked["status"], "revoked");
+    assert!(revoked["revokedAt"].is_string());
+    send(&a, "POST", &revoke, "owner", Value::Null, 204).await;
+    send(&a, "PATCH", &path, "owner", json!({"name":"changed"}), 409).await;
+    assert_eq!(
+        send(&a, "GET", KEYS, "owner", Value::Null, 200).await,
+        json!({"items":[revoked]})
+    );
+}
+
+#[tokio::test]
+async fn key_validation_and_atomic_patch() {
+    let a = app(state());
+    let valid = key(json!(["machines:read"]));
+    for field in ["name", "allowedCidrs", "expiresAt"] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        send(&a, "POST", KEYS, "owner", missing, 400).await;
+    }
+    let issued = send(&a, "POST", KEYS, "owner", valid.clone(), 201).await;
+    let path = format!("{KEYS}/{}", issued["key"]["id"].as_str().unwrap());
+    for invalid in [
+        json!({"name":"  "}),
+        json!({"allowedCidrs":[]}),
+        json!({"allowedCidrs":["127.0.0.1/33"]}),
+        json!({"grants":["machines:read","machines:read"]}),
+        json!({"grants":["unknown"]}),
+        json!({"expiresAt":"2000-01-01T00:00:00Z"}),
+        json!({"expiresAt":"2099-01-01T00:00:00"}),
+        json!({"status":"active"}),
+    ] {
+        let mut body = valid.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        send(&a, "POST", KEYS, "owner", body, 400).await;
+        send(&a, "PATCH", &path, "owner", invalid, 400).await;
+    }
+    for patch in [json!({}), json!({"name":"changed","grants":null})] {
+        send(&a, "PATCH", &path, "owner", patch, 400).await;
+    }
+    assert_eq!(
+        send(&a, "GET", KEYS, "owner", Value::Null, 200).await,
+        json!({"items":[issued["key"]]})
+    );
+    let patch = json!({"expiresAt":null,"allowedCidrs":["::1/128"]});
+    let updated = send(&a, "PATCH", &path, "owner", patch.clone(), 200).await;
+    let mut expected = issued["key"].clone();
+    expected["expiresAt"] = Value::Null;
+    expected["allowedCidrs"] = patch["allowedCidrs"].clone();
+    assert_eq!(updated, expected);
+    send(
+        &a,
+        "GET",
+        MACHINES,
+        issued["apiKey"].as_str().unwrap(),
+        Value::Null,
+        403,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn key_item_errors_and_delegation_boundaries() {
+    let a = app(state());
+    let rights = json!([
+        "api-keys:create",
+        "api-keys:update",
+        "api-keys:revoke",
+        "api-keys:read"
+    ]);
+    let root = send(&a, "POST", KEYS, "owner", key(rights.clone()), 201).await;
+    let token = root["apiKey"].as_str().unwrap();
+    let child = send(&a, "POST", KEYS, token, key(rights), 201).await;
+    let child_token = child["apiKey"].as_str().unwrap();
+    let parent_id = root["key"]["id"].as_str().unwrap();
+    assert_eq!(child["key"]["parentKeyId"], parent_id);
+    for (id, code) in [
+        ("bad", 400),
+        ("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", 400),
+        ("00000000000000000000000000000000", 404),
+        (parent_id, 404),
+    ] {
+        let path = format!("{KEYS}/{id}");
+        send(&a, "GET", &path, child_token, Value::Null, code).await;
+        send(
+            &a,
+            "PATCH",
+            &path,
+            child_token,
+            json!({"name":"changed"}),
+            code,
+        )
+        .await;
+        send(
+            &a,
+            "POST",
+            &format!("{path}/revoke"),
+            child_token,
+            Value::Null,
+            code,
+        )
+        .await;
+    }
+    let path = format!("{KEYS}/{}", child["key"]["id"].as_str().unwrap());
+    for patch in [
+        json!({"expiresAt":null}),
+        json!({"allowedCidrs":["127.0.0.0/8"]}),
+        json!({"grants":["machines:read"]}),
+    ] {
+        send(&a, "PATCH", &path, "owner", patch, 403).await;
+    }
+    let parent = format!("{KEYS}/{parent_id}");
+    send(&a, "PATCH", &parent, "owner", json!({"grants":[]}), 200).await;
+    send(
+        &a,
+        "PATCH",
+        &parent,
+        "owner",
+        json!({"grants":root["key"]["grants"]}),
+        200,
+    )
+    .await;
+    send(&a, "GET", KEYS, child_token, Value::Null, 401).await;
+    assert_eq!(
+        send(&a, "GET", &path, "owner", Value::Null, 200).await["status"],
+        "revoked"
+    );
+}
+
+#[tokio::test]
+async fn key_request_body_errors() {
+    let a = app(state());
+    let issued = send(&a, "POST", KEYS, "owner", key(json!([])), 201).await;
+    let path = format!("{KEYS}/{}", issued["key"]["id"].as_str().unwrap());
+    let oversized = " ".repeat((2 << 20) + 1);
+    for (method, uri) in [("POST", KEYS), ("PATCH", path.as_str())] {
+        for (content_type, body, status) in [
+            ("text/plain", "{}", 415),
+            ("application/json", "{", 400),
+            ("application/json", oversized.as_str(), 413),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("cookie", "broom_session=owner")
+                .header("content-type", content_type)
+                .extension(crate::tls::Https)
+                .body(Body::from(body.to_owned()))
+                .unwrap();
+            assert_eq!(a.clone().oneshot(request).await.unwrap().status(), status);
+        }
+    }
+}
+
+#[tokio::test]
+async fn key_bearer_and_direct_ipv6_peer() {
+    let a = app(state());
+    let mut policy = key(json!(["machines:read"]));
+    policy["allowedCidrs"] = json!(["2001:db8::/64"]);
+    let issued = send(&a, "POST", KEYS, "owner", policy, 201).await;
+    let token = issued["apiKey"].as_str().unwrap();
+    let (prefix, secret) = token.split_once('.').unwrap();
+    assert_eq!(secret.len(), 43);
+    let replacement = if secret.starts_with('A') { "B" } else { "A" };
+    let wrong = format!("{prefix}.{replacement}{}", &secret[1..]);
+    let allowed = "[2001:db8::7]:1234";
+    for (peer, credential, duplicate, status) in [
+        (allowed, token, false, 200),
+        ("[2001:db8:0:1::7]:1234", token, false, 403),
+        (allowed, wrong.as_str(), false, 401),
+        (allowed, token, true, 401),
+    ] {
+        let mut request = Request::get(MACHINES)
+            .extension(crate::tls::Https)
+            .extension(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()))
+            .header("cookie", "broom_session=owner")
+            .header("x-forwarded-for", "2001:db8::7")
+            .header("authorization", format!("Bearer {credential}"));
+        if duplicate {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response = a
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
     }
 }
