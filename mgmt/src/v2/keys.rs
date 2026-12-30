@@ -69,12 +69,15 @@ impl Policy {
     }
 }
 
-fn policy(body: Input, previous: Option<&Policy>) -> Result<Policy, Error> {
-    let Json(mut value) = body.map_err(|e| match e.status() {
+fn input_error(e: JsonRejection) -> Error {
+    match e.status() {
         StatusCode::UNSUPPORTED_MEDIA_TYPE => Error::UnsupportedMediaType,
         StatusCode::PAYLOAD_TOO_LARGE => Error::TooLarge,
         _ => Error::InvalidRequest,
-    })?;
+    }
+}
+fn policy(body: Input, previous: Option<&Policy>) -> Result<Policy, Error> {
+    let Json(mut value) = body.map_err(input_error)?;
     let fields = value
         .as_object_mut()
         .filter(|v| !v.is_empty())
@@ -497,4 +500,42 @@ pub(super) async fn audit(
         tokio::task::yield_now().await;
     }
     Ok(Json(json!({"items":items,"nextCursor":null})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Batch {
+    key_ids: Vec<String>,
+}
+pub(super) async fn batch(
+    State(st): State<SharedState>,
+    Extension(c): Extension<Caller>,
+    body: Result<Json<Batch>, JsonRejection>,
+) -> Result<Json<Value>, Error> {
+    let Json(Batch { key_ids }) = body.map_err(input_error)?;
+    if !(1..=100).contains(&key_ids.len())
+        || key_ids
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != key_ids.len()
+    {
+        return Err(Error::InvalidRequest);
+    }
+    edit(&st, &c, |keys| {
+        for id in &key_ids {
+            lookup(keys, id, &c)?;
+        }
+        let mut revoked = 0;
+        for id in &key_ids {
+            let key = keys.get_mut(id).unwrap();
+            if key.revoked_at.is_none() {
+                key.revoked_at = Some(now());
+                revoked += 1;
+            }
+        }
+        Ok(Json(
+            json!({"revoked":revoked,"alreadyRevoked":key_ids.len()-revoked}),
+        ))
+    })
 }

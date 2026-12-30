@@ -335,6 +335,59 @@ paths:
         '500':
           $ref: 'common/errors.yaml#/components/responses/InternalError'
 
+  /api/v2/api-keys/batch-revoke:
+    post:
+      tags: [API Keys]
+      operationId: batchRevokeApiKeys
+      x-broom-permission: api-keys:revoke
+      summary: Revoke multiple API keys
+      description: |
+        **Required permission:** `api-keys:revoke`
+
+        Submit 1–100 distinct visible IDs. Any invalid target cancels the entire batch. Descendants lose access too.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [keyIds]
+              properties:
+                keyIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  uniqueItems: true
+                  items: {$ref: '#/components/schemas/ApiKeyIdentifier'}
+      responses:
+        '200':
+          description: Counts of newly and previously recorded direct revocations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked, alreadyRevoked]
+                properties:
+                  revoked: {type: integer}
+                  alreadyRevoked: {type: integer}
+        '413':
+          description: Request too large.
+        '415':
+          description: Expected application/json.
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/ApiKeyWriteConflict'
+        '500':
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
+
 components:
   schemas:
     ApiKeyIdentifier:
