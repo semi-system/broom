@@ -1,0 +1,2302 @@
+openapi: 3.0.3
+info:
+  title: Broom Machines API
+  version: 2.0.0-draft
+  description: |-
+    Full design for review. See ../openapi.yaml for the published operations.
+    The published list, get and create operations currently expose only id, mac, hostname and ip in responses. Group, notes and imageId are proposed extensions.
+    The next milestone adds wakeMachine, restartMachine, shutdownMachine and cancelMachinePower.
+    All other operations are planned. Each operation requires its x-broom-permission.
+    Use HTTPS when enabled. Bearer credentials take precedence over a session.
+    All timestamps are Unix seconds. Branch on error codes, not messages.
+servers:
+  - url: /
+    description: Broom server origin (protected operations use HTTPS when enabled and listening)
+security:
+  - apiKey: []
+  - session: []
+tags:
+  - name: Machines
+    description: Machine registrations, runtime observations and administrative commands.
+
+paths:
+  # Registration and configuration
+  /api/v2/machines:
+    get:
+      tags: [Machines]
+      operationId: listMachines
+      x-broom-permission: machines:read
+      summary: List registered machines
+      description: |
+        **Required permission:** `machines:read`
+
+        Results are ordered by increasing ID. Omit after on the first request.
+        Pass nextAfter as after on the next request until nextAfter is null.
+        Each page reads the current inventory. Changes between requests may
+        affect later pages.
+      parameters:
+        - name: after
+          in: query
+          description: Return only machines with an ID greater than this value.
+          schema:
+            $ref: '#/components/schemas/MachineId'
+        - name: limit
+          in: query
+          description: Maximum number of registrations to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: One page of registered machines
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachineList'
+        '400':
+          $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+        '401':
+          $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+        '500':
+          $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+    # post:
+    #   tags: [Machines]
+    #   operationId: createMachine
+    #   x-broom-permission: machines:create
+    #   summary: Register a machine
+    #   description: |
+    #     **Required permission:** `machines:create`
+
+    #     Omit ip and hostname or send null to leave them unassigned.
+    #     The MAC, assigned IP and hostname must be unique. An address
+    #     leased to a different machine also causes a conflict.
+    #     An image ID must reference an existing image. Omitted group, notes and imageId default to null.
+    #   requestBody:
+    #     required: true
+    #     content:
+    #       application/json:
+    #         schema:
+    #           $ref: '#/components/schemas/CreateMachine'
+    #   responses:
+    #     '201':
+    #       description: Registered machine with its assigned ID
+    #       headers:
+    #         Location:
+    #           required: true
+    #           description: Relative URL of the created machine
+    #           schema:
+    #             type: string
+    #             example: /api/v2/machines/42
+    #       content:
+    #         application/json:
+    #           schema:
+    #             $ref: '#/components/schemas/Machine'
+    #     '400':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+    #     '401':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+    #     '403':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+    #     '409':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Conflict
+    #     '413':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+    #     '415':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+    #     '500':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  /api/v2/machines/{id}:
+    parameters:
+      - $ref: '#/components/parameters/MachineIdPath'
+    get:
+      tags: [Machines]
+      operationId: getMachine
+      x-broom-permission: machines:read
+      summary: Get a registered machine
+      description: |
+        **Required permission:** `machines:read`
+      responses:
+        '200':
+          description: Registered machine
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Machine'
+        '400':
+          $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+        '401':
+          $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+        '500':
+          $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+    # patch:
+    #   tags: [Machines]
+    #   operationId: updateMachine
+    #   summary: Update a machine
+    #   description: |
+    #     **Required permission:** `machines:update`
+
+    #     Omitted fields stay unchanged. Null clears a reservation, hostname, group, notes or image assignment. Validate the complete result before writing. Changing MAC moves disk and agent configuration. Renaming can rearm Windows activation.
+    #   x-broom-permission: machines:update
+    #   requestBody:
+    #     required: true
+    #     content:
+    #       application/json:
+    #         schema:
+    #           $ref: '#/components/schemas/UpdateMachine'
+    #   responses:
+    #     '200':
+    #       description: Updated machine
+    #       content:
+    #         application/json:
+    #           schema:
+    #             $ref: '#/components/schemas/Machine'
+    #     '400':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+    #     '401':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+    #     '403':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+    #     '404':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+    #     '409':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Conflict
+    #     '413':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+    #     '415':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+    #     '500':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+    # delete:
+    #   tags: [Machines]
+    #   operationId: deleteMachine
+    #   summary: Delete a registration
+    #   description: |
+    #     **Required permission:** `machines:delete`
+
+    #     Remove the DHCP reservation, license and linked machine settings. Clear diskless assignments and update access. This does not shut down the PC.
+    #   x-broom-permission: machines:delete
+    #   responses:
+    #     '204':
+    #       description: Operation completed without a response body.
+    #     '400':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+    #     '401':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+    #     '403':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+    #     '404':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+    #     '500':
+    #       $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # Power commands
+  /api/v2/machines/{id}/wake:
+    parameters:
+      - $ref: '#/components/parameters/MachineIdPath'
+    post:
+      tags: [Machines]
+      operationId: wakeMachine
+      summary: Wake a machine
+      description: |
+        **Required permission:** `machines:wake`
+
+        Send a Wake-on-LAN packet to its registered MAC. No connected agent is needed.
+      x-broom-permission: machines:wake
+      responses:
+        '202':
+          description: Command sent. Execution on the PC is not confirmed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachinePowerReceipt'
+              example:
+                id: 42
+                action: wake
+                at: 1798502400
+                delay: 0
+        '400':
+          $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+        '401':
+          $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+        '500':
+          $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  /api/v2/machines/{id}/restart:
+    parameters:
+      - $ref: '#/components/parameters/MachineIdPath'
+    post:
+      tags: [Machines]
+      operationId: restartMachine
+      summary: Restart a machine
+      description: |
+        **Required permission:** `machines:power`
+
+        Request a restart through the connected agent. The default countdown is 30 seconds.
+      x-broom-permission: machines:power
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachinePowerRequest'
+        description: Omit the entire body or send {} to use the default countdown without a message.
+      responses:
+        '202':
+          description: Command sent. Execution on the PC is not confirmed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachinePowerReceipt'
+              example:
+                id: 42
+                action: restart
+                at: 1798502400
+                delay: 30
+        '400':
+          $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+        '401':
+          $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+        '409':
+          description: No connected agent is available for this command.
+          content:
+            application/json:
+              schema:
+                $ref: ../spec/common/errors.yaml#/components/schemas/Error
+        '413':
+          $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+        '415':
+          $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+        '500':
+          $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  /api/v2/machines/{id}/shutdown:
+    parameters:
+      - $ref: '#/components/parameters/MachineIdPath'
+    post:
+      tags: [Machines]
+      operationId: shutdownMachine
+      summary: Shut down a machine
+      description: |
+        **Required permission:** `machines:power`
+
+        Request shutdown through the connected agent. The default countdown is 30 seconds.
+      x-broom-permission: machines:power
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MachinePowerRequest'
+        description: Omit the entire body or send {} to use the default countdown without a message.
+      responses:
+        '202':
+          description: Command sent. Execution on the PC is not confirmed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachinePowerReceipt'
+              example:
+                id: 42
+                action: shutdown
+                at: 1798502400
+                delay: 30
+        '400':
+          $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+        '401':
+          $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+        '409':
+          description: No connected agent is available for this command.
+          content:
+            application/json:
+              schema:
+                $ref: ../spec/common/errors.yaml#/components/schemas/Error
+        '413':
+          $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+        '415':
+          $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+        '500':
+          $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  /api/v2/machines/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/MachineIdPath'
+    post:
+      tags: [Machines]
+      operationId: cancelMachinePower
+      summary: Cancel a pending restart or shutdown
+      description: |
+        **Required permission:** `machines:power`
+
+        Ask the connected agent to cancel a countdown. Delivery does not guarantee a countdown was still active.
+      x-broom-permission: machines:power
+      responses:
+        '202':
+          description: Command sent. Execution on the PC is not confirmed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MachinePowerReceipt'
+              example:
+                id: 42
+                action: cancel
+                at: 1798502400
+                delay: 0
+        '400':
+          $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+        '401':
+          $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+        '403':
+          $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+        '404':
+          $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+        '409':
+          description: No connected agent is available for this command.
+          content:
+            application/json:
+              schema:
+                $ref: ../spec/common/errors.yaml#/components/schemas/Error
+        '500':
+          $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/wake:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: wakeMachineByMac
+  #     summary: Wake a PC by MAC address
+  #     description: |
+  #       **Required permission:** `machines:wake`
+
+  #       Send Wake-on-LAN even when the PC has no registration.
+  #     x-broom-permission: machines:wake
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/WakeByMac'
+  #     responses:
+  #       '202':
+  #         description: Command sent. Execution on the PC is not confirmed.
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # Boot configuration
+  # /api/v2/machines/{id}/boot:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   get:
+  #     tags: [Machines]
+  #     operationId: getMachineBoot
+  #     summary: Get boot settings
+  #     description: |
+  #       **Required permission:** `machines:read`
+
+  #       Entries list selectable chains. A null choice follows automatic selection. The one-time override expires at once.until.
+  #     x-broom-permission: machines:read
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBoot'
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+  #   put:
+  #     tags: [Machines]
+  #     operationId: setMachineBoot
+  #     summary: Set the default boot entry
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Choose a chain returned by getMachineBoot or send null for automatic selection. A manual choice conflicts with an enabled PC boot menu.
+  #     x-broom-permission: machines:admin
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/MachineBootChoice'
+  #     responses:
+  #       '200':
+  #         description: Saved configuration or delivery result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBoot'
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '409':
+  #         description: The requested boot option is unavailable for this machine.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/{id}/next-boot:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   put:
+  #     tags: [Machines]
+  #     operationId: setMachineNextBoot
+  #     summary: Override the next boot
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Select capture, installer or iPXE shell for one start. Unused overrides expire after one hour. Null cancels. Install requires an available installer.
+  #     x-broom-permission: machines:admin
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/MachineNextBoot'
+  #     responses:
+  #       '200':
+  #         description: Saved configuration or delivery result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBoot'
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '409':
+  #         description: The requested boot option is unavailable for this machine.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/{id}/base:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   put:
+  #     tags: [Machines]
+  #     operationId: setMachineBase
+  #     summary: Set Windows base mode
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Select a Windows image to retain changes across restarts. Null disables base mode. The next boot saves the base and resumes resets.
+  #     x-broom-permission: machines:admin
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/MachineBase'
+  #     responses:
+  #       '200':
+  #         description: Saved configuration or delivery result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBoot'
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '409':
+  #         description: The requested boot option is unavailable for this machine.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # Deployment and live status
+  # /api/v2/machines/{id}/detail:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   get:
+  #     tags: [Machines]
+  #     operationId: getMachineDetail
+  #     summary: Get deployment details
+  #     description: |
+  #       **Required permission:** `machines:read`
+
+  #       Includes the current lease, hardware IDs, matched drivers and key delivery timestamps. Secrets are excluded.
+  #     x-broom-permission: machines:read
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineDetail'
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/status:
+  #   get:
+  #     tags: [Machines]
+  #     operationId: listMachineStatus
+  #     summary: List machine status
+  #     description: |
+  #       **Required permission:** `machines:read`
+
+  #       One snapshot by MAC including DHCP and PXE discoveries. A recent power receipt records dispatch only.
+  #     x-broom-permission: machines:read
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineStatusList'
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # Hardware and display settings
+  # /api/v2/machines/{id}/inventory:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   get:
+  #     tags: [Machines]
+  #     operationId: getMachineInventory
+  #     summary: Read the last hardware report
+  #     description: |
+  #       **Required permission:** `machines:read`
+
+  #       Includes display overrides and supported modes. A machine override takes precedence over its group.
+  #     x-broom-permission: machines:read
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineInventoryReport'
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/modes:
+  #   get:
+  #     tags: [Machines]
+  #     operationId: listMachineModes
+  #     summary: List available display modes
+  #     description: |
+  #       **Required permission:** `machines:read`
+
+  #       Keys are decimal machine IDs. Machines without reported modes are omitted.
+  #     x-broom-permission: machines:read
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineModeMap'
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/{id}/display:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   put:
+  #     tags: [Machines]
+  #     operationId: setMachineDisplay
+  #     summary: Set the display override
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Save the mode and send it to a connected agent. Null restores inheritance. With no effective mode Windows chooses on next boot.
+  #     x-broom-permission: machines:admin
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/SetMachineDisplay'
+  #     responses:
+  #       '200':
+  #         description: Saved configuration or delivery result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineDisplayResult'
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # Windows licensing
+  # /api/v2/machines/{id}/license:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   get:
+  #     tags: [Machines]
+  #     operationId: getMachineLicense
+  #     summary: Read the Windows license
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Returns the complete product key. Do not log the response.
+  #     x-broom-permission: machines:admin
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineLicense'
+  #         headers:
+  #           Cache-Control:
+  #             $ref: ../spec/common/parameters.yaml#/components/headers/NoStore
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+  #   put:
+  #     tags: [Machines]
+  #     operationId: setMachineLicense
+  #     summary: Set the Windows license
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Normalize to uppercase and arm one-time delivery on the next base rebuild. Null removes the key.
+  #     x-broom-permission: machines:admin
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/SetMachineLicense'
+  #     responses:
+  #       '204':
+  #         description: Operation completed without a response body.
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/{id}/license/rearm:
+  #   parameters:
+  #     - $ref: '#/components/parameters/MachineIdPath'
+  #   post:
+  #     tags: [Machines]
+  #     operationId: rearmMachineLicense
+  #     summary: Rearm license delivery
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Schedule one more delivery of the stored key.
+  #     x-broom-permission: machines:admin
+  #     responses:
+  #       '204':
+  #         description: Operation completed without a response body.
+  #       '400':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InvalidRequest
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+  #       '409':
+  #         description: No license key is configured.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # Batch operations
+  # /api/v2/machines/batch-register:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: batchRegisterMachines
+  #     summary: Register discovered PCs
+  #     description: |
+  #       **Required permission:** `machines:create`
+
+  #       Assign numbered names in input order, skipping taken names and already registered MACs. Reject duplicate normalized MACs or invalid generated hostnames. Use the DHCP address or last PXE address when free. Otherwise leave ip null.
+  #     x-broom-permission: machines:create
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/BatchRegisterMachines'
+  #     responses:
+  #       '200':
+  #         description: Operation result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/BatchMachineRegistrations'
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '409':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Conflict
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/batch-update:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: batchUpdateMachines
+  #     summary: Update selected machines
+  #     description: |
+  #       **Required permission:** `machines:update`
+
+  #       Set group or image for each PC. Omitted fields are unchanged and null removes an assignment. Resolve all IDs before processing. Inspect individual outcomes.
+  #     x-broom-permission: machines:update
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/BatchUpdateMachines'
+  #     responses:
+  #       '200':
+  #         description: Operation result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBatchResult'
+  #             example:
+  #               done: 1
+  #               results:
+  #                 - id: 42
+  #                   name: PC-42
+  #                   ok: true
+  #                   msg: Updated
+  #                 - id: 43
+  #                   name: PC-43
+  #                   ok: false
+  #                   msg: Assignment failed
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '409':
+  #         description: The assignment is unavailable.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+
+  # /api/v2/machines/batch-delete:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: batchDeleteMachines
+  #     summary: Delete selected machines
+  #     description: |
+  #       **Required permission:** `machines:delete`
+
+  #       Delete each registration with the same cleanup as deleteMachine. Resolve all IDs before processing. Inspect individual outcomes.
+  #     x-broom-permission: machines:delete
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/BatchDeleteMachines'
+  #     responses:
+  #       '200':
+  #         description: Operation result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBatchResult'
+  #             example:
+  #               done: 1
+  #               results:
+  #                 - id: 42
+  #                   name: PC-42
+  #                   ok: true
+  #                   msg: Deleted
+  #                 - id: 43
+  #                   name: PC-43
+  #                   ok: false
+  #                   msg: Deletion failed
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+
+  # /api/v2/machines/batch-wake:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: batchWakeMachines
+  #     summary: Wake selected machines
+  #     description: |
+  #       **Required permission:** `machines:wake`
+
+  #       Send Wake-on-LAN packets one second apart. Resolve the entire selection first. Unknown IDs return 404 and an empty selection returns 400.
+  #     x-broom-permission: machines:wake
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/BatchWakeMachines'
+  #     responses:
+  #       '200':
+  #         description: Operation result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBatchResult'
+  #             example:
+  #               done: 1
+  #               results:
+  #                 - id: 42
+  #                   name: PC-42
+  #                   ok: true
+  #                   msg: Sent
+  #                 - id: 43
+  #                   name: PC-43
+  #                   ok: false
+  #                   msg: Wake-on-LAN failed
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+
+  # /api/v2/machines/batch-power:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: batchPowerMachines
+  #     summary: Send a power command
+  #     description: |
+  #       **Required permission:** `machines:power`
+
+  #       Restart or shut down with a default 30-second countdown. Cancel accepts neither delay nor msg. Resolve the entire selection first. Unknown IDs return 404 and an empty selection returns 400.
+  #     x-broom-permission: machines:power
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/BatchMachinePower'
+  #     responses:
+  #       '200':
+  #         description: Operation result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineBatchResult'
+  #             example:
+  #               done: 1
+  #               results:
+  #                 - id: 42
+  #                   name: PC-42
+  #                   ok: true
+  #                   msg: Sent
+  #                 - id: 43
+  #                   name: PC-43
+  #                   ok: false
+  #                   msg: Agent disconnected
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+
+  # /api/v2/machines/batch-display:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: batchSetMachineDisplay
+  #     summary: Set display overrides
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       A group target changes its inherited default, preserving per-PC overrides. IDs change individual settings. Null removes the selected settings.
+  #       Resolve all explicit IDs before saving changes. Unknown IDs return 404.
+  #     x-broom-permission: machines:admin
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         application/json:
+  #           schema:
+  #             $ref: '#/components/schemas/BatchMachineDisplay'
+  #     responses:
+  #       '200':
+  #         description: Operation result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineDisplayResult'
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '413':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/TooLarge
+  #       '415':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/UnsupportedMediaType
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+  #       '404':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/NotFound
+
+  # CSV import and export
+  # /api/v2/machines/import:
+  #   post:
+  #     tags: [Machines]
+  #     operationId: importMachines
+  #     summary: Import registrations from CSV
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Accept up to 4 MiB of UTF-8 CSV. Upsert by mac (required). Optional columns are hostname, ip, group, notes, image (name) and license_key. Missing columns preserve values. Empty cells clear values except an empty license_key preserves the key. Validate every row before writing. A storage error may leave partial changes.
+  #     x-broom-permission: machines:admin
+  #     requestBody:
+  #       required: true
+  #       content:
+  #         text/csv:
+  #           schema:
+  #             type: string
+  #             example: |
+  #               mac,hostname,group
+  #               02:00:00:00:00:2a,PC-42,Room-A
+  #     responses:
+  #       '200':
+  #         description: Operation result
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: '#/components/schemas/MachineImportResult'
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '409':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Conflict
+  #       '413':
+  #         description: CSV body exceeds 4 MiB.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '415':
+  #         description: Expected text/csv.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/export.csv:
+  #   get:
+  #     tags: [Machines]
+  #     operationId: exportMachines
+  #     summary: Export registrations
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Return one UTF-8 CSV row per registered machine. License keys are excluded. Header: mac,hostname,ip,group,notes,image.
+  #     x-broom-permission: machines:admin
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           text/csv:
+  #             schema:
+  #               type: string
+  #         headers:
+  #           Content-Disposition:
+  #             schema:
+  #               type: string
+  #             description: Attachment with a CSV filename.
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+  # /api/v2/machines/inventory.csv:
+  #   get:
+  #     tags: [Machines]
+  #     operationId: exportMachineInventory
+  #     summary: Export hardware inventory
+  #     description: |
+  #       **Required permission:** `machines:admin`
+
+  #       Return one UTF-8 CSV row per registered machine. License keys are excluded. Header: hostname,mac,group,maker_model,board,bios,cpu,ram,ram_sticks,gpus,drives,nics,monitors,displays,windows,reported_unix.
+  #     x-broom-permission: machines:admin
+  #     responses:
+  #       '200':
+  #         description: Requested data
+  #         content:
+  #           text/csv:
+  #             schema:
+  #               type: string
+  #         headers:
+  #           Content-Disposition:
+  #             schema:
+  #               type: string
+  #             description: Attachment with a CSV filename.
+  #       '400':
+  #         description: Invalid request or selection.
+  #         content:
+  #           application/json:
+  #             schema:
+  #               $ref: ../spec/common/errors.yaml#/components/schemas/Error
+  #       '401':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Unauthorized
+  #       '403':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/Forbidden
+  #       '500':
+  #         $ref: ../spec/common/errors.yaml#/components/responses/InternalError
+
+components:
+  schemas:
+
+    MachineId:
+      $ref: ../spec/machines.yaml#/components/schemas/MachineId
+
+    MacAddress:
+      $ref: ../spec/machines.yaml#/components/schemas/MacAddress
+
+    Hostname:
+      $ref: ../spec/machines.yaml#/components/schemas/Hostname
+
+    MachineIp:
+      $ref: ../spec/machines.yaml#/components/schemas/MachineIp
+
+    CreateMachine:
+      type: object
+      additionalProperties: false
+      required:
+        - mac
+      properties:
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        hostname:
+          $ref: '#/components/schemas/Hostname'
+        ip:
+          $ref: '#/components/schemas/MachineIp'
+        group:
+          $ref: '#/components/schemas/MachineGroup'
+        notes:
+          $ref: '#/components/schemas/MachineNotes'
+        imageId:
+          $ref: '#/components/schemas/MachineImageId'
+      example:
+        mac: 02:00:00:00:00:2A
+        hostname: PC-42
+        group: Room-A
+        notes: null
+        imageId: 3
+
+    Machine:
+      type: object
+      required:
+        - id
+        - mac
+        - hostname
+        - ip
+        - group
+        - notes
+        - imageId
+      properties:
+        id:
+          $ref: '#/components/schemas/MachineId'
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        hostname:
+          $ref: '#/components/schemas/Hostname'
+        ip:
+          $ref: '#/components/schemas/MachineIp'
+        group:
+          $ref: '#/components/schemas/MachineGroup'
+        notes:
+          $ref: '#/components/schemas/MachineNotes'
+        imageId:
+          $ref: '#/components/schemas/MachineImageId'
+      example:
+        id: 42
+        mac: 02:00:00:00:00:2a
+        hostname: PC-42
+        ip: null
+        group: Room-A
+        notes: null
+        imageId: 3
+
+    MachineList:
+      type: object
+      required:
+        - items
+        - nextAfter
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/Machine'
+        nextAfter:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: Last returned ID when more results exist, otherwise null.
+      example:
+        items:
+          - id: 42
+            mac: 02:00:00:00:00:2a
+            hostname: PC-42
+            ip: null
+            group: Room-A
+            notes: null
+            imageId: 3
+        nextAfter: null
+
+    MachineGroup:
+      type: string
+      pattern: ^[A-Za-z0-9_-]{1,32}$
+      example: Room-A
+      nullable: true
+      description: Group name. Null removes group membership.
+
+    MachineImageId:
+      type: integer
+      format: int64
+      minimum: 1
+      nullable: true
+      description: Assigned image ID. Null removes the override.
+
+    MachineNotes:
+      type: string
+      nullable: true
+      maxLength: 200
+      description: Administrator notes. Blank text is normalized to null.
+
+    UpdateMachine:
+      type: object
+      additionalProperties: false
+      example:
+        ip: null
+        group: Room-B
+      minProperties: 1
+      description: Omit a field to preserve it. Null clears nullable fields. MAC cannot be cleared.
+      properties:
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        hostname:
+          $ref: '#/components/schemas/Hostname'
+        ip:
+          $ref: '#/components/schemas/MachineIp'
+        group:
+          $ref: '#/components/schemas/MachineGroup'
+        notes:
+          $ref: '#/components/schemas/MachineNotes'
+        imageId:
+          $ref: '#/components/schemas/MachineImageId'
+
+    PowerDelay:
+      type: integer
+      minimum: 0
+      maximum: 600
+      description: Seconds before restart or shutdown. Defaults to 30 for these actions. Zero requests
+        immediate execution.
+
+    PowerMessage:
+      type: string
+      maxLength: 200
+      description: Optional message shown during the countdown. Control characters, quotes and backslashes
+        are sanitized.
+
+    MachinePowerRequest:
+      type: object
+      additionalProperties: false
+      example:
+        delay: 60
+        msg: Maintenance starts in one minute.
+      properties:
+        delay:
+          $ref: '#/components/schemas/PowerDelay'
+        msg:
+          $ref: '#/components/schemas/PowerMessage'
+
+    MachinePowerAction:
+      type: string
+      enum:
+        - wake
+        - restart
+        - shutdown
+        - cancel
+
+    MachinePowerReceipt:
+      type: object
+      required:
+        - id
+        - action
+        - at
+        - delay
+      properties:
+        id:
+          $ref: '#/components/schemas/MachineId'
+        action:
+          $ref: '#/components/schemas/MachinePowerAction'
+        at:
+          type: integer
+          format: int64
+          minimum: 0
+        delay:
+          type: integer
+          minimum: 0
+          maximum: 600
+          description: Actual countdown in seconds, zero for wake and cancel.
+
+    WakeByMac:
+      type: object
+      additionalProperties: false
+      example:
+        mac: 02:00:00:00:00:2a
+      required:
+        - mac
+      properties:
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+
+    MachineBootChoice:
+      type: object
+      additionalProperties: false
+      example:
+        chain: null
+      required:
+        - chain
+      properties:
+        chain:
+          type: string
+          nullable: true
+          minLength: 1
+
+    MachineNextBoot:
+      type: object
+      additionalProperties: false
+      example:
+        what: capture
+      required:
+        - what
+      properties:
+        what:
+          type: string
+          nullable: true
+          enum:
+            - capture
+            - install
+            - shell
+            - null
+
+    MachineBase:
+      type: object
+      additionalProperties: false
+      example:
+        imageId: 3
+      required:
+        - imageId
+      properties:
+        imageId:
+          $ref: '#/components/schemas/MachineImageId'
+
+    MachineBoot:
+      type: object
+      required:
+        - entries
+        - choice
+        - boots
+        - work
+        - install
+        - menu
+        - once
+        - onceSeconds
+        - baseImageId
+      properties:
+        entries:
+          type: array
+          items:
+            type: object
+            required:
+              - chain
+              - name
+              - auto
+            properties:
+              chain:
+                type: string
+              name:
+                type: string
+              auto:
+                type: boolean
+                description: The boot menu is enabled on the PC.
+        choice:
+          type: string
+          nullable: true
+        boots:
+          type: string
+          nullable: true
+          description: Name selected for normal boot.
+        work:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        install:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        menu:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        once:
+          type: object
+          nullable: true
+          required:
+            - what
+            - until
+          properties:
+            what:
+              type: string
+              enum:
+                - capture
+                - install
+                - shell
+            until:
+              type: integer
+              format: int64
+              minimum: 0
+        onceSeconds:
+          type: integer
+          enum:
+            - 3600
+        baseImageId:
+          $ref: '#/components/schemas/MachineImageId'
+
+    MachineDetail:
+      type: object
+      required:
+        - machine
+        - boot
+        - image
+        - lease
+        - hwids
+        - drivers
+        - agentKey
+      properties:
+        machine:
+          $ref: '#/components/schemas/Machine'
+        boot:
+          $ref: '#/components/schemas/MachineBoot'
+        image:
+          type: string
+          nullable: true
+        lease:
+          type: object
+          nullable: true
+          required:
+            - ip
+            - expiresIn
+          properties:
+            ip:
+              type: string
+              format: ipv4
+            expiresIn:
+              type: integer
+              description: Seconds until expiry. Negative for an expired lease.
+        hwids:
+          type: array
+          items:
+            type: string
+          uniqueItems: true
+        drivers:
+          type: array
+          items:
+            type: string
+        agentKey:
+          type: object
+          nullable: true
+          required:
+            - made
+            - delivered
+          properties:
+            made:
+              type: integer
+              format: int64
+              minimum: 0
+            delivered:
+              type: integer
+              format: int64
+              minimum: 0
+              nullable: true
+
+    MachineMetrics:
+      type: object
+      description: CPU and RAM in percent, temperatures in Celsius and free space in bytes.
+      required:
+        - cpu
+        - ram
+        - temps
+        - disks
+        - free
+        - at
+      properties:
+        cpu:
+          type: integer
+          minimum: 0
+          maximum: 100
+        ram:
+          type: integer
+          minimum: 0
+          maximum: 100
+        temps:
+          type: array
+          items:
+            type: integer
+        disks:
+          type: array
+          items:
+            type: object
+            required:
+              - name
+              - health
+              - temp
+              - realloc
+              - pending
+              - predictFail
+            properties:
+              name:
+                type: string
+              health:
+                type: string
+              temp:
+                type: integer
+                nullable: true
+              realloc:
+                type: integer
+                nullable: true
+              pending:
+                type: integer
+                nullable: true
+              predictFail:
+                type: boolean
+                description: The boot menu is enabled on the PC.
+        free:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        at:
+          type: integer
+          format: int64
+          minimum: 0
+
+    MachineStatus:
+      type: object
+      description: ID is null for unregistered PCs. Remote indicates an agent connection. Optional readings
+        and recent events are omitted when unavailable.
+      required:
+        - mac
+        - id
+        - registered
+        - hostname
+        - ip
+        - online
+        - remote
+        - booting
+      properties:
+        mac:
+          $ref: '#/components/schemas/MacAddress'
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+        registered:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        hostname:
+          type: string
+          nullable: true
+        ip:
+          type: string
+          nullable: true
+          format: ipv4
+          description: Best known address, including DHCP or PXE discovery. It may differ from the reservation.
+        online:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        remote:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        booting:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        group:
+          $ref: '#/components/schemas/MachineGroup'
+        notes:
+          $ref: '#/components/schemas/MachineNotes'
+        imageId:
+          $ref: '#/components/schemas/MachineImageId'
+        baseImageId:
+          $ref: '#/components/schemas/MachineImageId'
+        licenseTail:
+          type: string
+          nullable: true
+          maxLength: 5
+        licenseState:
+          type: string
+          nullable: true
+        licenseResult:
+          type: string
+          nullable: true
+        notReset:
+          type: integer
+          format: int64
+          minimum: 0
+        ssdLow:
+          type: object
+          required:
+            - freeBytes
+            - at
+          properties:
+            freeBytes:
+              type: integer
+              format: int64
+              minimum: 0
+            at:
+              type: integer
+              format: int64
+              minimum: 0
+        metrics:
+          $ref: '#/components/schemas/MachineMetrics'
+        traffic:
+          type: object
+          description: Current server throughput to the PC in bytes per second.
+          required:
+            - iscsi
+            - http
+          properties:
+            iscsi:
+              type: number
+            http:
+              type: number
+        agentSince:
+          type: integer
+          format: int64
+          minimum: 0
+        dnsBlocked:
+          type: boolean
+          description: The boot menu is enabled on the PC.
+        power:
+          $ref: '#/components/schemas/MachinePowerReceipt'
+
+    MachineStatusList:
+      type: object
+      example:
+        items:
+          - mac: 02:00:00:00:00:2a
+            id: null
+            registered: false
+            hostname: null
+            ip: 192.0.2.42
+            online: false
+            remote: false
+            booting: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MachineStatus'
+
+    MachineModes:
+      type: array
+      items:
+        type: string
+        pattern: ^[0-9]+x[0-9]+@[0-9]+$
+      uniqueItems: true
+      example:
+        - 1920x1080@165
+
+    MachineDisplayMode:
+      type: string
+      nullable: true
+      pattern: ^[0-9]+x[0-9]+@[0-9]+$
+      description: Width 320–16384, height 240–16384, refresh 24–1000 Hz. Null clears the override.
+      example: 1920x1080@165
+
+    MachineInventory:
+      type: object
+      nullable: true
+      description: Null until the agent reports. Capacities are bytes, NIC speeds are bits per second
+        and RAM speed is MT/s.
+      required:
+        - at
+      properties:
+        at:
+          type: integer
+          format: int64
+          minimum: 0
+        maker:
+          type: string
+        model:
+          type: string
+        board:
+          type: string
+        bios:
+          type: string
+        cpus:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              cores:
+                type: integer
+              threads:
+                type: integer
+        ramTotal:
+          type: integer
+          format: int64
+          minimum: 0
+        ram:
+          type: array
+          items:
+            type: object
+            properties:
+              slot:
+                type: string
+              size:
+                type: integer
+                format: int64
+                minimum: 0
+              speed:
+                type: integer
+              part:
+                type: string
+        gpus:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              driver:
+                type: string
+        drives:
+          type: array
+          items:
+            type: object
+            properties:
+              model:
+                type: string
+              size:
+                type: integer
+                format: int64
+                minimum: 0
+        nics:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              speed:
+                type: integer
+                format: int64
+                minimum: 0
+              up:
+                type: boolean
+                description: The boot menu is enabled on the PC.
+        monitors:
+          type: array
+          items:
+            type: object
+            properties:
+              maker:
+                type: string
+              name:
+                type: string
+        displays:
+          type: array
+          items:
+            type: object
+            properties:
+              w:
+                type: integer
+              h:
+                type: integer
+              hz:
+                type: integer
+              modes:
+                type: array
+                items:
+                  type: array
+                  items:
+                    type: integer
+                  minItems: 3
+                  maxItems: 3
+                maxItems: 200
+                description: Each triple contains width, height and refresh rate.
+        os:
+          type: string
+        build:
+          type: string
+
+    MachineInventoryReport:
+      type: object
+      required:
+        - machine
+        - inventory
+        - display
+        - modes
+      properties:
+        machine:
+          type: string
+        inventory:
+          $ref: '#/components/schemas/MachineInventory'
+        display:
+          type: object
+          required:
+            - own
+            - group
+            - effective
+          properties:
+            own:
+              $ref: '#/components/schemas/MachineDisplayMode'
+            group:
+              $ref: '#/components/schemas/MachineDisplayMode'
+            effective:
+              $ref: '#/components/schemas/MachineDisplayMode'
+        modes:
+          $ref: '#/components/schemas/MachineModes'
+
+    MachineModeMap:
+      type: object
+      example:
+        modes:
+          '42':
+            - 1920x1080@165
+      required:
+        - modes
+      properties:
+        modes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/MachineModes'
+
+    SetMachineDisplay:
+      type: object
+      additionalProperties: false
+      example:
+        mode: 1920x1080@165
+      required:
+        - mode
+      properties:
+        mode:
+          $ref: '#/components/schemas/MachineDisplayMode'
+
+    MachineDisplayResult:
+      type: object
+      required:
+        - sent
+      properties:
+        sent:
+          type: integer
+          minimum: 0
+          description: Connected agents sent an effective mode immediately.
+
+    MachineLicense:
+      type: object
+      description: The Windows product key, delivery state and last reported activation result. All are
+        null when unassigned.
+      required:
+        - key
+        - state
+        - result
+      properties:
+        key:
+          type: string
+          nullable: true
+          pattern: ^[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){4}$
+        state:
+          type: string
+          nullable: true
+          enum:
+            - armed
+            - sent
+            - null
+        result:
+          type: string
+          nullable: true
+
+    SetMachineLicense:
+      type: object
+      additionalProperties: false
+      example:
+        key: null
+      required:
+        - key
+      properties:
+        key:
+          type: string
+          nullable: true
+          pattern: ^[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){4}$
+
+    MachineIds:
+      type: array
+      items:
+        $ref: '#/components/schemas/MachineId'
+      minItems: 1
+      uniqueItems: true
+
+    BatchRegisterMachines:
+      type: object
+      additionalProperties: false
+      example:
+        macs:
+          - 02:00:00:00:00:2a
+        prefix: PC
+        start: 1
+        digits: 2
+      required:
+        - macs
+        - prefix
+        - start
+        - digits
+      properties:
+        macs:
+          type: array
+          items:
+            $ref: '#/components/schemas/MacAddress'
+          minItems: 1
+          uniqueItems: true
+        prefix:
+          type: string
+          pattern: ^[A-Za-z0-9][A-Za-z0-9-]{0,13}$
+        start:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+        digits:
+          type: integer
+          minimum: 1
+          maximum: 4
+
+    BatchMachineRegistrations:
+      type: object
+      required:
+        - registered
+        - skipped
+      properties:
+        registered:
+          type: array
+          items:
+            $ref: '#/components/schemas/Machine'
+        skipped:
+          type: array
+          items:
+            $ref: '#/components/schemas/MacAddress'
+
+    BatchUpdateMachines:
+      type: object
+      additionalProperties: false
+      example:
+        ids:
+          - 42
+          - 43
+        group: Room-B
+      minProperties: 2
+      required:
+        - ids
+      properties:
+        ids:
+          $ref: '#/components/schemas/MachineIds'
+        group:
+          $ref: '#/components/schemas/MachineGroup'
+        imageId:
+          $ref: '#/components/schemas/MachineImageId'
+
+    BatchDeleteMachines:
+      type: object
+      additionalProperties: false
+      example:
+        ids:
+          - 42
+          - 43
+      required:
+        - ids
+      properties:
+        ids:
+          $ref: '#/components/schemas/MachineIds'
+
+    MachineBatchResult:
+      type: object
+      description: One result per selected PC. Done counts successes. A failed item does not roll back
+        other items. For power commands success means dispatch only.
+      required:
+        - done
+        - results
+      properties:
+        done:
+          type: integer
+          minimum: 0
+        results:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - name
+              - ok
+              - msg
+            properties:
+              id:
+                $ref: '#/components/schemas/MachineId'
+              name:
+                type: string
+              ok:
+                type: boolean
+                description: The boot menu is enabled on the PC.
+              msg:
+                type: string
+
+    BatchWakeMachines:
+      type: object
+      additionalProperties: false
+      example:
+        ids:
+          - 42
+          - 43
+      oneOf:
+        - required:
+            - ids
+        - required:
+            - group
+      description: Provide either unique machine IDs or one group name, never both.
+      properties:
+        ids:
+          $ref: '#/components/schemas/MachineIds'
+        group:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,32}$
+          example: Room-A
+
+    BatchMachinePower:
+      type: object
+      additionalProperties: false
+      example:
+        group: Room-A
+        action: restart
+        delay: 60
+      oneOf:
+        - required:
+            - ids
+        - required:
+            - group
+      description: Provide either unique machine IDs or one group name, never both.
+      required:
+        - action
+      properties:
+        ids:
+          $ref: '#/components/schemas/MachineIds'
+        group:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,32}$
+          example: Room-A
+        action:
+          type: string
+          enum:
+            - restart
+            - shutdown
+            - cancel
+        delay:
+          $ref: '#/components/schemas/PowerDelay'
+        msg:
+          $ref: '#/components/schemas/PowerMessage'
+      not:
+        properties:
+          action:
+            type: string
+            enum:
+              - cancel
+        anyOf:
+          - required:
+              - delay
+          - required:
+              - msg
+
+    BatchMachineDisplay:
+      type: object
+      additionalProperties: false
+      example:
+        group: Room-A
+        mode: null
+      oneOf:
+        - required:
+            - ids
+        - required:
+            - group
+      description: Provide either unique machine IDs or one group name, never both.
+      required:
+        - mode
+      properties:
+        ids:
+          $ref: '#/components/schemas/MachineIds'
+        group:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,32}$
+          example: Room-A
+        mode:
+          $ref: '#/components/schemas/MachineDisplayMode'
+
+    MachineImportResult:
+      type: object
+      example:
+        added: 1
+        updated: 0
+        keys: 0
+      required:
+        - added
+        - updated
+        - keys
+      properties:
+        added:
+          type: integer
+          minimum: 0
+        updated:
+          type: integer
+          minimum: 0
+        keys:
+          type: integer
+          minimum: 0
+  securitySchemes:
+    session:
+      $ref: ../spec/common/security.yaml#/components/securitySchemes/session
+    apiKey:
+      $ref: ../spec/common/security.yaml#/components/securitySchemes/apiKey
+  parameters:
+    MachineIdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/MachineId'
