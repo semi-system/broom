@@ -21,13 +21,13 @@ tags:
   - name: Health
     description: Public checks share a five-second snapshot.
     externalDocs:
-      url: https://api.example.com/api/v2/health.html
+      url: https://broom.hainth.edu.vn/api/v2/health.html
   - name: Machines
     description: Draft operations for managing registered machines and their configured network identity.
   - name: API Keys
     description: Draft operations for issuing, inspecting, and revoking API keys. An Owner session is required.
     externalDocs:
-      url: https://api.example.com/api/v2/api-keys.html
+      url: https://broom.hainth.edu.vn/api/v2/api-keys.html
 paths:
   /api/v2/health:
     get:
