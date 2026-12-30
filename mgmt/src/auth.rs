@@ -79,8 +79,16 @@ impl<'de> Deserialize<'de> for Role {
     }
 }
 
-/// What a role can be allowed to do beyond looking. Everything not named here (machines, groups, images, disks,
-/// network, settings, accounts, roles…) is the owner's alone and cannot be given away.
+// V2 management routes will consume this model as they move into the server.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod permissions;
+use permissions::{
+    DisklessAction, GameAction, MachineAction, MaintainAction, OnboardAction, Permission,
+    Permissions, RemoteAction, StandardAction, VersionAction, VmAction,
+};
+
+/// V1 capability IDs used by stored roles and the existing panel. Keep the
+/// legacy wire format here, and expand capabilities at the v2 boundary.
 #[derive(
     Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, utoipa::ToSchema,
 )]
@@ -179,6 +187,52 @@ impl Who {
             Ok(())
         } else {
             Err((StatusCode::FORBIDDEN, denied(&self.role, &Need::Perm(any))))
+        }
+    }
+}
+
+/// Resolve legacy accounts without changing stored roles. Only map signed-in
+/// reads whose v2 scope has been reviewed. Machine registrations are the
+/// first such reads. Never carry this baseline over to a Bearer credential.
+#[cfg_attr(not(test), allow(dead_code))]
+impl From<&Who> for permissions::Principal {
+    fn from(account: &Who) -> Self {
+        if account.role == Role::Owner {
+            return Self::Owner;
+        }
+        let mut permissions = Permissions::from([Permission::MACHINES_READ]);
+        permissions.extend(account.perms.iter().copied().map(Permission::from));
+        // V1 maintenance also covered specific commands in three other domains.
+        // Keep those explicit so no other domain inherits administrator access.
+        if account.perms.contains(&Perm::Maintain) {
+            permissions.extend([
+                Permission::Vm(VmAction::Start),
+                Permission::Vm(VmAction::Stop),
+                Permission::Vm(VmAction::Console),
+                Permission::Diskless(DisklessAction::Maint),
+                Permission::Diskless(DisklessAction::Save),
+                Permission::Diskless(DisklessAction::Discard),
+                Permission::Diskless(DisklessAction::Rebuild),
+                Permission::Onboard(OnboardAction::Start),
+                Permission::Onboard(OnboardAction::Cancel),
+                Permission::Onboard(OnboardAction::Retry),
+            ]);
+        }
+        Self::Account(permissions)
+    }
+}
+
+/// Only v1 account capabilities use the implicit admin convention.
+impl From<Perm> for Permission {
+    fn from(capability: Perm) -> Self {
+        match capability {
+            Perm::Remote => Self::Remote(RemoteAction::Admin),
+            Perm::Wake => Self::Machines(MachineAction::Wake),
+            Perm::Power => Self::Machines(MachineAction::Power),
+            Perm::Games => Self::Games(GameAction::Standard(StandardAction::Admin)),
+            Perm::Vm => Self::Vm(VmAction::Admin),
+            Perm::Maintain => Self::Maintain(MaintainAction::Admin),
+            Perm::Versions => Self::Versions(VersionAction::Admin),
         }
     }
 }

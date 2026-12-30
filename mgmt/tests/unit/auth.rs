@@ -419,3 +419,149 @@ fn address_confirm_is_public_the_rest_is_not() {
         Need::Owner
     ));
 }
+
+#[test]
+fn permission_catalog_has_unique_canonical_ids() {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut values = Permissions::new();
+    for entry in permissions::CATALOG {
+        assert!(ids.insert(entry.id), "duplicate ID {}", entry.id);
+        assert!(
+            values.insert(entry.permission),
+            "duplicate permission {}",
+            entry.id
+        );
+        assert!(!entry.description.is_empty());
+        let value = serde_json::to_value(entry.permission).unwrap();
+        assert_eq!(value, entry.id);
+        assert_eq!(
+            serde_json::from_value::<Permission>(value).unwrap(),
+            entry.permission
+        );
+    }
+    for invalid in [
+        "wake",
+        "power",
+        "machines:control",
+        "games:wake",
+        "vm:delete",
+        "machines:*",
+    ] {
+        assert!(serde_json::from_value::<Permission>(serde_json::json!(invalid)).is_err());
+    }
+}
+
+#[test]
+fn v2_key_grants_are_explicit_independent_and_validated() {
+    use permissions::{ApiKeyGrants, Principal};
+    let wake = Permission::Machines(MachineAction::Wake);
+    let power = Permission::Machines(MachineAction::Power);
+    let empty = Principal::ApiKey(ApiKeyGrants::default());
+    assert!(!empty.can(Permission::MACHINES_READ));
+    for (id, allowed, denied) in [
+        ("machines:wake", wake, power),
+        ("machines:power", power, wake),
+    ] {
+        let grants: ApiKeyGrants = serde_json::from_value(serde_json::json!([id])).unwrap();
+        assert_eq!(
+            serde_json::to_value(&grants).unwrap(),
+            serde_json::json!([id])
+        );
+        let key = Principal::ApiKey(grants);
+        assert!(key.can(allowed));
+        assert!(!key.can(denied));
+        assert!(!key.can(Permission::MACHINES_READ));
+    }
+    for invalid in [
+        r#"["machines:read","machines:read"]"#,
+        r#"["machines:read","users:create"]"#,
+        r#"["machines:update"]"#,
+        r#"["wake"]"#,
+        "null",
+    ] {
+        assert!(
+            serde_json::from_str::<ApiKeyGrants>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn v2_legacy_admin_and_vm_modes() {
+    use permissions::{Principal, StandardAction};
+    let account = |role, perms| {
+        Principal::from(&Who {
+            name: "test".into(),
+            role,
+            perms,
+        })
+    };
+    let member = |perms| account(Role::Custom("operator".into()), perms);
+    let empty = member(Perms::new());
+    assert!(empty.can(Permission::MACHINES_READ));
+    assert!(!empty.can(Permission::Machines(MachineAction::Wake)));
+    let staff = account(Role::Staff, STAFF.into_iter().collect());
+    assert!(staff.can(Permission::Machines(MachineAction::Wake)));
+    assert!(!staff.can(Permission::Machines(MachineAction::Power)));
+    assert!(staff.can(Permission::Remote(RemoteAction::View)));
+    assert!(staff.can(Permission::Games(GameAction::SetUpdateMachine)));
+    assert!(staff.can(Permission::Games(GameAction::Standard(
+        StandardAction::Update
+    ))));
+    let vm = member(Perms::from([Perm::Vm]));
+    let maint = member(Perms::from([Perm::Maintain]));
+    for action in [VmAction::Start, VmAction::Stop, VmAction::Console] {
+        assert!(vm.can_use_vm(action, false));
+        assert!(!vm.can_use_vm(action, true));
+        assert!(maint.can_use_vm(action, true));
+    }
+    let owner = account(Role::Owner, Perms::new());
+    assert!(
+        permissions::CATALOG
+            .iter()
+            .all(|entry| owner.can(entry.permission))
+    );
+    let admin = Principal::Account(Permissions::from([Permission::Machines(
+        MachineAction::Standard(StandardAction::Admin),
+    )]));
+    assert!(admin.can(Permission::Machines(MachineAction::Power)));
+}
+
+#[test]
+fn legacy_ids_are_only_accepted_at_the_account_boundary() {
+    for (legacy, id) in [
+        ("remote", "remote:admin"),
+        ("games", "games:admin"),
+        ("versions", "versions:admin"),
+        ("vm", "vm:admin"),
+        ("maintain", "maintain:admin"),
+        ("wake", "machines:wake"),
+        ("power", "machines:power"),
+    ] {
+        let stored = serde_json::json!([legacy]);
+        let perms: Perms = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&perms).unwrap(), stored);
+        assert!(serde_json::from_value::<permissions::ApiKeyGrants>(stored).is_err());
+        let permission = Permission::from(*perms.first().unwrap());
+        assert_eq!(serde_json::to_value(permission).unwrap(), id);
+    }
+}
+
+#[test]
+fn admin_covers_exactly_one_resource() {
+    for admin in permissions::CATALOG {
+        let Some(resource) = admin.id.strip_suffix(":admin") else {
+            continue;
+        };
+        let account = permissions::Principal::Account(Permissions::from([admin.permission]));
+        for entry in permissions::CATALOG {
+            assert_eq!(
+                account.can(entry.permission),
+                entry.id.split_once(':').unwrap().0 == resource,
+                "{} checking {}",
+                admin.id,
+                entry.id
+            );
+        }
+    }
+}

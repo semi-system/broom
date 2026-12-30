@@ -31,13 +31,12 @@ independently. The same ID has the same meaning for both credentials.
 | `machines:create` | Register a machine. |
 | `machines:update` | Edit registration data such as a name or IP address. |
 | `machines:delete` | Remove a registration. |
-| `machines:admin` | Proposed for bulk inventory exports and machine licensing. |
+| `machines:admin` | All machine operations, including registration and power commands. |
 | `machines:wake` | Turn on a PC using Wake-on-LAN. |
 | `machines:power` | Restart or shut down a PC, or cancel a pending power command. |
 
 An application with `["machines:read", "machines:wake"]` can find and start
-a PC. It cannot interrupt a customer by shutting down the PC. An application
-that edits registration data needs a separate grant for power commands.
+a PC. It cannot interrupt a customer by shutting down the PC. The `machines:update` grant alone only permits registration edits.
 
 [PR #51](https://github.com/semi-system/broom/pull/51#issuecomment-8184749367)
 uses the existing names `wake` and `power`. This proposal keeps those action
@@ -66,9 +65,10 @@ for keys and reserves registration for an Owner session.
 ## Proposed management catalog
 
 The standard actions are `read` (inspect), `create` (add), `update` (edit),
-`delete` (remove) and `admin` (explicitly listed administrative tasks).
-Each stands alone. Even `admin` implies no other permission. Resource-specific
-commands use the same ID format. Only listed combinations are candidates.
+`delete` (remove) and `admin` (all actions on that resource). A check succeeds
+with the requested permission or the corresponding resource's `admin`
+permission. All other actions are independent. Credential restrictions
+and Owner-session requirements still apply.
 
 The table maps the [v1 route catalog](/api/v1.html) to proposed v2 permissions.
 It describes the target design. The [access matrix](/api/v2/authentication.html)
@@ -80,14 +80,15 @@ unresolved scope until their operations and authorization checks are defined.
 | `machines` | PC registrations and power | read, create, update, delete, admin | wake, power |
 | `groups` | Groups and membership | read, create, update, delete | — |
 | `disks` | Client disk configuration | read, update | broom, hide |
-| `vnc` | Agent status and interactive remote access | read | view, rekey |
+| `remote` | Agent status and interactive remote access | read, admin | view, rekey |
 | `images` | System images and snapshots | read, create, update, delete, admin | publish, snapshot, rollback, export, dedup, from-version, version-delete |
 | `diskless` | Golden images and boot environment | read, create, update, delete, admin | maint, save, discard, rebuild |
 | `games` | Game disks and update sessions | read, create, update, delete, admin | set-update-machine, save, discard |
 | `versions` | Boot versions and free-space policy | read, admin | pin, drop-oldest |
 | `drivers` | Driver packages | read, create, update, delete | — |
 | `onboard` | Hardware onboarding | read | start, cancel, retry |
-| `vm` | Maintenance VM status and sizing | read, update | start, stop, console |
+| `maintain` | Legacy maintenance administration | admin | — |
+| `vm` | Maintenance VM status and sizing | read, update, admin | start, stop, console |
 | `volumes` | Server storage | read, create, update, delete | format, move |
 | `bench` | Client and server benchmarks | read | request, server |
 | `diag` | Diagnostic runs and reports | read, update, delete | start, batch, cancel |
@@ -108,7 +109,7 @@ unresolved scope until their operations and authorization checks are defined.
 
 The proposed `games:set-update-machine` covers the narrow v1 operation at
 `/api/games/update`. This preserves the ability to select an update PC
-without also granting disk configuration changes. `vnc:view` includes remote
+without also granting disk configuration changes. `remote:view` includes remote
 input. `disks:broom` selects a disk that Broom will wipe. Keep both commands
 separate from ordinary reads and edits.
 
@@ -135,19 +136,25 @@ separate from ordinary reads and edits.
 
 ## Migrating accounts and the panel
 
-Keep v1 IDs on the v1 interface while existing clients depend on them.
-Translate stored capabilities at the compatibility boundary. Preserve
-existing roles, including built-in Staff and custom roles with empty sets.
+Keep the existing role JSON and v1 API format. Resolve legacy account
+capabilities when constructing the v2 identity. A known bare resource
+name maps to `resource:admin`. The two power commands map individually.
+V2 requests and API key grants require canonical IDs.
 
-| V1 capability | Proposed v2 permissions |
+| Stored v1 capability | V2 permission |
 | --- | --- |
-| `remote` | `vnc:view` |
+| `remote` | `remote:admin` |
+| `games` | `games:admin` |
+| `vm` | `vm:admin` |
+| `maintain` | `maintain:admin` |
+| `versions` | `versions:admin` |
 | `wake` | `machines:wake` |
 | `power` | `machines:power` |
-| `games` | `games:set-update-machine`, `games:save`, `games:discard` |
-| `vm` | `vm:start`, `vm:stop`, `vm:console` for game disk sessions |
-| `maintain` | The three VM permissions plus `diskless:maint`, `diskless:save`, `diskless:discard`, `diskless:rebuild`, `onboard:start`, `onboard:cancel`, `onboard:retry` |
-| `versions` | `versions:pin` |
+
+Legacy `maintain` also covers commands in three other resources. The
+account adapter carries those over explicitly as `vm:start`, `vm:stop`,
+`vm:console`, `diskless:maint`, `diskless:save`, `diskless:discard`,
+`diskless:rebuild`, `onboard:start`, `onboard:cancel` and `onboard:retry`.
 
 Require the corresponding VM permission plus `diskless:maint` to start,
 stop or access a VM that retains Windows changes. For stop and console,
