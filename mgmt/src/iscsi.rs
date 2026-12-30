@@ -92,10 +92,14 @@ pub fn stats() -> Option<crate::iscsid::Resp> {
 
 /// Check the existing control socket without starting the daemon.
 pub(crate) async fn health() -> Result<(), String> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    let mut socket = tokio::net::UnixStream::connect(SOCK)
+    let socket = tokio::net::UnixStream::connect(SOCK)
         .await
         .map_err(|err| err.to_string())?;
+    check_version(socket).await
+}
+
+async fn check_version(mut socket: tokio::net::UnixStream) -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     socket
         .write_all(b"\"Version\"\n")
         .await
@@ -411,3 +415,7 @@ fn start_daemon() -> Result<(), String> {
         daemon_log_tail()
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/iscsi.rs"]
+mod tests;

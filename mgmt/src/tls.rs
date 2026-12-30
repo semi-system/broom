@@ -472,18 +472,23 @@ pub(crate) async fn health(port: u16) -> Result<(), String> {
     }
     let resolver = RESOLVER.get().ok_or("HTTPS certificate is not loaded")?;
     let key = resolver.0.read().clone();
+    check_health_dates(&key, crate::now_secs())?;
+    tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|err| format!("HTTPS listener: {err}"))?;
+    Ok(())
+}
+
+fn check_health_dates(key: &rustls::sign::CertifiedKey, now: u64) -> Result<(), String> {
     let leaf = key.cert.first().ok_or("HTTPS certificate is missing")?;
     let (tag, start, end) = der(validity(leaf.as_ref()).ok_or("invalid HTTPS certificate")?)
         .ok_or("missing HTTPS certificate start date")?;
     let start = der_time(tag, start).ok_or("invalid HTTPS certificate start date")?;
     let (tag, end, _) = der(end).ok_or("missing HTTPS certificate expiry")?;
     let end = der_time(tag, end).ok_or("invalid HTTPS certificate expiry")?;
-    if !(start..end).contains(&crate::now_secs()) {
+    if !(start..end).contains(&now) {
         return Err("HTTPS certificate is outside its validity period".into());
     }
-    tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-        .await
-        .map_err(|err| format!("HTTPS listener: {err}"))?;
     Ok(())
 }
 

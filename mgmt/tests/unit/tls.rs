@@ -348,3 +348,16 @@ fn upgrade_notice_once_for_existing_installations() {
     assert!(!super::upgraded("on", 3), "already chosen (or told)");
     assert!(!super::upgraded("off", 3));
 }
+
+#[test]
+fn health_rejects_expired_and_future_certificates_until_replaced() {
+    let now = 1_790_000_000;
+    let (cert, key, until) = self_signed(&names(), now).unwrap();
+    let (key, _) = certified(&cert, &key).unwrap();
+    assert!(check_health_dates(&key, now - 86401).is_err());
+    check_health_dates(&key, now - 86400).unwrap();
+    check_health_dates(&key, until - 1).unwrap();
+    assert!(check_health_dates(&key, until).is_err());
+    let (cert, key, _) = self_signed(&names(), until).unwrap();
+    check_health_dates(&certified(&cert, &key).unwrap().0, until).unwrap();
+}

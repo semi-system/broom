@@ -120,6 +120,14 @@ async fn a_timed_out_blocking_probe_keeps_its_slot_until_it_stops() {
     let result = probe.run(Instant::now() + PROBE_TIMEOUT, || Ok(())).await;
     assert_eq!(result.unwrap_err(), "previous probe is still running");
     release.send(()).unwrap();
+    let permit = probe.0.acquire().await.unwrap();
+    drop(permit);
+    // The blocking worker is gone and a fresh probe can acquire the slot.
+    tokio::time::resume();
+    probe
+        .run(Instant::now() + PROBE_TIMEOUT, || Ok(()))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -213,4 +221,118 @@ async fn round_timeout_and_panic_are_cached_and_recover() {
         &healthy,
         &cache.get(|_| async { Report::unavailable() }).await
     ));
+}
+
+fn settings() -> Settings {
+    Settings {
+        values: HashMap::new(),
+        images: vec![],
+    }
+}
+
+#[test]
+fn health_storage_and_boot_files_recover_independently() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("broom-health-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = settings();
+    let dir = root.join("broom/linux");
+    config.values.insert(
+        "volumes".into(),
+        serde_json::json!([{"id":"test","path":dir}]).to_string(),
+    );
+    assert!(storage(&config, &root).is_err());
+    fs::create_dir_all(&dir).unwrap();
+    storage(&config, &root).unwrap();
+    config.values.insert(
+        "volumes".into(),
+        serde_json::json!([{"id":"test","path":dir,"uuid":"absent"}]).to_string(),
+    );
+    assert!(storage(&config, &root).is_err());
+    config.values.clear();
+    let db = crate::db::open(":memory:").unwrap();
+    db.add_image(&crate::db::NewImage {
+        name: "linux",
+        os: "linux",
+        boot_script: Some("boot"),
+        cache_mode: "disk",
+    })
+    .unwrap();
+    config.images = db.health_inputs(CONFIG_KEYS).unwrap().1;
+    assert!(iscsi_required(&config).unwrap());
+    let kernel = dir.join("vmlinuz");
+    fs::write(dir.join("initrd.img"), [1]).unwrap();
+    assert!(boot_assets(&config, &root).is_err());
+    fs::write(&kernel, []).unwrap();
+    assert!(boot_assets(&config, &root).is_err());
+    fs::write(&kernel, [1]).unwrap();
+    boot_assets(&config, &root).unwrap();
+    config.images[0].os = "windows".into();
+    assert!(!iscsi_required(&config).unwrap());
+    assert!(
+        boot_assets(&config, &root)
+            .unwrap_err()
+            .contains("broom-stage")
+    );
+    fs::remove_dir_all(&root).unwrap();
+    assert!(storage(&config, &root).is_err());
+}
+
+#[test]
+fn health_iscsi_dependencies_and_invalid_configuration() {
+    let mut config = settings();
+    for (key, value) in [
+        (
+            "games_disks",
+            r#"[{"name":"games","letter":"D","size_gb":1}]"#,
+        ),
+        ("diskless_goldens", r#"[{"name":"base","size_gb":1}]"#),
+    ] {
+        assert!(!iscsi_required(&config).unwrap());
+        config.values.insert(key.into(), value.into());
+        assert!(iscsi_required(&config).unwrap());
+        config.values.insert(key.into(), "invalid".into());
+        assert!(iscsi_required(&config).is_err());
+        config.values.clear();
+    }
+}
+
+#[tokio::test]
+async fn health_invalid_dns_configuration_and_recovery() {
+    let mut config = settings();
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    for mode in ["on", "invalid"] {
+        config.values.insert("dns_mode".into(), mode.into());
+        assert_eq!(
+            dns(&config, deadline).await,
+            (ComponentStatus::Unavailable, true)
+        );
+    }
+    config.values.clear();
+    assert_eq!(
+        dns(&config, deadline).await,
+        (ComponentStatus::Disabled, false)
+    );
+}
+
+#[test]
+fn health_multiple_failures_recover_in_priority_order_without_diagnostics() {
+    let mut states = all_ok();
+    states[6] = (
+        "dns",
+        observed::<()>("dns", Err("/private/db token=secret".into())),
+        false,
+    );
+    states[8] = ("cluster", ComponentStatus::Unavailable, false);
+    states[3].1 = ComponentStatus::Unavailable;
+    let failed = Snapshot::new(Report::collect(states, false));
+    assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE);
+    let body = std::str::from_utf8(&failed.body).unwrap();
+    assert!(!body.contains("private") && !body.contains("secret"));
+    states[3].1 = ComponentStatus::Ok;
+    assert_eq!(Report::collect(states, false).status, Status::Degraded);
+    states[6].1 = ComponentStatus::Ok;
+    assert_eq!(Report::collect(states, false).status, Status::Degraded);
+    states[8].1 = ComponentStatus::Ok;
+    assert_eq!(Report::collect(states, false).status, Status::Ok);
 }

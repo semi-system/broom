@@ -404,12 +404,16 @@ async fn configured_probes(
     let boot_input = settings.clone();
     let probe_deadline = deadline.min(Instant::now() + PROBE_TIMEOUT);
     let (storage_result, boot_result, (dns, dns_required), (https, https_required)) = tokio::join!(
-        st.health
-            .storage
-            .run(probe_deadline, move || storage(&storage_input)),
+        st.health.storage.run(probe_deadline, move || storage(
+            &storage_input,
+            &crate::images_dir()
+        )),
         st.health
             .boot_assets
-            .run(probe_deadline, move || boot_assets(&boot_input)),
+            .run(probe_deadline, move || boot_assets(
+                &boot_input,
+                crate::tftp_dir()
+            )),
         dns(&settings, probe_deadline),
         https(&settings, probe_deadline),
     );
@@ -480,9 +484,8 @@ async fn https(settings: &Settings, deadline: Instant) -> (ComponentStatus, bool
     }
 }
 
-fn storage(settings: &Settings) -> Result<(), String> {
-    let images = crate::images_dir();
-    std::fs::read_dir(&images).map_err(|err| format!("{}: {err}", images.display()))?;
+fn storage(settings: &Settings, images: &Path) -> Result<(), String> {
+    std::fs::read_dir(images).map_err(|err| format!("{}: {err}", images.display()))?;
     for volume in settings.list::<crate::volumes::Volume>("volumes")? {
         if !crate::volumes::mounted_or_folder(&volume) {
             return Err(format!("volume {} is not mounted or available", volume.id));
@@ -502,8 +505,7 @@ fn check_file(path: &Path) -> Result<(), String> {
     readable().map_err(|err| format!("{}: {err}", path.display()))
 }
 
-fn boot_assets(settings: &Settings) -> Result<(), String> {
-    let boot = crate::tftp_dir();
+fn boot_assets(settings: &Settings, boot: &Path) -> Result<(), String> {
     let signed = match settings.get("ipxe_signed", "0") {
         "0" => false,
         "1" => true,

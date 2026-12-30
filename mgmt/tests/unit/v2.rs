@@ -725,3 +725,39 @@ async fn swagger_serves_referenced_yaml_only_with_a_session() {
         }
     }
 }
+
+#[tokio::test]
+async fn health_tracks_listener_exit_and_replacement() {
+    let st = state();
+    let a = app(st.clone());
+    st.db.set_config("dhcp_mode", "full").unwrap();
+    let running = || tokio::spawn(std::future::pending::<()>());
+    st.net.lock().extend([running(), running()]);
+    for (index, name) in ["tftp", "dhcp"].into_iter().enumerate() {
+        let path = format!("/api/v2/health/{name}");
+        for (status, code) in [("ok", 200), ("unavailable", 503), ("ok", 200)] {
+            if code == 503 {
+                st.net.lock()[index].abort();
+                while !st.net.lock()[index].is_finished() {
+                    tokio::task::yield_now().await;
+                }
+            } else if st.net.lock()[index].is_finished() {
+                st.net.lock()[index] = running();
+            }
+            let response = a
+                .clone()
+                .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), code, "{name}");
+            let bytes = to_bytes(response.into_body(), 128).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                json!({"status":status})
+            );
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(5)).await;
+            tokio::time::resume();
+        }
+    }
+}
