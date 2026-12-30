@@ -197,8 +197,8 @@ fn api_key_management_requires_an_owner_session() {
         ("api-keys", &["get", "post"][..]),
         ("api-keys/{keyId}", &["get", "patch"][..]),
         ("api-keys/{keyId}/revoke", &["post"][..]),
-        ("api-key-roles", &["get", "post"][..]),
-        ("api-key-roles/{roleId}", &["get", "patch", "delete"][..]),
+        ("api-key-grant-sets", &["get", "post"][..]),
+        ("api-key-grant-sets/{grantSetId}", &["get", "patch", "delete"][..]),
     ] {
         let path = format!("/api/v2/{suffix}");
         for &method in methods {
@@ -210,6 +210,12 @@ fn api_key_management_requires_an_owner_session() {
             );
             assert_eq!(operation["x-broom-access"], "owner", "{method} {path}");
         }
+    }
+    let schemas = &doc["components"]["schemas"];
+    for name in ["ApiKey", "CreateApiKey", "UpdateApiKey"] {
+        let properties = &schemas[name]["properties"];
+        assert!(properties.get("grantSetId").is_some(), "{name}");
+        assert!(properties.get("roleId").is_none(), "{name}");
     }
     let issue = &doc["paths"]["/api/v2/api-keys"]["post"]["responses"]["201"];
     assert_eq!(
@@ -266,7 +272,11 @@ fn only_machine_reads_accept_api_keys_in_the_draft() {
         );
     }
     assert_eq!(
-        doc["components"]["schemas"]["ApiKeyGrants"]["items"]["enum"],
+        doc["components"]["schemas"]["ApiKeyGrants"]["items"]["$ref"],
+        "#/components/schemas/Perm"
+    );
+    assert_eq!(
+        doc["components"]["schemas"]["Perm"]["enum"],
         json!(["machines:read"])
     );
 }

@@ -24,8 +24,8 @@ HTTP 409.
 | 400 | `invalid_request` | Check the request fields, ID and pagination bounds. |
 | 401 | `unauthorized` | Sign in or supply a valid API key on an operation that accepts it. |
 | 403 | `forbidden` | Check the session's access or the key's grant and allowed source network. |
-| 404 | `not_found` | Check the machine, key, or role ID. |
-| 409 | `conflict` | Resolve a conflicting registration or lease, replace an inactive key, or clear a role's active key assignments. |
+| 404 | `not_found` | Check the machine, key, or grant set ID. |
+| 409 | `conflict` | Resolve a conflicting registration or lease, replace an inactive key, or clear a grant set's active key assignments. |
 | 413 | `too_large` | Reduce the request size. Machine registration accepts up to 2 MiB. |
 | 415 | `unsupported_media_type` | Send a JSON body with the appropriate content type. |
 | 500 | `internal_error` | Inspect protected server logs. Avoid automatic retries of writes. |

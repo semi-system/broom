@@ -15,7 +15,7 @@ last_modified_at: 2026-12-29
 | Server health | Full report | Full report | Full report | Full report |
 | List or read machines (draft) | 401 | Allowed | Allowed | Allowed with `machines:read` |
 | Register a machine (draft) | 401 | 403 | Allowed | Owner session required |
-| Manage API keys or roles (draft) | 401 | 403 | Allowed | Owner session required |
+| Manage API keys or grant sets (draft) | 401 | 403 | Allowed | Owner session required |
 
 Use the existing `broom_session` cookie for browser requests. A member is
 a signed-in account without owner privileges. The [API key draft](/api/v2/api-keys.html)

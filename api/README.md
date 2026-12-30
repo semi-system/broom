@@ -27,7 +27,7 @@ Edit [v2/openapi.yaml](v2/openapi.yaml) first. Keep the server URL at the
 origin root and include the full version prefix in every path and Location
 header. Use plural resource names and stable operation IDs for SDK clients.
 The OpenAPI format version is 3.0.3. The API release version lives in
-`info.version` and is currently `2.0.0-draft.3`.
+`info.version` and is currently `2.0.0-draft.4`.
 
 Document access, request constraints, success responses, errors and examples
 before changing the Rust adapter. Keep storage and shared business rules in
@@ -43,8 +43,8 @@ the major version. Reserve a new major version for incompatible changes.
 | GET, POST | /api/v2/api-keys | listApiKeys, createApiKey | owner session | 200 with items or 201 with the new key |
 | GET, PATCH | /api/v2/api-keys/{keyId} | getApiKey, updateApiKey | owner session | 200 with metadata |
 | POST | /api/v2/api-keys/{keyId}/revoke | revokeApiKey | owner session | 204 |
-| GET, POST | /api/v2/api-key-roles | listApiKeyRoles, createApiKeyRole | owner session | 200 with items or 201 with the new role |
-| GET, PATCH, DELETE | /api/v2/api-key-roles/{roleId} | getApiKeyRole, updateApiKeyRole, deleteApiKeyRole | owner session | 200 with role metadata or 204 |
+| GET, POST | /api/v2/api-key-grant-sets | listApiKeyGrantSets, createApiKeyGrantSet | owner session | 200 with items or 201 with the new grant set |
+| GET, PATCH, DELETE | /api/v2/api-key-grant-sets/{grantSetId} | getApiKeyGrantSet, updateApiKeyGrantSet, deleteApiKeyGrantSet | owner session | 200 with grant set metadata or 204 |
 
 See [health semantics and component probes](../docs/api/v2/health.md)
 and the [API key design](../docs/api/v2/api-keys.md).

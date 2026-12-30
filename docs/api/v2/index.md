@@ -31,11 +31,11 @@ enabled. Health is public with either setting.
 | [Read a registration](/api/v2/machines.html) | `GET /api/v2/machines/{id}` | Session or API key with `machines:read` |
 | [Register a machine](/api/v2/machines.html#register-a-machine) | `POST /api/v2/machines` | Owner session |
 | [Manage API keys](/api/v2/api-keys.html#manage-and-rotate-keys) | `/api/v2/api-keys` | Owner session |
-| [Manage API key roles](/api/v2/api-keys.html#manage-and-rotate-keys) | `/api/v2/api-key-roles` | Owner session |
+| [Manage API key grant sets](/api/v2/api-keys.html#manage-and-rotate-keys) | `/api/v2/api-key-grant-sets` | Owner session |
 
 ## Design guides
 
 - [Conventions](/api/v2/conventions.html) covers URLs, JSON fields and pagination.
 - [Authentication](/api/v2/authentication.html) explains session and draft Bearer access.
-- [API keys](/api/v2/api-keys.html) covers roles, issuance, source networks, and audit records.
+- [API keys](/api/v2/api-keys.html) covers grant sets, issuance, source networks, and audit records.
 - [Errors](/api/v2/errors.html) distinguishes failed requests from negative health results.
