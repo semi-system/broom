@@ -475,8 +475,6 @@ fn v2_key_grants_are_explicit_independent_and_validated() {
     }
     for invalid in [
         r#"["machines:read","machines:read"]"#,
-        r#"["machines:read","users:create"]"#,
-        r#"["machines:update"]"#,
         r#"["wake"]"#,
         "null",
     ] {

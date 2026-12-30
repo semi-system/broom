@@ -1,5 +1,5 @@
 // The catalog defines valid IDs, including reserved operations. Registering an ID
-// does not expose a route or make the permission assignable to an API key.
+// does not expose a route or add an explicit grant to an existing key.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -242,6 +242,13 @@ impl Permission {
     pub(crate) const MACHINES_READ: Self =
         Self::Machines(MachineAction::Standard(StandardAction::Read));
 
+    pub(crate) fn granted_by(self, permissions: &Permissions) -> bool {
+        permissions.contains(&self)
+            || self
+                .resource_admin()
+                .is_some_and(|admin| permissions.contains(&admin))
+    }
+
     /// Resource administrators cover all actions in their own namespace.
     fn resource_admin(self) -> Option<Self> {
         use StandardAction::Admin;
@@ -260,13 +267,6 @@ impl Permission {
             Self::Users(_) => Self::Users(UserAction::Standard(Admin)),
             _ => return None,
         })
-    }
-
-    pub(crate) fn api_key_allowed(self) -> bool {
-        matches!(
-            self,
-            Self::MACHINES_READ | Self::Machines(MachineAction::Wake | MachineAction::Power)
-        )
     }
 }
 
@@ -293,19 +293,14 @@ impl<'de> Deserialize<'de> for Permission {
 
 /// Direct grants on one key. Validate before collecting so duplicates are
 /// rejected rather than silently deduplicated by BTreeSet.
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(transparent)]
-pub(crate) struct ApiKeyGrants(Permissions);
+pub(crate) struct ApiKeyGrants(pub(crate) Permissions);
 
 impl<'de> Deserialize<'de> for ApiKeyGrants {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut grants = Permissions::new();
         for permission in Vec::<Permission>::deserialize(deserializer)? {
-            if !permission.api_key_allowed() {
-                return Err(serde::de::Error::custom(
-                    "permission unavailable to API keys",
-                ));
-            }
             if !grants.insert(permission) {
                 return Err(serde::de::Error::custom("duplicate grant"));
             }
@@ -315,6 +310,7 @@ impl<'de> Deserialize<'de> for ApiKeyGrants {
 }
 
 /// Authorization context after verifying the session or key and source IP.
+#[derive(Clone)]
 pub(crate) enum Principal {
     Owner,
     Account(Permissions),
@@ -326,13 +322,9 @@ impl Principal {
         let permissions = match self {
             Self::Owner => return true,
             Self::Account(permissions) => permissions,
-            Self::ApiKey(grants) if permission.api_key_allowed() => &grants.0,
-            Self::ApiKey(_) => return false,
+            Self::ApiKey(grants) => &grants.0,
         };
-        permissions.contains(&permission)
-            || permission
-                .resource_admin()
-                .is_some_and(|admin| permissions.contains(&admin))
+        permission.granted_by(permissions)
     }
 
     /// Use the requested mode at startup and the running mode for stop/console.
