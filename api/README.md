@@ -22,7 +22,7 @@ disabled by default. Public health checks work with either setting.
 
 ## Designing v2
 
-Edit [v2/openapi.yaml](v2/openapi.yaml) first. Keep the server URL at the
+Edit the [source modules](v2/spec/) first. Keep the server URL at the
 origin root and include the full version prefix in every path and Location
 header. Use plural resource names and stable operation IDs for SDK clients.
 The OpenAPI format version is 3.0.3. The API release version lives in
@@ -41,8 +41,8 @@ require HTTPS while Broom has it enabled and listening.
 
 Maintain the [Health design](../docs/docs/api/v2/health.md) by hand. Explain
 how Broom judges availability, shares probe results and separates monitoring
-from recovery. Keep probe behavior, paths, response codes and examples in
-[v2/openapi.yaml](v2/openapi.yaml), which Swagger UI reads directly.
+from recovery. Describe probe behavior, paths, response codes and examples in
+[health.yaml](v2/spec/health.yaml).
 
 See also the [shared permissions design](../docs/docs/api/v2/permissions.md)
 and the [API key design](../docs/docs/api/v2/api-keys.md).
@@ -56,31 +56,60 @@ that registration to emit `security: []` for public operations and
 operations inherit the global Bearer or cookie alternatives. Key delegation
 is checked inside the database update.
 
-### Update the generated V2 fields
+### Add or change a module
 
-Add or remove the matching OpenAPI operation when a route changes. Keep
-its `operationId` stable and write descriptions using a YAML literal block
-(`description: |`). Then run this command from the repository root.
+Swagger UI, Scalar, downloads and the Rust contract tests all use the same
+[generated YAML](v2/openapi.yaml). Edit the sources below and regenerate it.
+
+1. Declare the tag in [root.yaml](v2/spec/root.yaml). This file also owns the
+   version, servers and global authentication alternatives.
+2. Add a top-level `v2/spec/<domain>.yaml`. The generator reads these files
+   in filename order, followed by `v2/spec/common/*.yaml`. Put all methods
+   for a path in one module. Give each operation a unique, stable `operationId`.
+3. Use `paths` for operations and `components` for local schemas, responses and
+   other definitions. Each component name must be unique within its group across
+   modules. Put shared definitions in `common/`. Use document-local references
+   such as `$ref: '#/components/schemas/Error'`. The final document stands alone.
+4. Follow [api-keys.yaml](v2/spec/api-keys.yaml) for named request and response
+   examples. Use inline `value` objects with fictional credentials. Quote
+   timestamps and HTTP status keys. YAML anchors work within a single file.
+5. Register the route and access policy in [the host](../mgmt/src/v2.rs).
+   Add new permissions to [the catalog](../mgmt/src/auth/permissions.rs).
+   The generator supplies operation security, permission IDs, the permission
+   line in each description, the Permission enum and the guide's marked table.
+
+### Regenerate and check
+
+Run the following from the repository root after editing modules or routes.
 
 ```sh
 BROOM_UPDATE_V2_DOCS=1 cargo test --locked --manifest-path mgmt/Cargo.toml \
   --bin bootrom-mgmt -- v2::docs::generated_v2_docs_are_current --exact
 ```
 
-Commit the resulting OpenAPI and permissions guide changes together.
-To check the files without modifying them, run the same command without
-`BROOM_UPDATE_V2_DOCS=1`. The management test suite runs this check by default.
+Review and commit the source modules, generated YAML and any changed
+[permissions table](../docs/docs/api/v2/permissions.md) together.
+Running the command without `BROOM_UPDATE_V2_DOCS=1` checks for stale files.
+The management test suite runs this check in CI. A route mismatch means the
+paths and HTTP methods in the modules differ from the registered routes.
 
 ## Check a change
 
-Run from the repository root with openapi-spec-validator and Rust installed.
+The Rust generator uses the management crate's test dependencies. For the
+OpenAPI 3.0 and example checks, install the Python validators in a temporary
+environment. CI runs these checks against the committed YAML.
 
 ```sh
-python -m openapi_spec_validator api/v2/openapi.yaml
+venv=$(mktemp -d)
+python3 -m venv "$venv"
+"$venv/bin/pip" install -r api/v2/requirements.txt
+"$venv/bin/python" api/v2/validate.py
 cargo test --locked --manifest-path api/v2/rust/Cargo.toml
+cargo test --locked --manifest-path mgmt/Cargo.toml --bin bootrom-mgmt -- v2:: v2_key_grants
 cargo clippy --locked --manifest-path api/v2/rust/Cargo.toml --all-targets -- -D warnings
 ```
 
-The standalone tests exercise the Machines transport with a fake service.
-Run `cargo test --locked --manifest-path mgmt/Cargo.toml --bin bootrom-mgmt -- v2::`
-for the host adapter, transport policy and delegated API key checks.
+The standalone tests exercise Machines with a fake service and check the
+published contract. The management tests compare mounted routes and grants,
+check generation and exercise API key behavior. For a visual check, open
+Swagger UI as described above and follow the [Scalar preview instructions](../docs/README.md#pages-deployment).
