@@ -1,29 +1,47 @@
 //! Resolve native OpenAPI references for single-file exports and contract tests.
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn read(path: &Path) -> Value {
+    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let yaml: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::to_value(yaml).unwrap()
+}
+
+// Resolve relative references against the file that contains them.
+fn reference<'a>(raw: &'a str, base: &Path) -> (PathBuf, &'a str) {
+    let (file, pointer) = raw.split_once('#').expect("component pointer");
+    let path = if file.is_empty() {
+        base.to_owned()
+    } else {
+        base.parent()
+            .unwrap()
+            .join(file)
+            .canonicalize()
+            .unwrap_or_else(|e| panic!("{}: {raw}: {e}", base.display()))
+    };
+    (path, pointer)
+}
 
 pub fn load(dir: &Path) -> Value {
-    let read = |path: &Path| {
-        let text = fs::read_to_string(path).unwrap();
-        let yaml: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap();
-        serde_json::to_value(yaml).unwrap()
-    };
-    let mut doc = read(&dir.join("openapi.yaml"));
-    let index = doc.clone();
+    let root = dir.join("openapi.yaml");
+    let index = read(&root);
+    let mut doc = index.clone();
     let mut files = BTreeMap::new();
     let mut resolve = |entries: &mut Value| {
         for entry in entries.as_object_mut().unwrap().values_mut() {
-            let reference = entry["$ref"].as_str().expect("external reference");
-            let (file, pointer) = reference.split_once('#').unwrap();
-            let source = dir.join(file);
-            let module = files
-                .entry(source.clone())
-                .or_insert_with_key(|path| read(path));
+            let (source, pointer) = reference(entry["$ref"].as_str().unwrap(), &root);
+            let module = files.entry(source.clone()).or_insert_with(|| read(&source));
             *entry = module
                 .pointer(pointer)
-                .unwrap_or_else(|| panic!("missing {reference}"))
+                .unwrap_or_else(|| panic!("missing {pointer} in {}", source.display()))
                 .clone();
-            localize(entry, &source, &index, dir);
+            localize(entry, &source, &index, &root);
         }
     };
     resolve(&mut doc["paths"]);
@@ -35,38 +53,30 @@ pub fn load(dir: &Path) -> Value {
 
 // Each module uses the same component pointers as the entry document. Only
 // remove a file prefix if the index maps that pointer to the same source.
-fn localize(node: &mut Value, source: &Path, index: &Value, dir: &Path) {
+fn localize(node: &mut Value, source: &Path, index: &Value, root: &Path) {
     match node {
         Value::Object(fields) => {
-            if let Some(reference) = fields.get_mut("$ref") {
-                let original = reference.as_str().unwrap();
-                let (file, pointer) = original.split_once('#').expect("component pointer");
-                let target = if file.is_empty() {
-                    source.to_owned()
-                } else {
-                    source.parent().unwrap().join(file)
-                };
-                let indexed = index
+            if let Some(value) = fields.get_mut("$ref") {
+                let original = value.as_str().unwrap();
+                let target = reference(original, source);
+                let pointer = target.1;
+                let entry = index
                     .pointer(pointer)
-                    .unwrap_or_else(|| panic!("missing {original}"))["$ref"]
-                    .as_str()
-                    .unwrap();
-                let (owner, fragment) = indexed.split_once('#').unwrap();
-                assert_eq!(pointer, fragment);
+                    .unwrap_or_else(|| panic!("missing {original}"));
                 assert_eq!(
-                    target.canonicalize().unwrap(),
-                    dir.join(owner).canonicalize().unwrap(),
+                    target,
+                    reference(entry["$ref"].as_str().unwrap(), root),
                     "{original}"
                 );
-                *reference = Value::String(format!("#{pointer}"));
+                *value = Value::String(format!("#{pointer}"));
             }
             for child in fields.values_mut() {
-                localize(child, source, index, dir);
+                localize(child, source, index, root);
             }
         }
         Value::Array(items) => {
             for item in items {
-                localize(item, source, index, dir);
+                localize(item, source, index, root);
             }
         }
         _ => {}

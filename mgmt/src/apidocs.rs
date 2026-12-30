@@ -17,34 +17,33 @@ pub fn routes() -> Router<SharedState> {
         .route("/api-docs/{file}", get(file))
 }
 
-include!(concat!(env!("OUT_DIR"), "/v2_modules.rs"));
+include!(concat!(env!("OUT_DIR"), "/v2_files.rs"));
 
 pub(crate) fn v2_routes(enabled: bool) -> Router<SharedState> {
-    let router = Router::new();
-    if enabled {
-        let mut router = router.route("/v2/docs", get(v2_page)).route(
-            "/v2/docs/openapi.yaml",
-            get(|| yaml(include_str!(concat!(env!("OUT_DIR"), "/openapi.yaml")))),
-        );
+    if !enabled {
+        return Router::new();
+    }
+    let mut router = Router::new().route("/v2/docs", get(v2_page));
+    for &(name, source) in V2_FILES {
+        let mime = if name.ends_with(".json") {
+            "application/json"
+        } else {
+            "application/yaml"
+        };
         router = router.route(
-            "/v2/docs/openapi.json",
-            get(|| async {
+            &format!("/v2/docs/{name}"),
+            get(move || async move {
                 (
                     [
-                        (header::CONTENT_TYPE, "application/json"),
+                        (header::CONTENT_TYPE, mime),
                         (header::CACHE_CONTROL, "no-store"),
                     ],
-                    include_str!(concat!(env!("OUT_DIR"), "/openapi.json")),
+                    source,
                 )
             }),
         );
-        for &(name, source) in V2_MODULES {
-            router = router.route(&format!("/v2/docs/spec/{name}"), get(move || yaml(source)));
-        }
-        router
-    } else {
-        router
     }
+    router
 }
 
 /// The files of the page: name in the URL → (asset, content type).
@@ -85,16 +84,6 @@ async fn v2_page() -> Html<String> {
     Html(
         crate::assets::text("static/swagger/index.html")
             .replace("/api/openapi.json", "/v2/docs/openapi.yaml"),
-    )
-}
-
-async fn yaml(source: &'static str) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "application/yaml"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        source,
     )
 }
 
