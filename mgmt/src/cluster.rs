@@ -179,6 +179,15 @@ pub(crate) fn alone() -> bool {
     LIVE.lock().is_none()
 }
 
+/// None in standalone mode. A cluster needs at least one peer and fresh
+/// heartbeats from every configured peer on either link.
+pub(crate) fn peers_healthy() -> Option<bool> {
+    let guard = LIVE.lock();
+    let live = guard.as_ref()?;
+    let mut peers = live.cluster.others().peekable();
+    Some(peers.peek().is_some() && peers.all(|peer| live.peers.heard(&peer.id)))
+}
+
 /// On a secondary: the primary's address.
 pub(crate) fn primary_of() -> Option<Ipv4Addr> {
     let g = LIVE.lock();

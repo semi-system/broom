@@ -27,6 +27,7 @@ enabled. Health is public with either setting.
 | Task | Request | Access |
 | --- | --- | --- |
 | [Check the server](/api/v2/health.html) | `GET /api/v2/health` | Public overall status and component results. |
+| [Check one component](/api/v2/health.html#individual-component-checks) | `GET /api/v2/health/dns` (example) | Public status for one component. |
 | [List registrations](/api/v2/machines.html#page-through-registrations) | `GET /api/v2/machines` | Session or API key with `machines:read` |
 | [Read a registration](/api/v2/machines.html) | `GET /api/v2/machines/{id}` | Session or API key with `machines:read` |
 | [Register a machine](/api/v2/machines.html#register-a-machine) | `POST /api/v2/machines` | Owner session |

@@ -25,7 +25,7 @@ const TTL: Duration = Duration::from_secs(5);
 const ROUND_TIMEOUT: Duration = Duration::from_secs(2);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const CONFIG_TIMEOUT: Duration = Duration::from_millis(500);
-const COMPONENTS: [&str; 8] = [
+const COMPONENTS: [&str; 9] = [
     "database",
     "storage",
     "boot-assets",
@@ -34,19 +34,38 @@ const COMPONENTS: [&str; 8] = [
     "dhcp",
     "dns",
     "https",
+    "cluster",
 ];
 
 pub(crate) fn is_request(method: &Method, path: &str) -> bool {
-    path == PATH && matches!(*method, Method::GET | Method::HEAD)
+    matches!(*method, Method::GET | Method::HEAD)
+        && (path == PATH
+            || path
+                .strip_prefix(PATH)
+                .and_then(|suffix| suffix.strip_prefix('/'))
+                .is_some_and(|name| COMPONENTS.contains(&name)))
 }
 
 pub(crate) fn routes() -> Router<SharedState> {
-    Router::new().route("/api/v2/health", get(get_health))
+    let mut router = Router::new().route("/api/v2/health", get(get_health));
+    for name in COMPONENTS {
+        router = router.route(
+            &format!("{PATH}/{name}"),
+            get(move |State(st): State<SharedState>| async move {
+                snapshot(st).await.component_response(name)
+            }),
+        );
+    }
+    router
+}
+
+async fn snapshot(st: SharedState) -> Arc<Snapshot> {
+    let cache = st.health.cache.clone();
+    cache.get(move |deadline| probe(st, deadline)).await
 }
 
 async fn get_health(State(st): State<SharedState>) -> Response {
-    let cache = st.health.cache.clone();
-    let snapshot = cache.get(move |deadline| probe(st, deadline)).await;
+    let snapshot = snapshot(st).await;
     (
         snapshot.status,
         [
@@ -80,16 +99,32 @@ enum CacheState {
 struct Snapshot {
     status: StatusCode,
     body: Bytes,
+    components: BTreeMap<&'static str, ComponentStatus>,
     expires: Instant,
 }
 
 impl Snapshot {
+    fn component_response(&self, name: &str) -> Response {
+        let status = self.components[name];
+        let code = match status {
+            ComponentStatus::Ok | ComponentStatus::Disabled => StatusCode::OK,
+            ComponentStatus::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        (
+            code,
+            [(header::CACHE_CONTROL, "no-store")],
+            axum::Json(serde_json::json!({"status": status})),
+        )
+            .into_response()
+    }
+
     fn new(report: Report) -> Self {
         Self {
             status: report.http_status(),
             body: serde_json::to_vec(&report)
                 .expect("health report has string keys and enum values")
                 .into(),
+            components: report.components,
             expires: Instant::now() + TTL,
         }
     }
@@ -303,10 +338,13 @@ async fn probe(st: SharedState, deadline: Instant) -> Report {
         bounded(independent_deadline, crate::iscsi::health()),
         configured_probes(&st, deadline, dhcp),
     );
+    let cluster =
+        crate::cluster::peers_healthy().map_or(ComponentStatus::Disabled, listener_status);
     let configured = match configured {
         Ok(configured) => configured,
         Err(reason) => {
             let mut report = Report::unavailable();
+            report.components.insert("cluster", cluster);
             report.components.insert("tftp", listener_status(tftp));
             report.components.insert("iscsi", observed("iscsi", iscsi));
             if crate::tls::health_port() == 0 {
@@ -330,6 +368,7 @@ async fn probe(st: SharedState, deadline: Instant) -> Report {
             ("dhcp", configured.dhcp, configured.dhcp_required),
             ("dns", configured.dns, configured.dns_required),
             ("https", configured.https, configured.https_required),
+            ("cluster", cluster, false),
         ],
         // The SQLite backend does not have an independent boot configuration cache.
         false,

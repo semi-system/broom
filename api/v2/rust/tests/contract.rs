@@ -172,7 +172,7 @@ fn version_and_access_match_the_draft() {
 }
 
 #[test]
-fn health_is_public_and_aggregated() {
+fn aggregate_and_component_health_are_public() {
     let doc = contract();
     assert_eq!(
         doc["components"]["securitySchemes"]["session"],
@@ -183,7 +183,19 @@ fn health_is_public_and_aggregated() {
     assert_eq!(summary["security"], json!([]));
     assert_eq!(summary["x-broom-access"], "public");
 
-    assert!(doc["paths"].get("/api/v2/health/{component}").is_none());
+    let names = doc["components"]["schemas"]["HealthComponents"]["required"]
+        .as_array()
+        .unwrap();
+    assert_eq!(names.len(), 9);
+    for name in names {
+        let path = format!("/api/v2/health/{}", name.as_str().unwrap());
+        let get = &doc["paths"][&path]["get"];
+        assert_eq!(get["security"], json!([]), "{path}");
+        assert_eq!(get["x-broom-access"], "public");
+        for code in ["200", "503"] {
+            assert!(get["responses"][code]["$ref"].is_string(), "{path} {code}");
+        }
+    }
     assert_eq!(
         doc["components"]["schemas"]["HealthReport"]["required"],
         json!(["status", "components"])

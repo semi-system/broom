@@ -136,7 +136,15 @@ fn api_contract() {
             Some("unavailable") => assert_eq!(health.status, 503),
             _ => panic!("invalid health report: {report}"),
         }
-        assert_eq!(report["components"].as_object().unwrap().len(), 8);
+        let components = report["components"].as_object().unwrap();
+        assert_eq!(components.len(), 9);
+        assert_eq!(components["cluster"], "disabled");
+        for (name, status) in components {
+            let part = anon.get(&format!("/api/v2/health/{name}"));
+            assert_eq!(part.header("cache-control"), Some("no-store"));
+            assert_eq!(part.status, if status == "unavailable" { 503 } else { 200 });
+            assert_eq!(part.json(), json!({"status": status}));
+        }
         assert_eq!(report["components"]["database"], "ok");
         assert_eq!(report["components"]["https"], "disabled");
         let forged_health = forged.get("/api/v2/health");

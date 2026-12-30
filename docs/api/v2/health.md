@@ -1,125 +1,70 @@
 ---
 title: API v2 health checks
-description: Check overall health and every component through one public endpoint.
+description: Monitor the whole server or check individual components.
 permalink: /api/v2/health.html
 date: 2026-12-28
-last_modified_at: 2026-12-29
+last_modified_at: 2026-12-30
 ---
 
 [API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
 
-Over HTTPS, `GET /api/v2/health` returns the same report to every caller. Each response
-contains the overall `status`, the state of every component, and the
-`Cache-Control: no-store` header.
+## What health means
 
-```json
-{
-  "status": "degraded",
-  "components": {
-    "database": "ok",
-    "storage": "ok",
-    "boot-assets": "ok",
-    "tftp": "ok",
-    "iscsi": "ok",
-    "dhcp": "disabled",
-    "dns": "unavailable",
-    "https": "ok"
-  }
-}
-```
+Broom reports whether a server can support client boots and which services
+need attention. External monitors can read the same public report without
+an account. Detailed errors stay in server logs so the report can be shared
+without exposing credentials, filesystem paths or internal diagnostics.
 
-| HTTP | Status | Meaning |
-| --- | --- | --- |
-| 200 | `ok` | All enabled components passed. |
-| 200 | `degraded` | A component is unavailable, but required capabilities still work. |
-| 503 | `unavailable` | At least one required component is unavailable. |
+A health check observes the server. The process supervisor handles restarts,
+and the HA subsystem decides when to fail over. Keeping those decisions
+separate prevents a persistent dependency failure from causing a restart loop.
 
-Alert on `degraded` in the response body even when the HTTP code is 200.
-HTTP 503 signals that a required capability is unavailable. Monitoring
-clients record check time and measure response time from request start to
-response completion.
+## Overall health
 
-## Report caching
+A dependency is required when losing it prevents this server from supplying
+a configured boot capability. Its importance can therefore vary by installation.
 
-Broom keeps the complete report in memory, including the HTTP status and
-JSON body, for five seconds after the probe round finishes. The same
-lifetime applies to `ok`, `degraded`, and `unavailable` reports.
+- **Unavailable** means at least one required capability has failed.
+- **Degraded** means all required capabilities still work, but an optional
+  dependency has failed.
+- **OK** means every enabled check passed. Disabled features do not count
+  as failures.
 
-The first request after startup or expiry starts a probe round. Concurrent
-requests share that round and receive the same completed report. Refreshes
-happen on demand, so an idle endpoint does not run probes. Each probe has
-a timeout, and all waiting requests share the round's overall deadline.
-Any unfinished probe at that deadline is reported as `unavailable`.
+For example, a standalone installation has no cluster peers to monitor.
+In a cluster, losing a peer warrants an alert even if the local server can
+still boot PCs. Treating that situation as degraded lets operators distinguish
+a loss of redundancy from an outage.
 
-Responses carry `Cache-Control: no-store` for clients and proxies. The
-five-second cache is internal to Broom.
+## Individual component checks
 
-## Component probes
+Use the overall report to decide whether a server can serve clients. Use a
+component check when an alert should fire for a particular dependency even
+while the server remains usable. A monitor that only checks the aggregate
+HTTP status can miss a degradation.
 
-Each module runs a server-side probe. The public endpoint aggregates all
-results into one response. The server allows up to 500 ms for configuration
-reads, up to one second per probe, and up to two seconds for the round.
-A probe reports `ok` on success, `unavailable` on
-failure or timeout, and `disabled` for an explicitly turned-off feature.
-Disabled components do not affect overall health. If configuration is
-unreadable, treat the affected check as required and unavailable.
+The [Health operations in OpenAPI](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
+describe each probe, its impact on the report, response codes and examples.
+For the interactive reference on an installed server, see the
+[Swagger UI instructions](/api/v2/).
 
-| Component | Probe | Required when |
-| --- | --- | --- |
-| `database` | Run a lightweight read-only query. | Required boot operations cannot continue from cache if PostgreSQL is unavailable. |
-| `storage` | Check that configured volumes are mounted and accessible. | Always |
-| `boot-assets` | Check the iPXE loaders, published Linux and Windows boot assets, and diskless goldens assigned to groups. | Always |
-| `tftp` | Check that the boot listener started and is running. | Always |
-| `iscsi` | Request read-only status from the local daemon. | Configured disks depend on it |
-| `dhcp` | Check that the built-in listener started and is running. | Built-in DHCP is enabled |
-| `dns` | Query the local DNS listener for a name that Broom answers locally. The probe does not contact upstream resolvers. | Optional |
-| `https` | Check that the HTTPS listener is running and its current certificate is valid. | Optional |
+## One snapshot for all monitors
 
-If PostgreSQL is unavailable but the cache still lets clients boot,
-report `database: unavailable` and return `200 degraded` as long as no other
-required check fails. If clients cannot boot from cache, the database
-failure makes the report `503 unavailable`.
+Polling a single component and polling the whole server use the same
+snapshot. This keeps results comparable when several monitors poll at once.
+The first request after expiry starts one round of probes. Concurrent callers
+share it, and a disconnected caller cannot cancel it for everyone else.
 
-Health checks only observe and report. They do not restart services or VMs,
-change DHCP state, or trigger HA failover.
+Broom caches failed rounds as well as successful ones to limit load during
+an outage. Each probe has a deadline so a stalled dependency cannot hold up
+the report indefinitely. Clients should record their own observation time
+and latency. Several quick requests can observe the same probe round.
 
-Keep diagnostic details in server logs. The public result exposes only
-component names and states. A 503 confirms that the management process
-answered. Use the report to alert on dependency failures and let the host
-supervisor handle process exits.
+## Planned changes
 
-### Planned health checks after HA integration
+If a future PostgreSQL backend can keep booting PCs from a local cache,
+a database outage should degrade the report for as long as the cache is
+sufficient. Losing the ability to boot should make the server unavailable.
 
-These rules will take effect when v2 health is connected to Broom's high
-availability (HA) implementation.
-
-| Component | Probe | Required when |
-| --- | --- | --- |
-| `cluster` | Always include this field. In Standalone, report `disabled`. In Clustering, report `ok` when all configured peers have fresh heartbeats according to the HA module. Report `unavailable` if any peer is missing or stale, or if no peers are configured. | Optional |
-| `dhcp` | Check the local UDP listener on both the serving node and the standby. A standby with a running listener reports `ok` while the primary answers requests. A stopped or failed listener reports `unavailable`. In Standalone, report `disabled` when built-in DHCP is off. | This node is expected to answer DHCP, including when a secondary takes over. |
-| `dns` | When enabled, report `ok` if Broom's own UDP and TCP listeners are running, or `unavailable` if either is down. When turned off, report `disabled`. The probe sends no DNS queries, so internet or upstream resolver outages do not affect this check. | Optional |
-
-If a standby loses contact with its peers while its local listeners and
-all required components are healthy, the endpoint returns HTTP 200 with
-`status: degraded`.
-
-```json
-{
-  "status": "degraded",
-  "components": {
-    "database": "ok",
-    "storage": "ok",
-    "boot-assets": "ok",
-    "tftp": "ok",
-    "iscsi": "ok",
-    "dhcp": "ok",
-    "dns": "ok",
-    "https": "ok",
-    "cluster": "unavailable"
-  }
-}
-```
-
-Health reads the heartbeat and listener state. The HA module handles failover.
-When this behavior ships, the OpenAPI `HealthComponents` schema and its
-response examples will include `cluster`.
+For HA, distinguish a healthy standby that leaves DHCP replies to the
+primary from a failed listener. The planned DNS check should verify both
+local listeners without depending on internet connectivity.

@@ -1,16 +1,16 @@
 openapi: 3.0.3
 info:
   title: Broom Management API
-  version: 2.0.0-draft.5
+  version: 2.0.0-draft.6
   description: |
     All v2 operations require HTTPS, including public health checks.
-    The public Health operation is available on the running management server.
+    The public Health operations are available on the running management server.
     Machines operations and API key management are design drafts.
     Enable the v2 Swagger UI with BROOM_V2_DOCS=1, restart the management
     service, and sign in to open /v2/docs.
     Existing v1 clients keep their original unversioned URLs.
     The default credential is a signed-in browser session. x-broom-access
-    describes the access policy. The health endpoint is public.
+    describes the access policy. Health checks are public.
     Clients should branch on the error code, not the human-readable message.
 servers:
   - url: /
@@ -19,18 +19,15 @@ security:
   - session: []
 tags:
   - name: Health
-    description: |
-      Read-only service checks. A 503 contains a health result, not an Error.
-      Responses are marked no-store for clients and proxies. Checks expose
-      component states and do not trigger recovery.
+    description: Public checks share a five-second snapshot.
     externalDocs:
-      url: https://broom.hainth.edu.vn/api/v2/health.html
+      url: https://api.example.com/api/v2/health.html
   - name: Machines
     description: Draft operations for managing registered machines and their configured network identity.
   - name: API Keys
     description: Draft operations for issuing, inspecting, and revoking API keys. An Owner session is required.
     externalDocs:
-      url: https://broom.hainth.edu.vn/api/v2/api-keys.html
+      url: https://api.example.com/api/v2/api-keys.html
 paths:
   /api/v2/health:
     get:
@@ -38,20 +35,42 @@ paths:
       operationId: getHealth
       summary: Check the server and its configured services
       description: |
-        Return the latest read-only report for every component. Broom keeps
-        each completed report in memory for five seconds. When the report is
-        missing or expired, concurrent requests share one bounded probe
-        round. Session cookies do not affect the result.
+        Use this public HTTPS endpoint to monitor the server as a whole.
+        All callers receive the same report. No session or API key is required.
+
+        Check the JSON `status` even on HTTP 200. A server can still boot PCs
+        while an optional service is down. For example, if only the local DNS
+        probe fails, this endpoint returns HTTP 200 with `degraded`, while
+        `GET /api/v2/health/dns` returns HTTP 503 with `unavailable`.
+
+        All health URLs share a five-second snapshot, including failures.
+        The first request after expiry refreshes all probes. Concurrent
+        callers share that round. Configuration reads have a 500 ms limit,
+        individual probes one second, and the round two seconds. A timeout
+        counts as unavailable. Invalid configuration can make an affected
+        check required. Responses set `Cache-Control: no-store`.
       x-broom-access: public
       security: []
       responses:
         '200':
-          description: The service is available, possibly in a degraded state.
+          description: All enabled checks passed (`ok`) or only optional checks failed (`degraded`).
           headers:
             Cache-Control:
               $ref: '#/components/headers/NoStore'
           content:
             application/json:
+              example:
+                status: degraded
+                components:
+                  database: ok
+                  storage: ok
+                  boot-assets: ok
+                  tftp: ok
+                  iscsi: ok
+                  dhcp: disabled
+                  dns: unavailable
+                  https: ok
+                  cluster: disabled
               schema:
                 allOf:
                   - $ref: '#/components/schemas/HealthReport'
@@ -67,6 +86,18 @@ paths:
               $ref: '#/components/headers/NoStore'
           content:
             application/json:
+              example:
+                status: unavailable
+                components:
+                  database: ok
+                  storage: unavailable
+                  boot-assets: ok
+                  tftp: ok
+                  iscsi: ok
+                  dhcp: disabled
+                  dns: ok
+                  https: ok
+                  cluster: disabled
               schema:
                 allOf:
                   - $ref: '#/components/schemas/HealthReport'
@@ -75,6 +106,150 @@ paths:
                       status:
                         type: string
                         enum: [unavailable]
+  /api/v2/health/database:
+    get:
+      tags: [Health]
+      operationId: getDatabaseHealth
+      summary: Check database access
+      description: |
+        Reads boot configuration and image metadata from SQLite. A failed or
+        timed-out read makes the overall report unavailable.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/storage:
+    get:
+      tags: [Health]
+      operationId: getStorageHealth
+      summary: Check storage volumes
+      description: |
+        Checks that the image directory and each configured volume are
+        accessible. A missing mount or unreadable directory makes the overall
+        report unavailable.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/boot-assets:
+    get:
+      tags: [Health]
+      operationId: getBootAssetsHealth
+      summary: Check boot assets
+      description: |
+        Checks iPXE loaders and the files needed by published images and
+        assigned diskless goldens. Missing or unreadable required files make
+        the overall report unavailable.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/tftp:
+    get:
+      tags: [Health]
+      operationId: getTftpHealth
+      summary: Check the TFTP listener
+      description: |
+        Checks that the local TFTP listener is running. A stopped listener
+        makes the overall report unavailable. This probe does not transfer a
+        boot file.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/iscsi:
+    get:
+      tags: [Health]
+      operationId: getIscsiHealth
+      summary: Check the iSCSI daemon
+      description: |
+        Requests the local iSCSI daemon version. A failed probe makes the
+        overall report unavailable when game disks, diskless goldens or Linux
+        images depend on it. Otherwise it degrades the report.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/dhcp:
+    get:
+      tags: [Health]
+      operationId: getDhcpHealth
+      summary: Check the DHCP listener
+      description: |
+        Checks the local DHCP listener without requesting a lease. When
+        built-in DHCP is off, the result is `disabled`. In full mode a stopped
+        listener makes the overall report unavailable.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/dns:
+    get:
+      tags: [Health]
+      operationId: getDnsHealth
+      summary: Check local DNS
+      description: |
+        Sends a UDP query that Broom answers locally without contacting an
+        upstream resolver. A failed probe degrades the overall report. With
+        DNS off, the result is `disabled`.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/https:
+    get:
+      tags: [Health]
+      operationId: getHttpsHealth
+      summary: Check the HTTPS listener and certificate
+      description: |
+        Checks the local listener, the loaded certificate’s validity dates and
+        a loopback TCP connection. A failed probe degrades the overall report.
+        With HTTPS off or no configured port, the result is `disabled`.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
+  /api/v2/health/cluster:
+    get:
+      tags: [Health]
+      operationId: getClusterHealth
+      summary: Check cluster peer heartbeats
+      description: |
+        Reports `disabled` in standalone mode. In a cluster, every configured
+        peer must have a recent heartbeat over the LAN or direct link. A
+        missing or stale peer, or an empty peer list, degrades the overall
+        report.
+      x-broom-access: public
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/ComponentAvailable'
+        '503':
+          $ref: '#/components/responses/ComponentUnavailable'
   /api/v2/machines:
     get:
       tags: [Machines]
@@ -387,15 +562,12 @@ components:
             A required unavailable component makes the report unavailable.
             An optional unavailable component makes it degraded if all required
             components are ok. Otherwise the status is ok.
-            If PostgreSQL is unavailable but cached data still lets clients
-            boot, report the database as unavailable and treat that failure
-            as degraded unless another required check fails.
         components:
           $ref: '#/components/schemas/HealthComponents'
     HealthComponents:
       type: object
       additionalProperties: false
-      required: [database, storage, boot-assets, tftp, iscsi, dhcp, dns, https]
+      required: [database, storage, boot-assets, tftp, iscsi, dhcp, dns, https, cluster]
       properties:
         database:
           $ref: '#/components/schemas/ComponentStatus'
@@ -412,6 +584,8 @@ components:
         dns:
           $ref: '#/components/schemas/ComponentStatus'
         https:
+          $ref: '#/components/schemas/ComponentStatus'
+        cluster:
           $ref: '#/components/schemas/ComponentStatus'
     MachineId:
       type: integer
@@ -642,6 +816,40 @@ components:
           type: string
           minLength: 1
   responses:
+    ComponentUnavailable:
+      description: This component is `unavailable`, even if the overall report is only `degraded`.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          example:
+            status: unavailable
+          schema:
+            type: object
+            additionalProperties: false
+            required: [status]
+            properties:
+              status:
+                type: string
+                enum: [unavailable]
+    ComponentAvailable:
+      description: The check passed (`ok`) or the component is turned off (`disabled`).
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          example:
+            status: ok
+          schema:
+            type: object
+            additionalProperties: false
+            required: [status]
+            properties:
+              status:
+                type: string
+                enum: [ok, disabled]
     InvalidRequest:
       description: Invalid request body, query or machine ID
       content:

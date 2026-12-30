@@ -35,7 +35,7 @@ raw database errors, credentials, host paths or stack traces in an error.
 
 ## Health responses
 
-HTTP 503 from `GET /api/v2/health` carries a [health result](/api/v2/health.html).
+HTTP 503 from an aggregate or individual health check carries a [health result](/api/v2/health.html).
 The server completed the check and reported a problem. HTTP 500 means
 it could not produce a result. A connection failure has no HTTP status.
 Track these outcomes separately.

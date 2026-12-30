@@ -18,8 +18,7 @@ URLs. The v1 Swagger UI is at `/api-docs`.
 Set `BROOM_V2_DOCS=1` in the management service's environment and restart it.
 Sign in to the web admin, then open `/v2/docs` on the server's HTTPS origin. The page
 loads the contract from `/v2/docs/openapi.yaml`. Both documentation URLs are
-disabled by default. The public health endpoint is available independently
-of this setting.
+disabled by default. Public health checks work with either setting.
 
 ## Designing v2
 
@@ -27,24 +26,21 @@ Edit [v2/openapi.yaml](v2/openapi.yaml) first. Keep the server URL at the
 origin root and include the full version prefix in every path and Location
 header. Use plural resource names and stable operation IDs for SDK clients.
 The OpenAPI format version is 3.0.3. The API release version lives in
-`info.version` and is currently `2.0.0-draft.5`.
+`info.version` and is currently `2.0.0-draft.6`.
 
 Document access, request constraints, success responses, errors and examples
 before changing the Rust adapter. Keep storage and shared business rules in
 the host. After release, preserve field meanings and required inputs within
 the major version. Reserve a new major version for incompatible changes.
 
-| Method | Path | Operation | Account | Success |
-| --- | --- | --- | --- | --- |
-| GET | /api/v2/health | getHealth | public | 200 or 503 with status and component results |
-| GET | /api/v2/machines | listMachines | session or key with `machines:read` | 200 with a page |
-| GET | /api/v2/machines/{id} | getMachine | session or key with `machines:read` | 200 with a Machine |
-| POST | /api/v2/machines | createMachine | owner session | 201 with a Machine and Location |
-| GET, POST | /api/v2/api-keys | listApiKeys, createApiKey | owner session | 200 with items or 201 with the new key |
-| GET, PATCH | /api/v2/api-keys/{keyId} | getApiKey, updateApiKey | owner session | 200 with metadata |
-| POST | /api/v2/api-keys/{keyId}/revoke | revokeApiKey | owner session | 204 |
+### Health documentation
 
-See [health semantics and component probes](../docs/api/v2/health.md), the [shared permissions design](../docs/api/v2/permissions.md)
+Maintain the [Health design](../docs/api/v2/health.md) by hand. Explain
+how Broom judges availability, shares probe results and separates monitoring
+from recovery. Keep probe behavior, paths, response codes and examples in
+[v2/openapi.yaml](v2/openapi.yaml), which Swagger UI reads directly.
+
+See also the [shared permissions design](../docs/api/v2/permissions.md)
 and the [API key design](../docs/api/v2/api-keys.md).
 
 ### Reading a collection

@@ -129,11 +129,44 @@ async fn reports_all_components_when_one_probe_times_out() {
     let mut components = all_ok();
     components[2].1 = observed("boot-assets", result);
     let report = Report::collect(components, false);
-    assert_eq!(report.components.len(), 8);
+    assert_eq!(report.components.len(), COMPONENTS.len());
     assert_eq!(
         report.components["boot-assets"],
         ComponentStatus::Unavailable
     );
     assert_eq!(report.components["database"], ComponentStatus::Ok);
     assert_eq!(report.http_status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn component_responses_use_their_own_state_and_only_known_paths_are_public() {
+    let mut states = all_ok();
+    states[6] = ("dns", ComponentStatus::Unavailable, false);
+    states[7] = ("https", ComponentStatus::Disabled, false);
+    let snapshot = Snapshot::new(Report::collect(states, false));
+    assert_eq!(snapshot.status, StatusCode::OK);
+    let spec = include_str!("../../../api/v2/openapi.yaml");
+    for (name, state, _) in states {
+        let path = format!("{PATH}/{name}");
+        assert!(spec.lines().any(|line| line.trim() == format!("{path}:")));
+        assert!(crate::auth::is_public(&Method::GET, &path));
+        assert!(is_request(&Method::HEAD, &path));
+        assert!(!is_request(&Method::POST, &path));
+        let response = snapshot.component_response(name);
+        assert_eq!(
+            response.status().as_u16(),
+            if name == "dns" { 503 } else { 200 }
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(response.into_body(), 128)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"status": state})
+        );
+    }
+    for suffix in ["unknown", "dns/extra", "DNS", ""] {
+        assert!(!is_request(&Method::GET, &format!("{PATH}/{suffix}")));
+    }
 }
