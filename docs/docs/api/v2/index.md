@@ -27,6 +27,10 @@ curl -i https://broom.example/api/v2/health
 curl -i http://broom.example/api/v2/health/https
 ```
 
+Read the JSON even on HTTP 200. An optional failure returns `degraded`.
+See [monitoring and recovery](/docs/api/v2/health.html#monitoring-and-recovery)
+for alert thresholds and a shell check.
+
 ## Interactive reference
 
 To enable interactive v2 documentation, set `BROOM_V2_DOCS=1` in the

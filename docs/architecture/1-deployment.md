@@ -211,6 +211,13 @@ and component results. Individual checks such as `GET /api/v2/health/dns`
 return only that component's status. Both use the same cached snapshot.
 Detailed errors stay in server logs.
 
+Monitor each server directly. A secondary keeps its DHCP listener open while
+the primary answers clients. Its DHCP check reports `ok` while waiting and
+`unavailable` if that listener stops. A missing peer degrades the cluster
+check on the remaining server (component HTTP 503, overall HTTP 200 when
+all required services work). One fresh heartbeat on either link is enough
+for that peer. This says nothing about the peer's ability to boot a PC.
+
 **Planned failover behavior.** Reading health does not trigger recovery.
 The diagram shows how the cluster could use local checks in the future.
 

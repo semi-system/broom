@@ -18,8 +18,9 @@ paths:
         The first request after expiry refreshes all probes. Concurrent
         callers share that round. Configuration reads have a 500 ms limit,
         individual probes one second, and the round two seconds. A timeout
-        counts as unavailable. Invalid configuration can make an affected
-        check required. Responses set `Cache-Control: no-store`.
+        counts as unavailable. An expired or panicking round produces an
+        unavailable report for all nine components. Invalid configuration
+        can make an affected check required. Responses set `Cache-Control: no-store`.
       responses:
         '200':
           description: All enabled checks passed (`ok`) or only optional checks failed (`degraded`).
@@ -83,7 +84,9 @@ paths:
       summary: Check database access
       description: |
         Reads boot configuration and image metadata from SQLite. A failed or
-        timed-out read makes the overall report unavailable.
+        timed-out read makes the overall report unavailable. Checks that need
+        these settings also report unavailable. TFTP, iSCSI and cluster keep
+        independent results, and HTTPS stays disabled if its port is zero.
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -157,8 +160,10 @@ paths:
       summary: Check the DHCP listener
       description: |
         Checks the local DHCP listener without requesting a lease. When
-        built-in DHCP is off, the result is `disabled`. In full mode a stopped
-        listener makes the overall report unavailable.
+        built-in DHCP is off on a standalone server or primary, the result
+        is `disabled`. A secondary listens even when configured off and
+        reports `ok` while waiting for the primary. A missing listener in
+        full mode or on a secondary makes the overall report unavailable.
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -171,9 +176,11 @@ paths:
       security: []
       summary: Check local DNS
       description: |
-        Sends a UDP query that Broom answers locally without contacting an
-        upstream resolver. A failed probe degrades the overall report. With
-        DNS off, the result is `disabled`.
+        Queries the local DNS server over UDP and TCP in parallel within
+        one second. Both must return the expected local policy response
+        (NXDOMAIN or REFUSED) without an upstream lookup. Either failure
+        degrades the overall report. DNS off returns `disabled`. An invalid
+        server IP with DNS enabled makes the overall report unavailable.
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -187,7 +194,8 @@ paths:
       summary: Check the HTTPS listener and certificate
       description: |
         Checks the local listener, the loaded certificate’s validity dates and
-        a loopback TCP connection. A failed probe degrades the overall report.
+        a loopback TCP connection. This does not verify a TLS handshake,
+        hostname or trust chain. A failed probe degrades the overall report.
         With HTTPS off or no configured port, the result is `disabled`.
       responses:
         '200':
@@ -216,7 +224,7 @@ components:
     ComponentStatus:
       type: string
       enum: [ok, unavailable, disabled]
-      description: Disabled means explicitly turned off. A failed or timed-out check is unavailable.
+      description: Disabled means off or inapplicable to the current installation. A failed or timed-out check is unavailable.
     HealthReport:
       type: object
       additionalProperties: false
