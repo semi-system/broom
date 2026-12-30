@@ -9,11 +9,13 @@ last_modified_at: 2026-12-30
 
 [All APIs](/docs/api/) | [Current v1 routes](/docs/api/v1.html)
 
+**[Browse the API reference in Scalar](/docs/api/v2/reference/)**
+
 Use HTTPS for every API v2 request, including public health checks.
 
 Health is available in the management server. V2 machine management and
 API keys are design drafts. Use [v1](/docs/api/v1.html) for machine requests
-on an installed system. The [v2 OpenAPI contract](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
+on an installed system. The [v2 OpenAPI contract](/docs/api/v2/openapi.yaml)
 covers both the health checks and the draft operations.
 
 ## Check a running server

@@ -43,7 +43,7 @@ component check when an alert should fire for a particular dependency even
 while the server remains usable. A monitor that only checks the aggregate
 HTTP status can miss a degradation.
 
-The [Health operations in OpenAPI](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
+The [Health operations in Scalar](/docs/api/v2/reference/)
 describe each probe, its impact on the report, response codes and examples.
 For the interactive reference on an installed server, see the
 [Swagger UI instructions](/docs/api/v2/).
