@@ -5,6 +5,15 @@ on:
     paths:
       - 'docs/**'
       - 'api/v2/openapi.yaml'
+      - 'api/v2/spec/**'
+      - 'api/v2/check-site.sh'
+      - '.github/workflows/pages.yml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'api/v2/openapi.yaml'
+      - 'api/v2/spec/**'
+      - 'api/v2/check-site.sh'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -12,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -21,18 +30,25 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
       - name: Stage the v2 contract in the temporary checkout
-        run: cp api/v2/openapi.yaml docs/docs/api/v2/openapi.yaml
+        run: |
+          cp -R api/v2/openapi.yaml api/v2/spec docs/docs/api/v2/
+          cd docs/docs/api/v2
+          zip -q -r openapi.zip openapi.yaml spec
       - uses: actions/jekyll-build-pages@v1
         with:
           source: ./docs
           destination: ./_site
       - name: Verify the published reference
+        run: bash api/v2/check-site.sh "file://$PWD/_site"
+      - name: Generate TypeScript types from the published download
         run: |
-          test -s _site/docs/api/v2/reference/index.html
-          test -s api/v2/openapi.yaml
-          cmp api/v2/openapi.yaml _site/docs/api/v2/openapi.yaml
+          unzip -q _site/docs/api/v2/openapi.zip -d "$RUNNER_TEMP/contract"
+          npx --yes openapi-typescript@7.13.0 "$RUNNER_TEMP/contract/openapi.yaml" -o "$RUNNER_TEMP/broom.d.ts"
+          npx --yes --package typescript@5.9.3 tsc --strict --noEmit "$RUNNER_TEMP/broom.d.ts"
       - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           path: ./_site
 

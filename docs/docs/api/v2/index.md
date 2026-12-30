@@ -14,7 +14,9 @@ last_modified_at: 2026-12-30
 Public health checks support HTTP and HTTPS. Protected requests require HTTPS
 while Broom has it enabled and listening.
 
-See the [OpenAPI contract](/docs/api/v2/openapi.yaml) for request and response schemas.
+Use the [OpenAPI entry URL](/docs/api/v2/openapi.yaml) with clients that resolve
+relative references. For offline use, [download the ZIP](/docs/api/v2/openapi.zip),
+extract it and open `openapi.yaml` alongside the `spec/` directory.
 
 ## Check a running server
 

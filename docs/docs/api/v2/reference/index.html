@@ -21,7 +21,7 @@ last_modified_at: 2026-12-30
 <body>
   <nav class="links">
     <a href="{{ '/docs/api/v2/' | relative_url }}">← Broom API v2</a>
-    <a href="{{ '/docs/api/v2/openapi.yaml' | relative_url }}" download>Download OpenAPI YAML</a>
+    <a href="{{ '/docs/api/v2/openapi.zip' | relative_url }}" download>Download OpenAPI files (ZIP)</a>
   </nav>
   <p id="error" role="alert" hidden>Could not load the API reference. Reload this page or use the OpenAPI download above.</p>
   <main id="reference"><noscript>Enable JavaScript or download the OpenAPI file above.</noscript></main>
@@ -30,10 +30,8 @@ last_modified_at: 2026-12-30
           crossorigin="anonymous"></script>
   <script>
     async function showReference() {
-      const response = await fetch('{{ "/docs/api/v2/openapi.yaml" | relative_url }}')
-      if (!response.ok) throw new Error(response.statusText)
-      Scalar.createApiReference('#reference', {
-        content: await response.text(),
+      await Scalar.createApiReference('#reference', {
+        url: '{{ "/docs/api/v2/openapi.yaml" | relative_url }}',
         layout: 'modern',
         authentication: { preferredSecurityScheme: 'apiKey' },
         // The contract uses a relative server URL for installed Broom instances.
