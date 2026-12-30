@@ -33,7 +33,7 @@ for alert thresholds and a shell check.
 
 ## Interactive reference
 
-To enable interactive v2 documentation, set `BROOM_V2_DOCS=1` in the
+To enable interactive v2 documentation, set `BROOM_API_DOCS=1` in the
 management service's environment and restart it. Sign in to the web admin
 and open `/v2/docs` on the server’s origin. The Swagger page and its YAML at
 `/v2/docs/openapi.yaml` are disabled by default and require a session when

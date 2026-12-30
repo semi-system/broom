@@ -15,7 +15,7 @@ URLs. The v1 Swagger UI is at `/api-docs`.
 
 ## View v2 in Swagger UI
 
-Set `BROOM_V2_DOCS=1` in the management service's environment and restart it.
+Set `BROOM_API_DOCS=1` in the management service's environment and restart it.
 Sign in to the web admin, then open `/v2/docs` on the server's origin. The page
 loads the contract from `/v2/docs/openapi.yaml`. Both documentation URLs are
 disabled by default. Public health checks work with either setting.

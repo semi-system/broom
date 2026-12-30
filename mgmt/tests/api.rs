@@ -14,7 +14,7 @@ fn v2_docs_when_enabled() {
             &home,
             std::path::Path::new(env!("CARGO_BIN_EXE_bootrom-mgmt")),
             &[],
-            &[("BROOM_V2_DOCS", "1")],
+            &[("BROOM_API_DOCS", "1")],
         );
         let anon = Http::new();
         assert_eq!(

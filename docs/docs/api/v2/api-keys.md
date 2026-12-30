@@ -219,7 +219,7 @@ in the same transaction. If that fails, the server rolls back and returns
 
 ### Set audit retention
 
-Set `BROOM_V2_AUDIT_RETENTION_DAYS=30` in the management service environment
+Set `BROOM_API_AUDIT_RETENTION_DAYS=30` in the management service environment
 on each relevant server and restart to keep 30 days. The default is **90 days**.
 Invalid values, including zero and negative numbers, trigger a warning and
 use the default. Cleanup runs at startup and hourly in batches. Shortening

@@ -7,7 +7,7 @@ info:
     HTTPS while Broom has it enabled and listening. Otherwise HTTP is accepted
     with the same authentication and permission checks. Use HTTPS when available.
     The public Health operations are available on the running management server.
-    Enable the v2 Swagger UI with `BROOM_V2_DOCS=1`, restart the management
+    Enable the v2 Swagger UI with `BROOM_API_DOCS=1`, restart the management
     service, and sign in to open /v2/docs.
     Existing v1 clients keep their original unversioned URLs.
     Use either `Authorization: Bearer <api-key>` or `Cookie: broom_session=<session-id>`.

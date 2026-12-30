@@ -159,7 +159,7 @@ async fn guard(
 }
 
 pub(crate) fn start_cleanup(st: SharedState) {
-    let days = std::env::var("BROOM_V2_AUDIT_RETENTION_DAYS").map_or(90, |s| retention(&s));
+    let days = std::env::var("BROOM_API_AUDIT_RETENTION_DAYS").map_or(90, |s| retention(&s));
     tokio::spawn(async move {
         loop {
             let cutoff = time::OffsetDateTime::now_utc().unix_timestamp() - days * 86400;
@@ -184,7 +184,7 @@ fn retention(value: &str) -> i64 {
         .filter(|n| *n > 0)
         .map(i64::from)
         .unwrap_or_else(|| {
-            tracing::warn!("Invalid BROOM_V2_AUDIT_RETENTION_DAYS, using 90");
+            tracing::warn!("Invalid BROOM_API_AUDIT_RETENTION_DAYS, using 90");
             90
         })
 }
