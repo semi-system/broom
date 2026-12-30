@@ -55,7 +55,9 @@ paths:
         individual probes one second, and the round two seconds. A timeout
         counts as unavailable. Invalid configuration can make an affected
         check required. Responses set `Cache-Control: no-store`.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           description: All enabled checks passed (`ok`) or only optional checks failed (`degraded`).
@@ -119,7 +121,9 @@ paths:
       description: |
         Reads boot configuration and image metadata from SQLite. A failed or
         timed-out read makes the overall report unavailable.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -134,7 +138,9 @@ paths:
         Checks that the image directory and each configured volume are
         accessible. A missing mount or unreadable directory makes the overall
         report unavailable.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -149,7 +155,9 @@ paths:
         Checks iPXE loaders and the files needed by published images and
         assigned diskless goldens. Missing or unreadable required files make
         the overall report unavailable.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -164,7 +172,9 @@ paths:
         Checks that the local TFTP listener is running. A stopped listener
         makes the overall report unavailable. This probe does not transfer a
         boot file.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -179,7 +189,9 @@ paths:
         Requests the local iSCSI daemon version. A failed probe makes the
         overall report unavailable when game disks, diskless goldens or Linux
         images depend on it. Otherwise it degrades the report.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -194,7 +206,9 @@ paths:
         Checks the local DHCP listener without requesting a lease. When
         built-in DHCP is off, the result is `disabled`. In full mode a stopped
         listener makes the overall report unavailable.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -209,7 +223,9 @@ paths:
         Sends a UDP query that Broom answers locally without contacting an
         upstream resolver. A failed probe degrades the overall report. With
         DNS off, the result is `disabled`.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -224,7 +240,9 @@ paths:
         Checks the local listener, the loaded certificate’s validity dates and
         a loopback TCP connection. A failed probe degrades the overall report.
         With HTTPS off or no configured port, the result is `disabled`.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -240,7 +258,9 @@ paths:
         peer must have a recent heartbeat over the LAN or direct link. A
         missing or stale peer, or an empty peer list, degrades the overall
         report.
+      # BEGIN GENERATED ACCESS
       security: []
+      # END GENERATED ACCESS
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'
@@ -251,7 +271,9 @@ paths:
       tags: [Machines]
       operationId: listMachines
       summary: List registered machines
+      # BEGIN GENERATED ACCESS
       x-broom-permission: machines:read
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `machines:read`
 
@@ -292,7 +314,9 @@ paths:
       tags: [Machines]
       operationId: createMachine
       summary: Register a machine
+      # BEGIN GENERATED ACCESS
       x-broom-permission: machines:create
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `machines:create`
 
@@ -338,7 +362,9 @@ paths:
       tags: [Machines]
       operationId: getMachine
       summary: Get a registered machine
+      # BEGIN GENERATED ACCESS
       x-broom-permission: machines:read
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `machines:read`
       parameters:
@@ -369,7 +395,9 @@ paths:
       tags: [API Keys]
       operationId: listApiKeys
       summary: List API keys
+      # BEGIN GENERATED ACCESS
       x-broom-permission: api-keys:read
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:read`
       responses:
@@ -389,7 +417,9 @@ paths:
       tags: [API Keys]
       operationId: createApiKey
       summary: Issue an API key
+      # BEGIN GENERATED ACCESS
       x-broom-permission: api-keys:create
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:create`
 
@@ -434,7 +464,9 @@ paths:
       tags: [API Keys]
       operationId: getApiKey
       summary: Read API key metadata
+      # BEGIN GENERATED ACCESS
       x-broom-permission: api-keys:read
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:read`
       responses:
@@ -454,7 +486,9 @@ paths:
       tags: [API Keys]
       operationId: updateApiKey
       summary: Update an active API key
+      # BEGIN GENERATED ACCESS
       x-broom-permission: api-keys:update
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:update`
 
@@ -491,7 +525,9 @@ paths:
       tags: [API Keys]
       operationId: revokeApiKey
       summary: Revoke an API key
+      # BEGIN GENERATED ACCESS
       x-broom-permission: api-keys:revoke
+      # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:revoke`
 
@@ -791,7 +827,9 @@ components:
       uniqueItems: true
       description: |
         Each key holds its own list of shared account permission IDs.
-        New permissions require explicit grants.
+        New permissions require explicit grants. The [permissions guide](https://broom.hainth.edu.vn/docs/api/v2/permissions.html#permission-catalog)
+        explains these IDs and lists mounted operations. A caller can delegate
+        only permissions it holds.
       items:
         $ref: '#/components/schemas/Permission'
       example: ['machines:read']
@@ -800,7 +838,132 @@ components:
       description: |
         A canonical resource:action ID in the shared account permission catalog.
         A caller can delegate only permissions it holds.
-      pattern: '^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$'
+      # BEGIN GENERATED PERMISSIONS
+      enum:
+        - 'api-keys:create'
+        - 'api-keys:read'
+        - 'api-keys:revoke'
+        - 'api-keys:update'
+        - 'bench:read'
+        - 'bench:request'
+        - 'bench:server'
+        - 'cluster:admin'
+        - 'cluster:read'
+        - 'cluster:update'
+        - 'config:admin'
+        - 'config:read'
+        - 'config:update'
+        - 'dhcp:read'
+        - 'dhcp:update'
+        - 'diag:batch'
+        - 'diag:cancel'
+        - 'diag:delete'
+        - 'diag:read'
+        - 'diag:start'
+        - 'diag:update'
+        - 'diskless:admin'
+        - 'diskless:create'
+        - 'diskless:delete'
+        - 'diskless:discard'
+        - 'diskless:maint'
+        - 'diskless:read'
+        - 'diskless:rebuild'
+        - 'diskless:save'
+        - 'diskless:update'
+        - 'disks:broom'
+        - 'disks:hide'
+        - 'disks:read'
+        - 'disks:update'
+        - 'dns:read'
+        - 'dns:update'
+        - 'drivers:create'
+        - 'drivers:delete'
+        - 'drivers:read'
+        - 'drivers:update'
+        - 'games:admin'
+        - 'games:create'
+        - 'games:delete'
+        - 'games:discard'
+        - 'games:read'
+        - 'games:save'
+        - 'games:set-update-machine'
+        - 'games:update'
+        - 'groups:create'
+        - 'groups:delete'
+        - 'groups:read'
+        - 'groups:update'
+        - 'hostnet:apply'
+        - 'hostnet:confirm'
+        - 'hostnet:read'
+        - 'hostnet:rollback'
+        - 'images:admin'
+        - 'images:create'
+        - 'images:dedup'
+        - 'images:delete'
+        - 'images:export'
+        - 'images:from-version'
+        - 'images:publish'
+        - 'images:read'
+        - 'images:rollback'
+        - 'images:snapshot'
+        - 'images:update'
+        - 'images:version-delete'
+        - 'logs:read'
+        - 'machines:admin'
+        - 'machines:create'
+        - 'machines:delete'
+        - 'machines:power'
+        - 'machines:read'
+        - 'machines:update'
+        - 'machines:wake'
+        - 'maintain:admin'
+        - 'notices:dismiss'
+        - 'notices:read'
+        - 'onboard:cancel'
+        - 'onboard:read'
+        - 'onboard:retry'
+        - 'onboard:start'
+        - 'packages:install'
+        - 'packages:read'
+        - 'remote:admin'
+        - 'remote:read'
+        - 'remote:rekey'
+        - 'remote:view'
+        - 'roles:create'
+        - 'roles:delete'
+        - 'roles:read'
+        - 'roles:update'
+        - 'server:read'
+        - 'tls:admin'
+        - 'tls:read'
+        - 'tls:update'
+        - 'update:apply'
+        - 'update:check'
+        - 'update:dismiss'
+        - 'update:read'
+        - 'update:update'
+        - 'users:admin'
+        - 'users:create'
+        - 'users:delete'
+        - 'users:read'
+        - 'users:update'
+        - 'versions:admin'
+        - 'versions:drop-oldest'
+        - 'versions:pin'
+        - 'versions:read'
+        - 'vm:admin'
+        - 'vm:console'
+        - 'vm:read'
+        - 'vm:start'
+        - 'vm:stop'
+        - 'vm:update'
+        - 'volumes:create'
+        - 'volumes:delete'
+        - 'volumes:format'
+        - 'volumes:move'
+        - 'volumes:read'
+        - 'volumes:update'
+      # END GENERATED PERMISSIONS
     Error:
       type: object
       required: [code, message]

@@ -79,7 +79,7 @@ async fn call(
         req = req.header("content-type", "application/json");
         Body::from(body.to_string())
     };
-    let res = routes(Fake, |permission, route| {
+    let res = routes(Fake, |_, _, permission, route| {
         route.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| async move {
                 let caller = req

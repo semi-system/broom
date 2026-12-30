@@ -11,7 +11,7 @@ use axum::{
     extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{MethodRouter, get},
 };
 use parking_lot::Mutex;
 use serde::{Serialize, de::DeserializeOwned};
@@ -37,15 +37,16 @@ const COMPONENTS: [&str; 9] = [
     "cluster",
 ];
 
-pub(crate) fn routes() -> Router<SharedState> {
-    let mut router = Router::new().route("/api/v2/health", get(get_health));
+pub(crate) fn routes(
+    mut public: impl FnMut(&str, MethodRouter<SharedState>) -> MethodRouter<SharedState>,
+) -> Router<SharedState> {
+    let mut router = Router::new().route(PATH, public(PATH, get(get_health)));
     for name in COMPONENTS {
-        router = router.route(
-            &format!("{PATH}/{name}"),
-            get(move |State(st): State<SharedState>| async move {
-                snapshot(st).await.component_response(name)
-            }),
-        );
+        let path = format!("{PATH}/{name}");
+        let route = get(move |State(st): State<SharedState>| async move {
+            snapshot(st).await.component_response(name)
+        });
+        router = router.route(&path, public(&path, route));
     }
     router
 }

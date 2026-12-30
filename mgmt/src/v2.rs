@@ -14,7 +14,7 @@ use axum::{
     http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, get, patch, post},
+    routing::{MethodFilter, MethodRouter, on},
 };
 use broom_api_v2::{CreateMachine, Error, Machine, Machines};
 
@@ -118,40 +118,51 @@ async fn guard(
 }
 
 pub(crate) fn routes(st: SharedState) -> Router<SharedState> {
-    let protect = |id: &'static str, route: MethodRouter| {
-        let p = auth::permissions::CATALOG
-            .iter()
-            .find(|e| e.id == id)
-            .expect("registered v2 permission")
-            .permission;
+    register_routes(st, |_, _, _| {})
+}
+
+fn register_routes(
+    st: SharedState,
+    mut describe: impl FnMut(&str, &Method, Access),
+) -> Router<SharedState> {
+    let permission = |id| {
+        Access::Require(
+            auth::permissions::CATALOG
+                .iter()
+                .find(|e| e.id == id)
+                .expect("registered v2 permission")
+                .permission,
+        )
+    };
+    let mut protect = |path: &str, method: &Method, id, route: MethodRouter| {
+        let access = permission(id);
+        describe(path, method, access);
+        route.layer(middleware::from_fn_with_state((st.clone(), access), guard))
+    };
+    let machines = broom_api_v2::routes(Inventory(st.clone()), &mut protect);
+    let mut keys = Router::new();
+    macro_rules! register_key {
+        ($method:ident, $path:expr, $permission:literal, $handler:ident) => {{
+            let method = Method::$method;
+            let filter = MethodFilter::try_from(method.clone()).expect("supported HTTP method");
+            let route = on(filter, keys::$handler).with_state(st.clone());
+            keys = keys.route($path, protect($path, &method, $permission, route));
+        }};
+    }
+    register_key!(GET, keys::COLLECTION, "api-keys:read", list);
+    register_key!(POST, keys::COLLECTION, "api-keys:create", issue);
+    register_key!(GET, keys::ITEM, "api-keys:read", read);
+    register_key!(PATCH, keys::ITEM, "api-keys:update", update);
+    register_key!(POST, keys::REVOKE, "api-keys:revoke", revoke);
+
+    crate::health::routes(|path, route| {
+        describe(path, &Method::GET, Access::Public);
         route.layer(middleware::from_fn_with_state(
-            (st.clone(), Access::Require(p)),
+            (st.clone(), Access::Public),
             guard,
         ))
-    };
-    let machines = broom_api_v2::routes(Inventory(st.clone()), protect);
-    let keys = Router::new()
-        .route(
-            keys::COLLECTION,
-            protect("api-keys:read", get(keys::list).with_state(st.clone())).merge(protect(
-                "api-keys:create",
-                post(keys::issue).with_state(st.clone()),
-            )),
-        )
-        .route(
-            keys::ITEM,
-            protect("api-keys:read", get(keys::read).with_state(st.clone())).merge(protect(
-                "api-keys:update",
-                patch(keys::update).with_state(st.clone()),
-            )),
-        )
-        .route(
-            keys::REVOKE,
-            protect("api-keys:revoke", post(keys::revoke).with_state(st.clone())),
-        );
-    crate::health::routes()
-        .route_layer(middleware::from_fn_with_state((st, Access::Public), guard))
-        .merge(machines.merge(keys).with_state(()))
+    })
+    .merge(machines.merge(keys).with_state(()))
 }
 
 #[derive(Clone)]
@@ -209,3 +220,7 @@ impl Machines for Inventory {
 #[cfg(test)]
 #[path = "../tests/unit/v2.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/v2_docs.rs"]
+mod docs;

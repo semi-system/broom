@@ -50,11 +50,26 @@ and the [API key design](../docs/docs/api/v2/api-keys.md).
 ### Machines and API keys
 
 Keep pagination and registration examples in the [Machines guide](../docs/docs/api/v2/machines.md).
-Use `security: []` for public operations. Other operations inherit the global
-Bearer or cookie alternatives. Bind each protected route to its catalog ID
-and declare that ID in `x-broom-permission`. Omit the extension only when
-any authenticated identity can access the operation. Key delegation is
-checked inside the database update.
+Bind each route to its access policy in Rust. The OpenAPI generator uses
+that registration to emit `security: []` for public operations and
+`x-broom-permission` wherever a permission is required. Protected
+operations inherit the global Bearer or cookie alternatives. Key delegation
+is checked inside the database update.
+
+### Update the generated V2 fields
+
+Add or remove the matching OpenAPI operation when a route changes. Keep
+its `operationId` stable and write descriptions using a YAML literal block
+(`description: |`). Then run this command from the repository root.
+
+```sh
+BROOM_UPDATE_V2_DOCS=1 cargo test --locked --manifest-path mgmt/Cargo.toml \
+  --bin bootrom-mgmt -- v2::docs::generated_v2_docs_are_current --exact
+```
+
+Commit the resulting OpenAPI and permissions guide changes together.
+To check the files without modifying them, run the same command without
+`BROOM_UPDATE_V2_DOCS=1`. The management test suite runs this check by default.
 
 ## Check a change
 

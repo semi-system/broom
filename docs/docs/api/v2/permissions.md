@@ -26,18 +26,9 @@ V2 identifies each permission as `resource:action`. The resource names the
 object being managed. The action names a capability that can be granted
 independently. The same ID has the same meaning for both credentials.
 
-| Machine permission | Scope |
-| --- | --- |
-| `machines:read` | List machines and fetch registration details. |
-| `machines:create` | Register a machine. |
-| `machines:update` | Edit registration data such as a name or IP address. |
-| `machines:delete` | Remove a registration. |
-| `machines:admin` | All machine operations, including registration and power commands. |
-| `machines:wake` | Turn on a PC using Wake-on-LAN. |
-| `machines:power` | Restart or shut down a PC, or cancel a pending power command. |
-
-An application with `["machines:read", "machines:wake"]` can find and start
-a PC. It cannot interrupt a customer by shutting down the PC. The `machines:update` grant alone only permits registration edits.
+Once wake is available, a key with `machines:read` and `machines:wake` can
+find and start a PC. Shutdown and restart require `machines:power`.
+Registration edits will use `machines:update`.
 
 [PR #51](https://github.com/semi-system/broom/pull/51#issuecomment-8184749367)
 uses the existing names `wake` and `power`. This proposal keeps those action
@@ -61,49 +52,289 @@ The remaining routes below are planned. A grant alone does not add an endpoint.
 | POST | `/api/v2/machines/{id}/shutdown` | `machines:power` |
 | POST | `/api/v2/machines/{id}/cancel` | `machines:power` |
 
-## Proposed management catalog
+## Permission catalog
 
 The standard actions are `read` (inspect), `create` (add), `update` (edit),
 `delete` (remove) and `admin` (all actions on that resource). A check succeeds
 with the requested permission or the corresponding resource's `admin`
 permission. All other actions are independent. API key source and delegation restrictions still apply.
 
-The table maps the [v1 route catalog](/docs/api/v1.html) to proposed v2 permissions.
-It describes the target design. The [access matrix](/docs/api/v2/authentication.html)
-describes operations currently specified in OpenAPI. Reserve entries with
-unresolved scope until their operations and authorization checks are defined.
+The catalog lists every grant the server recognizes. The last column shows
+operations that directly require each grant. A dash means no current V2
+operation directly requires that ID. For example, an `admin` grant can
+satisfy related operation checks through the resource's permission rules.
 
-| Resource | Purpose | Standard actions | Resource-specific actions |
-| --- | --- | --- | --- |
-| `machines` | PC registrations and power | read, create, update, delete, admin | wake, power |
-| `groups` | Groups and membership | read, create, update, delete | — |
-| `disks` | Client disk configuration | read, update | broom, hide |
-| `remote` | Agent status and interactive remote access | read, admin | view, rekey |
-| `images` | System images and snapshots | read, create, update, delete, admin | publish, snapshot, rollback, export, dedup, from-version, version-delete |
-| `diskless` | Golden images and boot environment | read, create, update, delete, admin | maint, save, discard, rebuild |
-| `games` | Game disks and update sessions | read, create, update, delete, admin | set-update-machine, save, discard |
-| `versions` | Boot versions and free-space policy | read, admin | pin, drop-oldest |
-| `drivers` | Driver packages | read, create, update, delete | — |
-| `onboard` | Hardware onboarding | read | start, cancel, retry |
-| `maintain` | Legacy maintenance administration | admin | — |
-| `vm` | Maintenance VM status and sizing | read, update, admin | start, stop, console |
-| `volumes` | Server storage | read, create, update, delete | format, move |
-| `bench` | Client and server benchmarks | read | request, server |
-| `diag` | Diagnostic runs and reports | read, update, delete | start, batch, cancel |
-| `logs` | System logs | read | — |
-| `dhcp` | DHCP settings | read, update | — |
-| `dns` | DNS settings | read, update | — |
-| `hostnet` | Host networking | read | apply, confirm, rollback |
-| `config` | System settings | read, update, admin | — |
-| `tls` | HTTPS settings and certificates | read, update, admin | — |
-| `server` | Server status | read | — |
-| `packages` | System packages | read | install |
-| `update` | Broom releases and update settings | read, update | check, apply, dismiss |
-| `notices` | System notifications | read | dismiss |
-| `cluster` | HA management, pending review against the HA implementation | read, update, admin | — |
-| `users` | Accounts | read, create, update, delete, admin | — |
-| `roles` | Account roles | read, create, update, delete | — |
-| `api-keys` | Key metadata and issuance | read, create, update | revoke |
+<!-- BEGIN GENERATED PERMISSIONS -->
+
+### `api-keys`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `api-keys:read` | View key metadata | `GET /api/v2/api-keys`, `GET /api/v2/api-keys/{keyId}` |
+| `api-keys:create` | Issue keys | `POST /api/v2/api-keys` |
+| `api-keys:update` | Edit keys | `PATCH /api/v2/api-keys/{keyId}` |
+| `api-keys:revoke` | Revoke keys | `POST /api/v2/api-keys/{keyId}/revoke` |
+
+### `bench`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `bench:read` | View benchmarks | — |
+| `bench:request` | Request or cancel a client benchmark | — |
+| `bench:server` | Run a server benchmark | — |
+
+### `cluster`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `cluster:read` | Read cluster status | — |
+| `cluster:update` | Edit cluster settings | — |
+| `cluster:admin` | Administer the cluster | — |
+
+### `config`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `config:read` | View system settings | — |
+| `config:update` | Edit system settings | — |
+| `config:admin` | Administer system settings | — |
+
+### `dhcp`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `dhcp:read` | View DHCP settings | — |
+| `dhcp:update` | Change DHCP settings | — |
+
+### `diag`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `diag:read` | View diagnostic reports | — |
+| `diag:update` | Select the diagnostic golden | — |
+| `diag:delete` | Remove diagnostic reports | — |
+| `diag:start` | Start a diagnostic run | — |
+| `diag:batch` | Schedule batch diagnostics | — |
+| `diag:cancel` | Cancel a diagnostic run | — |
+
+### `diskless`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `diskless:read` | Read diskless | — |
+| `diskless:create` | Create diskless | — |
+| `diskless:update` | Update diskless | — |
+| `diskless:delete` | Delete diskless | — |
+| `diskless:admin` | Administer diskless | — |
+| `diskless:maint` | Select a maintenance PC or retain VM changes | — |
+| `diskless:save` | Save golden changes | — |
+| `diskless:discard` | Discard golden changes | — |
+| `diskless:rebuild` | Rebuild the startup script | — |
+
+### `disks`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `disks:read` | List client disks | — |
+| `disks:update` | Edit client disk settings | — |
+| `disks:broom` | Select a client disk to wipe for Broom | — |
+| `disks:hide` | Change client disk visibility | — |
+
+### `dns`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `dns:read` | View DNS settings | — |
+| `dns:update` | Change DNS settings | — |
+
+### `drivers`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `drivers:read` | View drivers | — |
+| `drivers:create` | Add drivers | — |
+| `drivers:update` | Edit driver settings | — |
+| `drivers:delete` | Delete drivers | — |
+
+### `games`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `games:read` | Read games | — |
+| `games:create` | Create games | — |
+| `games:update` | Update games | — |
+| `games:delete` | Delete games | — |
+| `games:admin` | Administer games | — |
+| `games:set-update-machine` | Select the game disk update PC | — |
+| `games:save` | Save game disk changes | — |
+| `games:discard` | Discard game disk changes | — |
+
+### `groups`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `groups:read` | View groups and membership | — |
+| `groups:create` | Create groups | — |
+| `groups:update` | Edit groups and membership | — |
+| `groups:delete` | Delete groups | — |
+
+### `hostnet`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `hostnet:read` | View host networking | — |
+| `hostnet:apply` | Apply network changes | — |
+| `hostnet:confirm` | Confirm network changes | — |
+| `hostnet:rollback` | Roll back network changes | — |
+
+### `images`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `images:read` | Read images | — |
+| `images:create` | Create images | — |
+| `images:update` | Update images | — |
+| `images:delete` | Delete images | — |
+| `images:admin` | Administer images | — |
+| `images:publish` | Publish an image | — |
+| `images:snapshot` | Take an image snapshot | — |
+| `images:rollback` | Roll back an image | — |
+| `images:export` | Export an image | — |
+| `images:dedup` | Deduplicate images | — |
+| `images:from-version` | Create an image from a version | — |
+| `images:version-delete` | Delete an image version | — |
+
+### `logs`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `logs:read` | Read logs | — |
+
+### `machines`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `machines:read` | Read machines | `GET /api/v2/machines`, `GET /api/v2/machines/{id}` |
+| `machines:create` | Create machines | `POST /api/v2/machines` |
+| `machines:update` | Update machines | — |
+| `machines:delete` | Delete machines | — |
+| `machines:admin` | Administer machines | — |
+| `machines:wake` | Turn machines on | — |
+| `machines:power` | Restart, shut down or cancel a pending power command | — |
+
+### `maintain`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `maintain:admin` | Manage golden maintenance and hardware onboarding | — |
+
+### `notices`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `notices:read` | Read notices | — |
+| `notices:dismiss` | Dismiss notices | — |
+
+### `onboard`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `onboard:read` | View hardware onboarding status | — |
+| `onboard:start` | Start hardware onboarding | — |
+| `onboard:cancel` | Cancel hardware onboarding | — |
+| `onboard:retry` | Retry hardware onboarding | — |
+
+### `packages`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `packages:read` | List packages | — |
+| `packages:install` | Install packages | — |
+
+### `remote`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `remote:admin` | Manage remote access and agent credentials | — |
+| `remote:read` | List remote agents | — |
+| `remote:view` | View and control machine screens | — |
+| `remote:rekey` | Rotate agent credentials | — |
+
+### `roles`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `roles:read` | View account roles | — |
+| `roles:create` | Create account roles | — |
+| `roles:update` | Change account roles | — |
+| `roles:delete` | Delete account roles | — |
+
+### `server`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `server:read` | Read server status | — |
+
+### `tls`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `tls:read` | View HTTPS settings | — |
+| `tls:update` | Edit HTTPS settings | — |
+| `tls:admin` | Manage certificates | — |
+
+### `update`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `update:read` | Read update status | — |
+| `update:update` | Change update settings | — |
+| `update:check` | Check for updates | — |
+| `update:apply` | Apply updates | — |
+| `update:dismiss` | Dismiss an update | — |
+
+### `users`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `users:read` | Read users | — |
+| `users:create` | Create users | — |
+| `users:update` | Update users | — |
+| `users:delete` | Delete users | — |
+| `users:admin` | Administer users | — |
+
+### `versions`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `versions:read` | View boot versions | — |
+| `versions:admin` | Manage boot versions and the free-space policy | — |
+| `versions:pin` | Choose a group's boot version | — |
+| `versions:drop-oldest` | Delete the oldest boot version | — |
+
+### `vm`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `vm:admin` | Manage maintenance VMs and sizing | — |
+| `vm:read` | View maintenance VM status | — |
+| `vm:update` | Change maintenance VM sizing | — |
+| `vm:start` | Start a maintenance VM | — |
+| `vm:stop` | Stop a maintenance VM | — |
+| `vm:console` | Use the maintenance VM console | — |
+
+### `volumes`
+
+| Grant | Description | V2 operations requiring this grant |
+| --- | --- | --- |
+| `volumes:read` | View server storage | — |
+| `volumes:create` | Add a volume | — |
+| `volumes:update` | Edit volume settings | — |
+| `volumes:delete` | Remove a volume | — |
+| `volumes:format` | Format a volume | — |
+| `volumes:move` | Move stored data | — |
+
+<!-- END GENERATED PERMISSIONS -->
 
 The proposed `games:set-update-machine` covers the narrow v1 operation at
 `/api/games/update`. This preserves the ability to select an update PC

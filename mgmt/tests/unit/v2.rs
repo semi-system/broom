@@ -6,7 +6,7 @@ use axum::{
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-fn state() -> crate::SharedState {
+pub(super) fn state() -> crate::SharedState {
     database(":memory:")
 }
 fn database(path: &str) -> crate::SharedState {

@@ -5,9 +5,9 @@ use axum::{
         Path, Query, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
     },
-    http::{StatusCode, header},
+    http::{Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, get, post},
+    routing::{MethodFilter, MethodRouter, on},
 };
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
@@ -87,23 +87,25 @@ pub trait Machines: Clone + Send + Sync + 'static {
     fn create(&self, input: CreateMachine) -> impl Future<Output = Result<Machine, Error>> + Send;
 }
 
-/// The host binds the required permission before a route can be mounted.
+/// Register each method, path and required permission together. The host uses
+/// the same registration to install its guard and describe the operation.
 pub fn routes<S: Machines>(
     service: S,
-    protect: impl Fn(&'static str, MethodRouter) -> MethodRouter,
+    mut protect: impl FnMut(&str, &Method, &'static str, MethodRouter) -> MethodRouter,
 ) -> Router {
-    Router::new()
-        .route(
-            "/api/v2/machines",
-            protect("machines:read", get(list::<S>).with_state(service.clone())).merge(protect(
-                "machines:create",
-                post(create::<S>).with_state(service.clone()),
-            )),
-        )
-        .route(
-            "/api/v2/machines/{id}",
-            protect("machines:read", get(find::<S>).with_state(service)),
-        )
+    let mut router = Router::new();
+    macro_rules! register {
+        ($method:ident, $path:literal, $permission:literal, $handler:ident) => {{
+            let method = Method::$method;
+            let filter = MethodFilter::try_from(method.clone()).expect("supported HTTP method");
+            let route = on(filter, $handler::<S>).with_state(service.clone());
+            router = router.route($path, protect($path, &method, $permission, route));
+        }};
+    }
+    register!(GET, "/api/v2/machines", "machines:read", list);
+    register!(POST, "/api/v2/machines", "machines:create", create);
+    register!(GET, "/api/v2/machines/{id}", "machines:read", find);
+    router
 }
 
 async fn list<S: Machines>(
