@@ -17,6 +17,7 @@ const KEYS: [(Kind, &[&str]); 3] = [
         Kind::Shared,
         &[
             "users",
+            "v2_api_keys",
             "roles",
             "groups",
             "new_machines_group",
@@ -81,6 +82,7 @@ const KEYS: [(Kind, &[&str]); 3] = [
     (
         Kind::Server,
         &[
+            "v2_key_usage:",
             // Which cluster this server is in, and as whom.
             "cluster",
             "dhcp_server_ip",

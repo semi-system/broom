@@ -1,14 +1,13 @@
-//! Unmounted transport for api/v2/openapi.yaml. No listener or database dependency.
+//! Transport for api/v2/openapi.yaml. No listener or database dependency.
 use axum::{
     Json, Router,
     extract::{
-        Path, Query, Request, State,
+        Path, Query, State,
         rejection::{JsonRejection, PathRejection, QueryRejection},
     },
-    http::{Method, StatusCode, header},
-    middleware::{self, Next},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{MethodRouter, get, post},
 };
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
@@ -88,30 +87,23 @@ pub trait Machines: Clone + Send + Sync + 'static {
     fn create(&self, input: CreateMachine) -> impl Future<Output = Result<Machine, Error>> + Send;
 }
 
-/// Only a trusted host middleware may insert this extension after session verification.
-#[derive(Clone, Copy)]
-pub enum Account {
-    Member,
-    Owner,
-}
-
-async fn authorize(request: Request, next: Next) -> Result<Response, Error> {
-    let account = request
-        .extensions()
-        .get::<Account>()
-        .ok_or(Error::Unauthorized)?;
-    if request.method() == Method::POST && !matches!(account, Account::Owner) {
-        return Err(Error::Forbidden);
-    }
-    Ok(next.run(request).await)
-}
-
-pub fn routes<S: Machines>(service: S) -> Router {
+/// The host binds the required permission before a route can be mounted.
+pub fn routes<S: Machines>(
+    service: S,
+    protect: impl Fn(&'static str, MethodRouter) -> MethodRouter,
+) -> Router {
     Router::new()
-        .route("/api/v2/machines", get(list::<S>).post(create::<S>))
-        .route("/api/v2/machines/{id}", get(find::<S>))
-        .route_layer(middleware::from_fn(authorize))
-        .with_state(service)
+        .route(
+            "/api/v2/machines",
+            protect("machines:read", get(list::<S>).with_state(service.clone())).merge(protect(
+                "machines:create",
+                post(create::<S>).with_state(service.clone()),
+            )),
+        )
+        .route(
+            "/api/v2/machines/{id}",
+            protect("machines:read", get(find::<S>).with_state(service)),
+        )
 }
 
 async fn list<S: Machines>(
@@ -162,6 +154,7 @@ async fn create<S: Machines>(
 #[serde(rename_all = "snake_case")]
 pub enum Error {
     InvalidRequest,
+    HttpsRequired,
     Unauthorized,
     Forbidden,
     NotFound,
@@ -181,24 +174,32 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         use StatusCode as S;
         let (status, message) = match self {
-            Self::InvalidRequest => (S::BAD_REQUEST, "Invalid request body, query or machine ID"),
-            Self::Unauthorized => (S::UNAUTHORIZED, "Sign in required"),
-            Self::Forbidden => (S::FORBIDDEN, "Owner account required"),
-            Self::NotFound => (S::NOT_FOUND, "Machine not found"),
-            Self::Conflict => (S::CONFLICT, "MAC, hostname or IP already in use"),
+            Self::InvalidRequest => (S::BAD_REQUEST, "Invalid request body, query or ID"),
+            Self::HttpsRequired => (S::FORBIDDEN, "HTTPS required"),
+            Self::Unauthorized => (S::UNAUTHORIZED, "Valid credentials required"),
+            Self::Forbidden => (S::FORBIDDEN, "Access denied"),
+            Self::NotFound => (S::NOT_FOUND, "Resource not found"),
+            Self::Conflict => (S::CONFLICT, "Resource conflict"),
             Self::TooLarge => (S::PAYLOAD_TOO_LARGE, "Request body exceeds 2 MiB"),
             Self::UnsupportedMediaType => {
                 (S::UNSUPPORTED_MEDIA_TYPE, "Expected a JSON content type")
             }
             Self::InternalError => (S::INTERNAL_SERVER_ERROR, "Internal server error"),
         };
-        (
+        let mut response = (
             status,
             Json(ErrorBody {
                 code: self,
                 message,
             }),
         )
-            .into_response()
+            .into_response();
+        if status == S::UNAUTHORIZED {
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                header::HeaderValue::from_static("Bearer"),
+            );
+        }
+        response
     }
 }

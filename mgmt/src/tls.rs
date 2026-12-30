@@ -618,7 +618,7 @@ pub(crate) fn plain_http(
 
 /// HTTP side (:80): while HTTPS is up and on, admin pages → https://, admin API → 403.
 pub async fn http_side(State(st): State<SharedState>, req: Request<Body>, next: Next) -> Response {
-    if crate::health::is_request(req.method(), req.uri().path())
+    if req.extensions().get::<crate::v2::Https>().is_some()
         || !LISTENING.load(Ordering::Relaxed)
         || !enabled(&st)
     {

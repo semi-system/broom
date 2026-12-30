@@ -9,7 +9,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::State,
-    http::{Method, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -36,15 +36,6 @@ const COMPONENTS: [&str; 9] = [
     "https",
     "cluster",
 ];
-
-pub(crate) fn is_request(method: &Method, path: &str) -> bool {
-    matches!(*method, Method::GET | Method::HEAD)
-        && (path == PATH
-            || path
-                .strip_prefix(PATH)
-                .and_then(|suffix| suffix.strip_prefix('/'))
-                .is_some_and(|name| COMPONENTS.contains(&name)))
-}
 
 pub(crate) fn routes() -> Router<SharedState> {
     let mut router = Router::new().route("/api/v2/health", get(get_health));

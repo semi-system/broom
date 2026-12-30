@@ -79,7 +79,7 @@ impl<'de> Deserialize<'de> for Role {
     }
 }
 
-// V2 management routes will consume this model as they move into the server.
+// Shared by V2 sessions and API keys. V1 still uses the legacy role format.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod permissions;
 use permissions::{
@@ -564,9 +564,6 @@ pub(crate) fn still_allowed(w: Option<&Who>, need: &Need) -> bool {
 /// Paths reachable without a session: boot/client endpoints + the login API + the static shell (HTML only, no data).
 pub(crate) fn is_public(method: &axum::http::Method, path: &str) -> bool {
     use axum::http::Method;
-    if crate::health::is_request(method, path) {
-        return true;
-    }
     const OPEN: &[&str] = &[
         "/boot.ipxe",
         "/route.ipxe",
@@ -647,7 +644,7 @@ pub(crate) fn is_public(method: &axum::http::Method, path: &str) -> bool {
 /// request always carries the attacker's domain name, so any IP literal is fine (the server IP, a second NIC, after
 /// an IP change), plus localhost and this machine's own hostname (read once: a new hostname counts after a restart).
 /// Port is ignored.
-fn host_ok(req: &Request<Body>) -> bool {
+pub(crate) fn host_ok(req: &Request<Body>) -> bool {
     static OWN: LazyLock<String> = LazyLock::new(|| {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .unwrap_or_default()

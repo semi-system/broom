@@ -2,10 +2,15 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request},
 };
-use broom_api_v2::{Account, CreateMachine, Error, Machine, Machines, routes};
+use broom_api_v2::{CreateMachine, Error, Machine, Machines, routes};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[derive(Clone, Copy)]
+enum Account {
+    Owner,
+    Member,
+}
 #[derive(Clone)]
 struct Fake;
 
@@ -74,7 +79,23 @@ async fn call(
         req = req.header("content-type", "application/json");
         Body::from(body.to_string())
     };
-    let res = routes(Fake).oneshot(req.body(body).unwrap()).await.unwrap();
+    let res = routes(Fake, |permission, route| {
+        route.layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let caller = req
+                    .extensions()
+                    .get::<Account>()
+                    .ok_or(Error::Unauthorized)?;
+                if matches!(caller, Account::Member) && permission != "machines:read" {
+                    return Err(Error::Forbidden);
+                }
+                Ok(next.run(req).await)
+            },
+        ))
+    })
+    .oneshot(req.body(body).unwrap())
+    .await
+    .unwrap();
     assert_eq!(res.status().as_u16(), status, "{method} {uri}");
     assert_eq!(res.headers()["content-type"], "application/json");
     let (parts, body) = res.into_parts();
@@ -163,11 +184,11 @@ fn version_and_access_match_the_draft() {
             .all(|p| p.starts_with("/api/v2/"))
     );
     for (path, method, access) in [
-        (COLLECTION, "get", "any"),
-        (ITEM, "get", "any"),
-        (COLLECTION, "post", "owner"),
+        (COLLECTION, "get", "machines:read"),
+        (ITEM, "get", "machines:read"),
+        (COLLECTION, "post", "machines:create"),
     ] {
-        assert_eq!(doc["paths"][path][method]["x-broom-access"], access);
+        assert_eq!(doc["paths"][path][method]["x-broom-permission"], access);
     }
 }
 
@@ -181,7 +202,7 @@ fn aggregate_and_component_health_are_public() {
 
     let summary = &doc["paths"]["/api/v2/health"]["get"];
     assert_eq!(summary["security"], json!([]));
-    assert_eq!(summary["x-broom-access"], "public");
+    assert!(summary.get("x-broom-permission").is_none());
 
     let names = doc["components"]["schemas"]["HealthComponents"]["required"]
         .as_array()
@@ -191,7 +212,7 @@ fn aggregate_and_component_health_are_public() {
         let path = format!("/api/v2/health/{}", name.as_str().unwrap());
         let get = &doc["paths"][&path]["get"];
         assert_eq!(get["security"], json!([]), "{path}");
-        assert_eq!(get["x-broom-access"], "public");
+        assert!(get.get("x-broom-permission").is_none());
         for code in ["200", "503"] {
             assert!(get["responses"][code]["$ref"].is_string(), "{path} {code}");
         }
@@ -203,7 +224,7 @@ fn aggregate_and_component_health_are_public() {
 }
 
 #[test]
-fn api_key_management_requires_an_owner_session() {
+fn api_key_management_requires_specific_grants() {
     let doc = contract();
     for (suffix, methods) in [
         ("api-keys", &["get", "post"][..]),
@@ -213,12 +234,16 @@ fn api_key_management_requires_an_owner_session() {
         let path = format!("/api/v2/{suffix}");
         for &method in methods {
             let operation = &doc["paths"][&path][method];
+            let action = match method {
+                "get" => "read",
+                "patch" => "update",
+                "post" if suffix.ends_with("revoke") => "revoke",
+                _ => "create",
+            };
             assert_eq!(
-                operation["security"],
-                json!([{"session": []}]),
-                "{method} {path}"
+                operation["x-broom-permission"],
+                format!("api-keys:{action}")
             );
-            assert_eq!(operation["x-broom-access"], "owner", "{method} {path}");
         }
     }
     let schemas = &doc["components"]["schemas"];
@@ -250,49 +275,30 @@ fn api_key_management_requires_an_owner_session() {
 }
 
 #[test]
-fn only_machine_reads_accept_api_keys_in_the_draft() {
+fn protected_routes_inherit_both_credentials() {
     let doc = contract();
-    assert_eq!(doc["security"], json!([{"session": []}]));
+    assert_eq!(doc["security"], json!([{"apiKey":[]},{"session": []}]));
     let key_scheme = &doc["components"]["securitySchemes"]["apiKey"];
     assert_eq!(key_scheme["type"], "http");
     assert_eq!(key_scheme["scheme"], "bearer");
     assert_eq!(key_scheme["bearerFormat"], "broom_v2");
     for (path, item) in doc["paths"].as_object().unwrap() {
         for (method, operation) in item.as_object().unwrap() {
-            let accepts_key = operation["security"]
-                .as_array()
-                .is_some_and(|alternatives| {
-                    alternatives
-                        .iter()
-                        .any(|scheme| scheme.get("apiKey").is_some())
-                });
-            assert_eq!(
-                accepts_key,
-                method == "get" && matches!(path.as_str(), COLLECTION | ITEM),
-                "{method} {path}"
-            );
+            if method == "parameters" {
+                continue;
+            }
+            assert!(operation.get("x-broom-access").is_none());
+            if !path.starts_with("/api/v2/health") {
+                assert!(operation.get("security").is_none(), "{method} {path}");
+                assert!(operation["x-broom-permission"].is_string());
+            }
         }
-    }
-    for path in [COLLECTION, ITEM] {
-        assert_eq!(
-            doc["paths"][path]["get"]["security"],
-            json!([{"session": []}, {"apiKey": []}])
-        );
-        assert!(
-            doc["paths"][path]["get"]["description"]
-                .as_str()
-                .unwrap()
-                .contains("machines:read")
-        );
     }
     assert_eq!(
         doc["components"]["schemas"]["ApiKeyGrants"]["items"]["$ref"],
         "#/components/schemas/Permission"
     );
-    assert_eq!(
-        doc["components"]["schemas"]["Permission"]["enum"],
-        json!(["machines:read"])
-    );
+    assert_eq!(doc["components"]["schemas"]["Permission"]["type"], "string");
 }
 
 #[tokio::test]

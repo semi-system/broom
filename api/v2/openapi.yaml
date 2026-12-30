@@ -1,21 +1,22 @@
 openapi: 3.0.3
 info:
   title: Broom Management API
-  version: 2.0.0-draft.6
+  version: 2.0.0-draft.7
   description: |
     Public health checks support HTTP and HTTPS. All other v2 operations require HTTPS.
     The public Health operations are available on the running management server.
-    Machines operations and API key management are design drafts.
     Enable the v2 Swagger UI with BROOM_V2_DOCS=1, restart the management
     service, and sign in to open /v2/docs.
     Existing v1 clients keep their original unversioned URLs.
-    The default credential is a signed-in browser session. x-broom-access
-    describes the access policy. Health checks are public.
+    Use either `Authorization: Bearer <api-key>` or `Cookie: broom_session=<session-id>`.
+    Bearer takes precedence. An invalid Bearer never falls back to a session.
+    Each protected operation declares its required permission in x-broom-permission.
     Clients should branch on the error code, not the human-readable message.
 servers:
   - url: /
     description: Broom server origin (HTTPS required except for health checks)
 security:
+  - apiKey: []
   - session: []
 tags:
   - name: Health
@@ -25,9 +26,12 @@ tags:
     externalDocs:
       url: https://broom.hainth.edu.vn/docs/api/v2/health.html
   - name: Machines
-    description: Draft operations for managing registered machines and their configured network identity.
+    description: Operations for managing registered machines and their configured network identity.
   - name: API Keys
-    description: Draft operations for issuing, inspecting, and revoking API keys. An Owner session is required.
+    description: |
+      A key can manage itself and its descendants only. Issuance and updates
+      cannot exceed the caller's permissions, source networks or lifetime.
+      Revocation and expiry also invalidate descendants.
     externalDocs:
       url: https://broom.hainth.edu.vn/docs/api/v2/api-keys.html
 paths:
@@ -51,7 +55,6 @@ paths:
         individual probes one second, and the round two seconds. A timeout
         counts as unavailable. Invalid configuration can make an affected
         check required. Responses set `Cache-Control: no-store`.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -116,7 +119,6 @@ paths:
       description: |
         Reads boot configuration and image metadata from SQLite. A failed or
         timed-out read makes the overall report unavailable.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -132,7 +134,6 @@ paths:
         Checks that the image directory and each configured volume are
         accessible. A missing mount or unreadable directory makes the overall
         report unavailable.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -148,7 +149,6 @@ paths:
         Checks iPXE loaders and the files needed by published images and
         assigned diskless goldens. Missing or unreadable required files make
         the overall report unavailable.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -164,7 +164,6 @@ paths:
         Checks that the local TFTP listener is running. A stopped listener
         makes the overall report unavailable. This probe does not transfer a
         boot file.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -180,7 +179,6 @@ paths:
         Requests the local iSCSI daemon version. A failed probe makes the
         overall report unavailable when game disks, diskless goldens or Linux
         images depend on it. Otherwise it degrades the report.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -196,7 +194,6 @@ paths:
         Checks the local DHCP listener without requesting a lease. When
         built-in DHCP is off, the result is `disabled`. In full mode a stopped
         listener makes the overall report unavailable.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -212,7 +209,6 @@ paths:
         Sends a UDP query that Broom answers locally without contacting an
         upstream resolver. A failed probe degrades the overall report. With
         DNS off, the result is `disabled`.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -228,7 +224,6 @@ paths:
         Checks the local listener, the loaded certificate’s validity dates and
         a loopback TCP connection. A failed probe degrades the overall report.
         With HTTPS off or no configured port, the result is `disabled`.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -245,7 +240,6 @@ paths:
         peer must have a recent heartbeat over the LAN or direct link. A
         missing or stale peer, or an empty peer list, degrades the overall
         report.
-      x-broom-access: public
       security: []
       responses:
         '200':
@@ -257,17 +251,14 @@ paths:
       tags: [Machines]
       operationId: listMachines
       summary: List registered machines
+      x-broom-permission: machines:read
       description: |
+        **Required permission:** `machines:read`
+
         Results are ordered by increasing ID. Omit after on the first request.
         Pass nextAfter as after on the next request until nextAfter is null.
         Each page reads the current inventory. Changes between requests may
-        affect later pages. An API key requires machines:read and must allow
-        the request's source IP. Invalid Bearer credentials do not fall back
-        to a browser session.
-      x-broom-access: any
-      security:
-        - session: []
-        - apiKey: []
+        affect later pages.
       parameters:
         - name: after
           in: query
@@ -292,20 +283,22 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
-          $ref: '#/components/responses/ApiKeyUnauthorized'
+          $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/ApiKeyForbidden'
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
     post:
       tags: [Machines]
       operationId: createMachine
       summary: Register a machine
+      x-broom-permission: machines:create
       description: |
+        **Required permission:** `machines:create`
+
         Omit ip and hostname or send null to leave them unassigned.
         The MAC, assigned IP and hostname must be unique. An address
         leased to a different machine also causes a conflict.
-      x-broom-access: owner
       requestBody:
         required: true
         content:
@@ -345,13 +338,9 @@ paths:
       tags: [Machines]
       operationId: getMachine
       summary: Get a registered machine
+      x-broom-permission: machines:read
       description: |
-        An API key requires machines:read and must allow the request's source
-        IP. Invalid Bearer credentials do not fall back to a browser session.
-      x-broom-access: any
-      security:
-        - session: []
-        - apiKey: []
+        **Required permission:** `machines:read`
       parameters:
         - name: id
           in: path
@@ -368,9 +357,9 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
-          $ref: '#/components/responses/ApiKeyUnauthorized'
+          $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/ApiKeyForbidden'
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -380,9 +369,9 @@ paths:
       tags: [API Keys]
       operationId: listApiKeys
       summary: List API keys
-      x-broom-access: owner
-      security:
-        - session: []
+      x-broom-permission: api-keys:read
+      description: |
+        **Required permission:** `api-keys:read`
       responses:
         '200':
           description: API key metadata, including expired and revoked keys.
@@ -400,12 +389,12 @@ paths:
       tags: [API Keys]
       operationId: createApiKey
       summary: Issue an API key
+      x-broom-permission: api-keys:create
       description: |
+        **Required permission:** `api-keys:create`
+
         Omitted grants default to an empty list. The response includes the
         full key once. Copy it before closing the response.
-      x-broom-access: owner
-      security:
-        - session: []
       requestBody:
         required: true
         content:
@@ -445,9 +434,9 @@ paths:
       tags: [API Keys]
       operationId: getApiKey
       summary: Read API key metadata
-      x-broom-access: owner
-      security:
-        - session: []
+      x-broom-permission: api-keys:read
+      description: |
+        **Required permission:** `api-keys:read`
       responses:
         '200':
           $ref: '#/components/responses/ApiKeyMetadata'
@@ -465,13 +454,13 @@ paths:
       tags: [API Keys]
       operationId: updateApiKey
       summary: Update an active API key
+      x-broom-permission: api-keys:update
       description: |
+        **Required permission:** `api-keys:update`
+
         Omitted fields keep their value. An explicit null expiry removes the
         expiry date. Supplied CIDRs or grants replace the corresponding list.
         Send grants: [] to clear all permissions.
-      x-broom-access: owner
-      security:
-        - session: []
       requestBody:
         required: true
         content:
@@ -502,10 +491,11 @@ paths:
       tags: [API Keys]
       operationId: revokeApiKey
       summary: Revoke an API key
-      description: Subsequent authorization checks reject the key. Its metadata stays available.
-      x-broom-access: owner
-      security:
-        - session: []
+      x-broom-permission: api-keys:revoke
+      description: |
+        **Required permission:** `api-keys:revoke`
+
+        Subsequent authorization checks reject the key. Its metadata stays available.
       responses:
         '204':
           description: Key revoked or already revoked.
@@ -712,7 +702,11 @@ components:
           format: date-time
         createdBy:
           type: string
-          description: Name of the Owner account that issued the key.
+          description: Issuing account name or api-key followed by a colon and the issuing key ID.
+        parentKeyId:
+          type: string
+          nullable: true
+          description: Issuing key ID, or null for an account.
         revokedAt:
           type: string
           format: date-time
@@ -804,16 +798,16 @@ components:
     Permission:
       type: string
       description: |
-        The subset of resource:action permissions eligible for API keys
-        in this draft. Power commands are planned in the design guide.
-      enum: ['machines:read']
+        A canonical resource:action ID in the shared account permission catalog.
+        A caller can delegate only permissions it holds.
+      pattern: '^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$'
     Error:
       type: object
       required: [code, message]
       properties:
         code:
           type: string
-          enum: [invalid_request, unauthorized, forbidden, not_found, conflict, too_large, unsupported_media_type, internal_error]
+          enum: [invalid_request, unauthorized, https_required, forbidden, not_found, conflict, too_large, unsupported_media_type, internal_error]
         message:
           type: string
           minLength: 1
@@ -862,23 +856,29 @@ components:
             code: invalid_request
             message: Invalid request body, query or machine ID
     Unauthorized:
-      description: Sign in required
+      description: Valid session or API key required
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            example: Bearer
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
             code: unauthorized
-            message: Sign in required
+            message: Valid session or API key required
     Forbidden:
-      description: Owner account required
+      description: Use HTTPS (https_required) and check permissions and source networks (forbidden).
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
             code: forbidden
-            message: Owner account required
+            message: Access denied
     NotFound:
       description: Machine not found
       content:
@@ -939,30 +939,6 @@ components:
           example:
             code: invalid_request
             message: Provide at least one valid source CIDR
-    ApiKeyUnauthorized:
-      description: Valid session or API key required. Expired or revoked keys are invalid.
-      headers:
-        WWW-Authenticate:
-          required: true
-          schema:
-            type: string
-            example: Bearer
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            code: unauthorized
-            message: Valid credentials required
-    ApiKeyForbidden:
-      description: The API key lacks the required grant or its source IP is outside the allowed CIDRs.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            code: forbidden
-            message: Access denied
     ApiKeyResourceNotFound:
       description: The requested key does not exist.
       content:

@@ -75,6 +75,7 @@ mod tftp;
 mod tls;
 mod update;
 mod users;
+mod v2;
 mod versions;
 mod vhdx;
 mod vmdk;
@@ -731,7 +732,6 @@ async fn main() {
         .merge(openapi::routes()) // the API as an OpenAPI document
         .merge(apidocs::routes()) // the same, as a page (Swagger UI)
         .merge(apidocs::v2_routes(v2_docs))
-        .merge(health::routes())
         // Serve boot assets over HTTP (kernel/initrd much faster than TFTP).
         // /tftp/... -> <home>/tftp/... (e.g. http://SERVER/tftp/broom-stage/vmlinuz); a Windows golden set to RAM
         // from its RAM copy.
@@ -742,11 +742,16 @@ async fn main() {
             "/tftp",
             ServeDir::new(tftp_dir()).with_buf_chunk_size(1 << 20),
         )
-        // Guard EVERYTHING: Host check + a session for non-public routes (auth.rs::is_public lists the open ones).
+        // V1 and boot routes keep their own session and transport policies. V2 installs its guard separately.
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::guard,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            tls::http_side,
+        ))
+        .merge(v2::routes(state.clone()))
         .layer(axum::middleware::from_fn(auth::security_headers)) // outermost: also on the guard's redirects / 401s
         .with_state(state.clone());
 
@@ -765,6 +770,7 @@ async fn main() {
                 tls::note_upgrade(&state);
                 let https = app
                     .clone()
+                    .layer(axum::Extension(v2::Https))
                     .layer(axum::middleware::from_fn(tls::secure_cookies));
                 info!(
                     "web admin on https://{}:{https_port}",
@@ -789,7 +795,6 @@ async fn main() {
             Err(e) => warn!("https: off ({e}) — the web admin stays on http://"),
         }
     }
-    let app = app.layer(axum::middleware::from_fn_with_state(state, tls::http_side));
 
     info!("bootrom-mgmt {VERSION} serving on http://{addr}");
     // ConnectInfo: /api/license and /api/booted identify the machine by the peer IP (license.rs).
