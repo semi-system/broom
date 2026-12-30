@@ -100,11 +100,11 @@ async fn dropping_the_first_request_does_not_cancel_the_round() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_timed_out_blocking_probe_keeps_its_slot_until_it_stops() {
+async fn a_timed_out_configuration_read_keeps_its_slot_until_it_stops() {
     let probe = BlockingProbe::default();
     let (started, running) = oneshot::channel();
     let (release, held) = std::sync::mpsc::channel();
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let deadline = Instant::now() + CONFIG_TIMEOUT;
     let round = probe.run(deadline, move || {
         let _ = started.send(());
         let _ = held.recv();
@@ -115,9 +115,9 @@ async fn a_timed_out_blocking_probe_keeps_its_slot_until_it_stops() {
         _ = &mut round => panic!("probe finished before its timeout"),
         started = running => started.unwrap(),
     }
-    advance(PROBE_TIMEOUT).await;
+    advance(CONFIG_TIMEOUT).await;
     assert_eq!(round.await.unwrap_err(), "probe deadline exceeded");
-    let result = probe.run(Instant::now() + PROBE_TIMEOUT, || Ok(())).await;
+    let result = probe.run(Instant::now() + CONFIG_TIMEOUT, || Ok(())).await;
     assert_eq!(result.unwrap_err(), "previous probe is still running");
     release.send(()).unwrap();
     let permit = probe.0.acquire().await.unwrap();

@@ -1167,7 +1167,12 @@ fn public_health(h: &Http, report: &serde_json::Value) {
         for method in ["GET", "HEAD"] {
             for headers in [&[][..], &[("Authorization", "Bearer invalid")][..]] {
                 let r = h.request(method, &path, headers, b"");
-                assert_eq!(r.status, 200, "{method} {path}");
+                let expected = if body["status"] == "unavailable" {
+                    503
+                } else {
+                    200
+                };
+                assert_eq!(r.status, expected, "{method} {path}");
                 assert_eq!(r.header("cache-control"), Some("no-store"));
                 assert_eq!(r.header("content-type"), Some("application/json"));
                 if method == "HEAD" {
@@ -1197,6 +1202,33 @@ fn health_transports() {
         );
         public_health(&http, &report);
         public_health(&tls, &report);
+
+        // Break a read in the sandbox database without stopping the HTTP
+        // listeners. Independent checks must survive the failed settings read.
+        let db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        db.execute_batch("ALTER TABLE images RENAME TO missing_images")
+            .unwrap();
+        let failed = await_health(
+            &http,
+            "unavailable",
+            &[
+                ("database", "unavailable"),
+                ("storage", "unavailable"),
+                ("boot-assets", "unavailable"),
+                ("dhcp", "unavailable"),
+                ("dns", "unavailable"),
+                ("https", "unavailable"),
+                ("tftp", "ok"),
+                ("iscsi", "ok"),
+                ("cluster", "disabled"),
+            ],
+        );
+        public_health(&http, &failed);
+        public_health(&tls, &failed);
+        db.execute_batch("ALTER TABLE missing_images RENAME TO images")
+            .unwrap();
+        assert_eq!(await_health(&tls, "ok", &[("database", "ok")]), report);
     });
 }
 
