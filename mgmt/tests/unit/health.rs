@@ -279,6 +279,23 @@ fn health_storage_and_boot_files_recover_independently() {
 }
 
 #[test]
+fn health_iscsi_status_follows_configured_dependencies() {
+    use ComponentStatus::{Disabled, Ok as Healthy, Unavailable};
+    for probe in [Ok(()), Err("socket missing".to_owned())] {
+        assert_eq!(iscsi_status(Ok(false), probe.clone()), (Disabled, false));
+        assert_eq!(
+            iscsi_status(Err("invalid configuration".into()), probe),
+            (Unavailable, true)
+        );
+    }
+    assert_eq!(iscsi_status(Ok(true), Ok(())), (Healthy, true));
+    assert_eq!(
+        iscsi_status(Ok(true), Err("socket missing".into())),
+        (Unavailable, true)
+    );
+}
+
+#[test]
 fn health_iscsi_dependencies_and_invalid_configuration() {
     let mut config = settings();
     for (key, value) in [

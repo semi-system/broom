@@ -144,9 +144,10 @@ paths:
       security: []
       summary: Check the iSCSI daemon
       description: |
-        Requests the local iSCSI daemon version. A failed probe makes the
-        overall report unavailable when game disks, diskless goldens or Linux
-        images depend on it. Otherwise it degrades the report.
+        Reports disabled when no game disks, diskless goldens or published
+        Linux images depend on iSCSI, even if the daemon is unreachable.
+        When required, a failed daemon version check makes the overall
+        report unavailable. Invalid dependency lists also make it unavailable.
       responses:
         '200':
           $ref: '#/components/responses/ComponentAvailable'

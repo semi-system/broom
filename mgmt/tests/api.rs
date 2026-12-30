@@ -1198,7 +1198,12 @@ fn health_transports() {
         let report = await_health(
             &http,
             "ok",
-            &[("https", "ok"), ("dhcp", "ok"), ("cluster", "disabled")],
+            &[
+                ("https", "ok"),
+                ("dhcp", "ok"),
+                ("cluster", "disabled"),
+                ("iscsi", "disabled"),
+            ],
         );
         public_health(&http, &report);
         public_health(&tls, &report);
@@ -1246,13 +1251,15 @@ fn health_fault_recovery() {
         );
         assert_eq!(dns.status, 200, "{}", dns.text());
         let h = Http::new();
-        let healthy = [
-            ("dns", "ok"),
-            ("storage", "ok"),
-            ("boot-assets", "ok"),
-            ("iscsi", "ok"),
-        ];
-        await_health(&h, "ok", &healthy);
+        let healthy = |iscsi| {
+            [
+                ("dns", "ok"),
+                ("storage", "ok"),
+                ("boot-assets", "ok"),
+                ("iscsi", iscsi),
+            ]
+        };
+        await_health(&h, "ok", &healthy("disabled"));
         let db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
         db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
         // Point the probe at an unused loopback address in this private network.
@@ -1278,15 +1285,14 @@ fn health_fault_recovery() {
         );
         fs::rename(&offline, &images).unwrap();
         await_health(&h, "degraded", &[("dns", "unavailable"), ("storage", "ok")]);
-        set_ip(SRV);
-        await_health(&h, "ok", &healthy);
-
         // The sandbox gives the server and test a private /run. Disconnect
-        // the control socket without stopping the running daemon.
+        // the unused daemon before restoring DNS. DNS recovery guarantees
+        // the next healthy snapshot was taken with the socket disconnected.
         let socket = "/run/broom-iscsid.sock";
         let away = "/run/broom-iscsid.sock.away";
         fs::rename(socket, away).unwrap();
-        await_health(&h, "degraded", &[("iscsi", "unavailable")]);
+        set_ip(SRV);
+        await_health(&h, "ok", &healthy("disabled"));
         let boot = home.0.join("tftp/broom/health-test");
         fs::create_dir_all(&boot).unwrap();
         fs::write(boot.join("vmlinuz"), [1]).unwrap();
@@ -1301,10 +1307,10 @@ fn health_fault_recovery() {
             &[("iscsi", "unavailable"), ("boot-assets", "ok")],
         );
         fs::rename(away, socket).unwrap();
-        await_health(&h, "ok", &healthy);
+        await_health(&h, "ok", &healthy("ok"));
         fs::write(boot.join("vmlinuz"), []).unwrap();
         await_health(&h, "unavailable", &[("boot-assets", "unavailable")]);
         fs::write(boot.join("vmlinuz"), [1]).unwrap();
-        await_health(&h, "ok", &healthy);
+        await_health(&h, "ok", &healthy("ok"));
     });
 }

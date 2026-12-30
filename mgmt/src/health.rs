@@ -353,10 +353,7 @@ async fn probe(st: SharedState, deadline: Instant) -> Report {
             return report;
         }
     };
-    let (iscsi, iscsi_required) = match configured.iscsi_required {
-        Ok(required) => (observed("iscsi", iscsi), required),
-        Err(reason) => (observed::<()>("iscsi", Err(reason)), true),
-    };
+    let (iscsi, iscsi_required) = iscsi_status(configured.iscsi_required, iscsi);
     Report::collect(
         [
             ("database", ComponentStatus::Ok, true),
@@ -444,6 +441,17 @@ fn dhcp_status(mode: &str, secondary: bool, running: bool) -> (ComponentStatus, 
         (listener_status(running), true)
     } else {
         (ComponentStatus::Disabled, false)
+    }
+}
+
+fn iscsi_status(
+    required: Result<bool, String>,
+    probe: Result<(), String>,
+) -> (ComponentStatus, bool) {
+    match required {
+        Ok(false) => (ComponentStatus::Disabled, false),
+        Ok(true) => (observed("iscsi", probe), true),
+        Err(reason) => (observed::<()>("iscsi", Err(reason)), true),
     }
 }
 
