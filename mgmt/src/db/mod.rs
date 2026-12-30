@@ -108,9 +108,16 @@ pub struct BenchRow {
     pub detail: String,
 }
 
+pub type KeyEdit<'a> = dyn FnMut(&str) -> DbResult<Option<(String, Vec<serde_json::Value>)>> + 'a;
+
 /// Everything the app stores. Implementations must be usable from many threads (axum handlers,
 /// DHCP listeners, blocking publish jobs).
 pub trait Db: Send + Sync {
+    fn audit(&self, event: &serde_json::Value) -> DbResult<()>;
+    /// Commit key state and its local audit trail together, or neither.
+    fn edit_keys(&self, f: &mut KeyEdit<'_>) -> DbResult<()>;
+    fn audit_page(&self, before: i64) -> DbResult<Vec<(i64, serde_json::Value)>>;
+    fn prune_audit(&self, cutoff: i64) -> DbResult<usize>;
     // --- config (key/value) ---
     fn get_config(&self, key: &str, default: &str) -> String;
     /// Read settings and images for a health round. Missing settings are omitted.

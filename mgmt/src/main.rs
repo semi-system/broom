@@ -662,6 +662,7 @@ async fn main() {
     tokio::spawn(sysmon::run(state.clone()));
     tokio::spawn(update::background(state.clone())); // auto update + schedule
 
+    v2::start_cleanup(state.clone());
     let v2_docs = std::env::var("BROOM_V2_DOCS").is_ok_and(|value| value == "1");
     let app = Router::new()
         .route("/login", get(login_page)) // standalone sign-in page (auth.rs); public

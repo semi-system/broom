@@ -28,6 +28,7 @@ enum Access {
 
 #[derive(Clone)]
 struct Caller {
+    audit: serde_json::Value,
     name: String,
     key: Option<String>,
     principal: Principal,
@@ -36,7 +37,7 @@ struct Caller {
 fn authenticate(
     st: &SharedState,
     req: &Request,
-    permission: Option<Permission>,
+    event: &mut serde_json::Value,
 ) -> Result<Caller, Error> {
     let mut headers = req.headers().get_all(header::AUTHORIZATION).iter();
     let caller = if let Some(value) = headers.next() {
@@ -51,23 +52,18 @@ fn authenticate(
         if !scheme.eq_ignore_ascii_case("Bearer") {
             return Err(Error::Unauthorized);
         }
-        keys::authenticate(st, req, token)?
+        keys::authenticate(st, req, token, event)?
     } else {
         let who = auth::session_token(req.headers())
             .and_then(|token| auth::who(st, &token))
             .ok_or(Error::Unauthorized)?;
         Caller {
+            audit: Default::default(),
             name: who.name.clone(),
             key: None,
             principal: Principal::from(&who),
         }
     };
-    if permission.is_some_and(|p| !caller.principal.can(p)) {
-        return Err(Error::Forbidden);
-    }
-    if let Some(id) = &caller.key {
-        keys::record_use(st, id)?;
-    }
     Ok(caller)
 }
 
@@ -96,24 +92,90 @@ async fn guard(
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .map(|p| p.as_str().to_owned());
-    let caller = authenticate(&st, &req, permission)
-        .inspect_err(|err| tracing::warn!(?peer,?route,%method,?err,"v2 access denied"))?;
-    let actor = caller.name.clone();
-    req.extensions_mut().insert(caller);
-    let response = if matches!(method, Method::GET | Method::HEAD) {
-        next.run(req).await
-    } else if cluster::refuses(req.uri().path()).is_some() {
-        Error::Conflict.into_response()
-    } else {
-        let before = cluster::before_change(&st);
-        let response = next.run(req).await;
-        cluster::settle(&st, before, &actor).await;
-        response
-    };
-    tracing::info!(?peer,?route,%actor,%method,status=response.status().as_u16(),"v2 request");
+    let started = std::time::Instant::now();
+    let tracked = req.headers().contains_key(header::AUTHORIZATION)
+        || req.uri().path().starts_with(keys::COLLECTION);
+    let mut event = serde_json::json!({"requestId":auth::random_token(),"timestamp":keys::now(),"sourceIp":peer,"route":route,"method":method.as_str(),"permission":permission,"action":"request","authResult":"failed","authorizationResult":"skipped"});
+    let outcome = async {
+        let mut caller = authenticate(&st, &req, &mut event)?;
+        event["actor"] = caller.name.clone().into();
+        event["apiKeyId"] = caller.key.clone().into();
+        event["authResult"] = "success".into();
+        if permission.is_some_and(|p| !caller.principal.can(p)) {
+            event["authorizationResult"] = "denied".into();
+            return Err(Error::Forbidden);
+        }
+        event["authorizationResult"] = "allowed".into();
+        if let Some(id) = &caller.key {
+            keys::record_use(&st, id)?;
+        }
+        caller.audit = event.clone();
+        let actor = caller.name.clone();
+        req.extensions_mut().insert(caller);
+        let response = if matches!(method, Method::GET | Method::HEAD) {
+            next.run(req).await
+        } else if cluster::refuses(req.uri().path()).is_some() {
+            Error::Conflict.into_response()
+        } else {
+            let before = cluster::before_change(&st);
+            let response = next.run(req).await;
+            cluster::settle(&st, before, &actor).await;
+            response
+        };
+        tracing::info!(?peer,?route,%actor,%method,status=response.status().as_u16(),"v2 request");
+        Ok(response)
+    }
+    .await;
+    let response = outcome.unwrap_or_else(|err| {
+        tracing::warn!(?peer,?route,%method,?err,"v2 access denied");
+        err.into_response()
+    });
+    if tracked {
+        event["statusCode"] = response.status().as_u16().into();
+        event["durationMs"] = (started.elapsed().as_millis() as u64).into();
+        event["result"] = if response.status().is_success() {
+            "success"
+        } else {
+            "failure"
+        }
+        .into();
+        if let Err(error) = st.db.audit(&event) {
+            tracing::warn!(%error,"API key request audit failed");
+        }
+    }
     Ok(response)
 }
 
+pub(crate) fn start_cleanup(st: SharedState) {
+    let days = std::env::var("BROOM_V2_AUDIT_RETENTION_DAYS").map_or(90, |s| retention(&s));
+    tokio::spawn(async move {
+        loop {
+            let cutoff = time::OffsetDateTime::now_utc().unix_timestamp() - days * 86400;
+            loop {
+                match st.db.prune_audit(cutoff) {
+                    Ok(500) => tokio::task::yield_now().await,
+                    Ok(_) => break,
+                    Err(error) => {
+                        tracing::warn!(%error,"API key audit cleanup failed");
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    });
+}
+fn retention(value: &str) -> i64 {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .map(i64::from)
+        .unwrap_or_else(|| {
+            tracing::warn!("Invalid BROOM_V2_AUDIT_RETENTION_DAYS, using 90");
+            90
+        })
+}
 pub(crate) fn routes(st: SharedState) -> Router<SharedState> {
     register_routes(st, |_, _, _| {})
 }

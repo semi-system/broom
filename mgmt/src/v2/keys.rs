@@ -40,7 +40,7 @@ struct Policy {
     expires_at: Option<String>,
 }
 
-fn now() -> String {
+pub(super) fn now() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .expect("UTC timestamp")
@@ -166,7 +166,12 @@ fn load(st: &SharedState) -> Result<Keys, Error> {
     serde_json::from_str(&st.db.get_config(STORE, "{}")).map_err(|_| Error::InternalError)
 }
 
-pub(super) fn authenticate(st: &SharedState, req: &Request, token: &str) -> Result<Caller, Error> {
+pub(super) fn authenticate(
+    st: &SharedState,
+    req: &Request,
+    token: &str,
+    event: &mut Value,
+) -> Result<Caller, Error> {
     let (id, secret) = token
         .strip_prefix("broom_v2_")
         .and_then(|s| s.split_once('.'))
@@ -188,10 +193,14 @@ pub(super) fn authenticate(st: &SharedState, req: &Request, token: &str) -> Resu
     {
         return Err(Error::Unauthorized);
     }
+    event["apiKeyId"] = id.into();
+    event["authResult"] = "success".into();
+    event["authorizationResult"] = "cidrDenied".into();
     if !k.policy.allowed_cidrs.iter().any(|n| n.contains(&peer)) {
         return Err(Error::Forbidden);
     }
     Ok(Caller {
+        audit: Default::default(),
         name: format!("api-key:{id}"),
         key: Some(id.into()),
         principal: Principal::ApiKey(k.policy.grants.clone()),
@@ -221,20 +230,76 @@ fn edit<T>(
     c: &Caller,
     f: impl FnOnce(&mut Keys) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    crate::db::edit_json(&*st.db, STORE, |keys: &mut Keys| {
-        if let Some(id) = &c.key {
-            if status(keys, id) != "active" {
-                return Err(Error::Unauthorized);
+    let mut result = None;
+    let mut events = Vec::new();
+    let mut operation = Some(f);
+    st.db
+        .edit_keys(&mut |raw| {
+            let mut keys: Keys = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+            let before: Keys = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+            let changed = (|| {
+                if let Some(id) = &c.key {
+                    if status(&keys, id) != "active" {
+                        return Err(Error::Unauthorized);
+                    }
+                    if let Principal::ApiKey(old) = &c.principal
+                        && old.0 != keys[id].policy.grants.0
+                    {
+                        return Err(Error::Forbidden);
+                    }
+                }
+                operation.take().unwrap()(&mut keys)
+            })();
+            let ok = changed.is_ok();
+            result = Some(changed);
+            if !ok {
+                return Ok(None);
             }
-            if let Principal::ApiKey(old) = &c.principal
-                && old.0 != keys[id].policy.grants.0
-            {
-                return Err(Error::Forbidden);
+            for (id, key) in &keys {
+                let old = before.get(id);
+                let mut changes = json!({});
+                let action = if let Some(prev) = old {
+                    if prev.revoked_at != key.revoked_at {
+                        "revoke"
+                    } else {
+                        let a = json!(prev.policy);
+                        let b = json!(key.policy);
+                        for (field, value) in b.as_object().unwrap() {
+                            if a[field] != *value {
+                                changes[field] = json!({"from":a[field],"to":value});
+                            }
+                        }
+                        if changes == json!({}) {
+                            continue;
+                        }
+                        "update"
+                    }
+                } else {
+                    "issue"
+                };
+                let mut event = c.audit.clone();
+                event["action"] = action.into();
+                event["targetKeyId"] = id.clone().into();
+                event["changes"] = changes;
+                event["result"] = "success".into();
+                events.push(event);
             }
-        }
-        f(keys)
-    })
-    .map_err(|_| Error::InternalError)?
+            if events.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((
+                serde_json::to_string(&keys).map_err(|e| e.to_string())?,
+                events.clone(),
+            )))
+        })
+        .map_err(|error| {
+            tracing::error!(%error,"API key transaction failed");
+            Error::InternalError
+        })?;
+    for event in events {
+        tracing::info!(actor=%c.name,peer=%event["sourceIp"],key_id=%event["targetKeyId"],action=%event["action"],request_id=%event["requestId"],"API key change");
+    }
+    result.unwrap()
 }
 
 fn lookup<'a>(keys: &'a Keys, id: &str, c: &Caller) -> Result<&'a Key, Error> {
@@ -300,7 +365,7 @@ pub(super) async fn issue(
         );
         Ok(metadata(keys, &id, None))
     })?;
-    tracing::info!(actor=%c.name,key_id=%id,"issued API key");
+
     Ok((
         StatusCode::CREATED,
         [
@@ -347,7 +412,7 @@ pub(super) async fn update(
                 .get_or_insert_with(now);
         }
         Ok(Json(metadata(keys, &id, used)))
-    }).inspect(|_| tracing::info!(actor=%c.name,key_id=%id,"updated API key"))
+    })
 }
 
 pub(super) async fn revoke(
@@ -362,5 +427,5 @@ pub(super) async fn revoke(
             .revoked_at
             .get_or_insert_with(now);
         Ok(StatusCode::NO_CONTENT)
-    }).inspect(|_| tracing::info!(actor=%c.name,key_id=%id,"revoked API key"))
+    })
 }

@@ -244,6 +244,8 @@ impl Sqlite {
         let t = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(e)?;
+        t.execute_batch("CREATE TABLE IF NOT EXISTS api_key_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,event TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS audit_time ON api_key_audit(at);").map_err(e)?;
         t.execute_batch(repl::SCHEMA).map_err(e)?;
         // A default this version adds is no administrator's change (a secondary would refuse it).
         repl::quietly(&t, |t| {
@@ -357,7 +359,52 @@ impl Sqlite {
     }
 }
 
+fn insert_audit(c: &Connection, event: &serde_json::Value) -> DbResult<()> {
+    c.execute(
+        "INSERT INTO api_key_audit(at,event) VALUES(unixepoch(),?)",
+        [event.to_string()],
+    )
+    .map_err(e)?;
+    Ok(())
+}
+
 impl Db for Sqlite {
+    fn audit(&self, event: &serde_json::Value) -> DbResult<()> {
+        insert_audit(&self.c(), event)
+    }
+    fn edit_keys(&self, f: &mut super::KeyEdit<'_>) -> DbResult<()> {
+        self.tx(|t| {
+            let old = repl::config(t, "v2_api_keys")?;
+            if let Some((data, events)) = f(old.as_deref().unwrap_or("{}"))? {
+                repl::set(t, "v2_api_keys", &data)?;
+                for event in events {
+                    insert_audit(t, &event)?;
+                }
+            }
+            Ok(())
+        })
+    }
+    fn audit_page(&self, before: i64) -> DbResult<Vec<(i64, serde_json::Value)>> {
+        let c = self.c();
+        let mut stmt = c
+            .prepare_cached(
+                "SELECT id,event FROM api_key_audit WHERE id<? ORDER BY id DESC LIMIT 256",
+            )
+            .map_err(e)?;
+        stmt.query_map([before], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(e)?
+        .map(|row| {
+            let (id, data) = row.map_err(e)?;
+            Ok((id, serde_json::from_str(&data).map_err(|x| x.to_string())?))
+        })
+        .collect()
+    }
+    fn prune_audit(&self, cutoff: i64) -> DbResult<usize> {
+        self.c().execute("DELETE FROM api_key_audit WHERE id IN (SELECT id FROM api_key_audit WHERE at<? ORDER BY at LIMIT 500)",[cutoff]).map_err(e)
+    }
+
     fn get_config(&self, key: &str, default: &str) -> String {
         super::keys::check(key);
         // Cached statement: DHCP reads ~17 keys per packet.
