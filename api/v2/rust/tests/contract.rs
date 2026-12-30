@@ -58,8 +58,10 @@ impl Machines for Fake {
     }
 }
 
+mod support;
+
 fn contract() -> Value {
-    serde_yaml_ng::from_str(include_str!("../../openapi.yaml")).unwrap()
+    support::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
 }
 
 async fn call(
@@ -259,7 +261,7 @@ fn api_key_management_requires_specific_grants() {
     let issue = &doc["paths"]["/api/v2/api-keys"]["post"]["responses"]["201"];
     assert_eq!(
         issue["headers"]["Cache-Control"]["$ref"],
-        "#/components/headers/NoStore"
+        "common/parameters.yaml#/components/headers/NoStore"
     );
     assert_eq!(
         issue["content"]["application/json"]["schema"]["$ref"],
@@ -296,7 +298,7 @@ fn protected_routes_inherit_both_credentials() {
     }
     assert_eq!(
         doc["components"]["schemas"]["ApiKeyGrants"]["items"]["$ref"],
-        "#/components/schemas/Permission"
+        "common/permissions.yaml#/components/schemas/Permission"
     );
     assert_eq!(doc["components"]["schemas"]["Permission"]["type"], "string");
 }
@@ -362,10 +364,57 @@ async fn errors_match_documented_responses() {
         let pointer = response["$ref"]
             .as_str()
             .unwrap()
-            .strip_prefix('#')
+            .strip_prefix("common/errors.yaml#")
             .unwrap();
         let example = &doc.pointer(pointer).unwrap()["content"]["application/json"]["example"];
         assert_eq!(error["code"], example["code"]);
         assert!(!error["message"].as_str().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn entry_indexes_every_module_definition() {
+    use std::{fs, path::Path};
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let read = |file: &Path| -> Value {
+        serde_yaml_ng::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+    };
+    let root = read(&base.join("openapi.yaml"));
+    for folder in ["spec", "spec/common"] {
+        for file in fs::read_dir(base.join(folder)).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                assert_eq!(
+                    path,
+                    base.join("spec/common"),
+                    "unsupported module directory"
+                );
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "yaml") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let module = read(&path);
+            let check = |group: &str, entries: &Value| {
+                for key in entries.as_object().unwrap().keys() {
+                    let escaped = key.replace('~', "~0").replace('/', "~1");
+                    let pointer = format!("/{group}/{escaped}");
+                    let expected = format!("./{folder}/{name}#{pointer}");
+                    let entry = root
+                        .pointer(&pointer)
+                        .unwrap_or_else(|| panic!("missing {expected}"));
+                    assert_eq!(entry["$ref"], expected);
+                }
+            };
+            if let Some(paths) = module.get("paths") {
+                check("paths", paths);
+            }
+            if let Some(components) = module.get("components") {
+                for (group, entries) in components.as_object().unwrap() {
+                    check(&format!("components/{group}"), entries);
+                }
+            }
+        }
     }
 }

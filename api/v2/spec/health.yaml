@@ -3,6 +3,7 @@ paths:
     get:
       tags: [Health]
       operationId: getHealth
+      security: []
       summary: Check the server and its configured services
       description: |
         Use this public endpoint to monitor the server as a whole.
@@ -24,7 +25,7 @@ paths:
           description: All enabled checks passed (`ok`) or only optional checks failed (`degraded`).
           headers:
             Cache-Control:
-              $ref: '#/components/headers/NoStore'
+              $ref: 'common/parameters.yaml#/components/headers/NoStore'
           content:
             application/json:
               example:
@@ -51,7 +52,7 @@ paths:
           description: At least one required capability is unavailable.
           headers:
             Cache-Control:
-              $ref: '#/components/headers/NoStore'
+              $ref: 'common/parameters.yaml#/components/headers/NoStore'
           content:
             application/json:
               example:
@@ -78,6 +79,7 @@ paths:
     get:
       tags: [Health]
       operationId: getDatabaseHealth
+      security: []
       summary: Check database access
       description: |
         Reads boot configuration and image metadata from SQLite. A failed or
@@ -91,6 +93,7 @@ paths:
     get:
       tags: [Health]
       operationId: getStorageHealth
+      security: []
       summary: Check storage volumes
       description: |
         Checks that the image directory and each configured volume are
@@ -105,6 +108,7 @@ paths:
     get:
       tags: [Health]
       operationId: getBootAssetsHealth
+      security: []
       summary: Check boot assets
       description: |
         Checks iPXE loaders and the files needed by published images and
@@ -119,6 +123,7 @@ paths:
     get:
       tags: [Health]
       operationId: getTftpHealth
+      security: []
       summary: Check the TFTP listener
       description: |
         Checks that the local TFTP listener is running. A stopped listener
@@ -133,6 +138,7 @@ paths:
     get:
       tags: [Health]
       operationId: getIscsiHealth
+      security: []
       summary: Check the iSCSI daemon
       description: |
         Requests the local iSCSI daemon version. A failed probe makes the
@@ -147,6 +153,7 @@ paths:
     get:
       tags: [Health]
       operationId: getDhcpHealth
+      security: []
       summary: Check the DHCP listener
       description: |
         Checks the local DHCP listener without requesting a lease. When
@@ -161,6 +168,7 @@ paths:
     get:
       tags: [Health]
       operationId: getDnsHealth
+      security: []
       summary: Check local DNS
       description: |
         Sends a UDP query that Broom answers locally without contacting an
@@ -175,6 +183,7 @@ paths:
     get:
       tags: [Health]
       operationId: getHttpsHealth
+      security: []
       summary: Check the HTTPS listener and certificate
       description: |
         Checks the local listener, the loaded certificate’s validity dates and
@@ -189,6 +198,7 @@ paths:
     get:
       tags: [Health]
       operationId: getClusterHealth
+      security: []
       summary: Check cluster peer heartbeats
       description: |
         Reports `disabled` in standalone mode. In a cluster, every configured
@@ -249,7 +259,7 @@ components:
       description: This component is `unavailable`, even if the overall report is only `degraded`.
       headers:
         Cache-Control:
-          $ref: '#/components/headers/NoStore'
+          $ref: 'common/parameters.yaml#/components/headers/NoStore'
       content:
         application/json:
           example:
@@ -266,7 +276,7 @@ components:
       description: The check passed (`ok`) or the component is turned off (`disabled`).
       headers:
         Cache-Control:
-          $ref: '#/components/headers/NoStore'
+          $ref: 'common/parameters.yaml#/components/headers/NoStore'
       content:
         application/json:
           example:

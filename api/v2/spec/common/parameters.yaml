@@ -12,4 +12,4 @@ components:
       in: path
       required: true
       schema:
-        $ref: '#/components/schemas/ApiKeyIdentifier'
+        $ref: '../api-keys.yaml#/components/schemas/ApiKeyIdentifier'

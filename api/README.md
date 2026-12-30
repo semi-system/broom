@@ -22,7 +22,7 @@ disabled by default. Public health checks work with either setting.
 
 ## Designing v2
 
-Edit the [source modules](v2/spec/) first. Keep the server URL at the
+Edit the [source modules](v2/spec/) directly. Keep the server URL at the
 origin root and include the full version prefix in every path and Location
 header. Use plural resource names and stable operation IDs for SDK clients.
 The OpenAPI format version is 3.0.3. The API release version lives in
@@ -50,60 +50,61 @@ and the [API key design](../docs/docs/api/v2/api-keys.md).
 ### Machines and API keys
 
 Keep pagination and registration examples in the [Machines guide](../docs/docs/api/v2/machines.md).
-Bind each route to its access policy in Rust. The OpenAPI generator uses
-that registration to emit `security: []` for public operations and
-`x-broom-permission` wherever a permission is required. Protected
-operations inherit the global Bearer or cookie alternatives. Key delegation
+The management tests check access declarations against registered routes. Key delegation
 is checked inside the database update.
 
 ### Add or change a module
 
-Swagger UI, Scalar, downloads and the Rust contract tests all use the same
-[generated YAML](v2/openapi.yaml). Edit the sources below and regenerate it.
+[openapi.yaml](v2/openapi.yaml) is the handwritten entry document. Swagger
+UI and Scalar follow its relative references. Editing an existing operation,
+schema or example requires only the owning module. No generation step is needed.
 
-1. Declare the tag in [root.yaml](v2/spec/root.yaml). This file also owns the
-   version, servers and global authentication alternatives.
-2. Add a top-level `v2/spec/<domain>.yaml`. The generator reads these files
-   in filename order, followed by `v2/spec/common/*.yaml`. Put all methods
-   for a path in one module. Give each operation a unique, stable `operationId`.
-3. Use `paths` for operations and `components` for local schemas, responses and
-   other definitions. Each component name must be unique within its group across
-   modules. Put shared definitions in `common/`. Use document-local references
-   such as `$ref: '#/components/schemas/Error'`. The final document stands alone.
-4. Follow [api-keys.yaml](v2/spec/api-keys.yaml) for named request and response
-   examples. Use inline `value` objects with fictional credentials. Quote
-   timestamps and HTTP status keys. YAML anchors work within a single file.
-5. Register the route and access policy in [the host](../mgmt/src/v2.rs).
-   Add new permissions to [the catalog](../mgmt/src/auth/permissions.rs).
-   The generator supplies operation security, permission IDs, the permission
-   line in each description, the Permission enum and the guide's marked table.
+1. For a new domain, declare its tag in the entry document. Add a YAML file
+   in [spec/](v2/spec/). Keep shared definitions in `spec/common/`.
+2. Add each new path or component to the entry document using a relative
+   file name and JSON Pointer. Escape slashes in a path key as `~1`.
+   Adding a method to an existing path requires no new entry.
 
-### Regenerate and check
+   ```yaml
+   paths:
+     /api/v2/api-keys:
+       $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys'
+   components:
+     schemas:
+       ApiKey:
+         $ref: './spec/api-keys.yaml#/components/schemas/ApiKey'
+   ```
 
-Run the following from the repository root after editing modules or routes.
+3. Resolve nested references from the file containing the reference.
+   Within `spec/api-keys.yaml`, use `#/components/schemas/ApiKey` for a local
+   schema and `common/errors.yaml#/components/responses/Unauthorized` for
+   a shared response. Keep YAML anchors within one document.
+4. Match the access policy registered in [the host](../mgmt/src/v2.rs).
+   Public operations set `security: []`. Protected operations inherit root
+   authentication. For a required grant set `x-broom-permission` and start
+   the description with the permission line shown in the existing operations.
+5. When the [permission catalog](../mgmt/src/auth/permissions.rs) changes,
+   update the enum in `spec/common/permissions.yaml`. To refresh just the
+   generated table in the [permissions guide](../docs/docs/api/v2/permissions.md),
+   run the following from the repository root.
 
 ```sh
 BROOM_UPDATE_V2_DOCS=1 cargo test --locked --manifest-path mgmt/Cargo.toml \
   --bin bootrom-mgmt -- v2::docs::generated_v2_docs_are_current --exact
 ```
 
-Review and commit the source modules, generated YAML and any changed
-[permissions table](../docs/docs/api/v2/permissions.md) together.
-Running the command without `BROOM_UPDATE_V2_DOCS=1` checks for stale files.
-The management test suite runs this check in CI. A route mismatch means the
-paths and HTTP methods in the modules differ from the registered routes.
+The server embeds each YAML file at compile time. Rebuild and restart to
+preview changes there. Pages stages the same file tree plus an offline ZIP.
+Keep the extracted directory layout intact for local SDK generation.
 
 ## Check a change
 
-The Rust generator uses the management crate's test dependencies. For the
-OpenAPI 3.0 and example checks, install the Python validators in a temporary
-environment. CI runs these checks against the committed YAML.
+Run these checks from the repository root with Node.js, npm and Rust.
+Redocly checks OpenAPI structure, relative references and examples.
+The Rust contract tests also check that each module definition has an entry.
 
 ```sh
-venv=$(mktemp -d)
-python3 -m venv "$venv"
-"$venv/bin/pip" install -r api/v2/requirements.txt
-"$venv/bin/python" api/v2/validate.py
+npx --yes @redocly/cli@1.34.5 lint --config api/v2/redocly.yaml api/v2/openapi.yaml
 cargo test --locked --manifest-path api/v2/rust/Cargo.toml
 cargo test --locked --manifest-path mgmt/Cargo.toml --bin bootrom-mgmt -- v2:: v2_key_grants
 cargo clippy --locked --manifest-path api/v2/rust/Cargo.toml --all-targets -- -D warnings
@@ -111,5 +112,5 @@ cargo clippy --locked --manifest-path api/v2/rust/Cargo.toml --all-targets -- -D
 
 The standalone tests exercise Machines with a fake service and check the
 published contract. The management tests compare mounted routes and grants,
-check generation and exercise API key behavior. For a visual check, open
+check the permission table and exercise API key behavior. For a visual check, open
 Swagger UI as described above and follow the [Scalar preview instructions](../docs/README.md#pages-deployment).

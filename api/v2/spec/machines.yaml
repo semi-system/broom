@@ -3,8 +3,11 @@ paths:
     get:
       tags: [Machines]
       operationId: listMachines
+      x-broom-permission: machines:read
       summary: List registered machines
       description: |
+        **Required permission:** `machines:read`
+
         Results are ordered by increasing ID. Omit after on the first request.
         Pass nextAfter as after on the next request until nextAfter is null.
         Each page reads the current inventory. Changes between requests may
@@ -31,18 +34,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/MachineList'
         '400':
-          $ref: '#/components/responses/InvalidRequest'
+          $ref: 'common/errors.yaml#/components/responses/InvalidRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
     post:
       tags: [Machines]
       operationId: createMachine
+      x-broom-permission: machines:create
       summary: Register a machine
       description: |
+        **Required permission:** `machines:create`
+
         Omit ip and hostname or send null to leave them unassigned.
         The MAC, assigned IP and hostname must be unique. An address
         leased to a different machine also causes a conflict.
@@ -67,23 +73,24 @@ paths:
               schema:
                 $ref: '#/components/schemas/Machine'
         '400':
-          $ref: '#/components/responses/InvalidRequest'
+          $ref: 'common/errors.yaml#/components/responses/InvalidRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: 'common/errors.yaml#/components/responses/Conflict'
         '413':
-          $ref: '#/components/responses/TooLarge'
+          $ref: 'common/errors.yaml#/components/responses/TooLarge'
         '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
+          $ref: 'common/errors.yaml#/components/responses/UnsupportedMediaType'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
   /api/v2/machines/{id}:
     get:
       tags: [Machines]
       operationId: getMachine
+      x-broom-permission: machines:read
       summary: Get a registered machine
       parameters:
         - name: id
@@ -91,6 +98,8 @@ paths:
           required: true
           schema:
             $ref: '#/components/schemas/MachineId'
+      description: |
+        **Required permission:** `machines:read`
       responses:
         '200':
           description: Registered machine
@@ -99,15 +108,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/Machine'
         '400':
-          $ref: '#/components/responses/InvalidRequest'
+          $ref: 'common/errors.yaml#/components/responses/InvalidRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/NotFound'
+          $ref: 'common/errors.yaml#/components/responses/NotFound'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
 
 components:
   schemas:

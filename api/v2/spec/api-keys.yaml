@@ -3,8 +3,11 @@ paths:
     get:
       tags: [API Keys]
       operationId: listApiKeys
+      x-broom-permission: api-keys:read
       summary: List API keys
       description: |
+        **Required permission:** `api-keys:read`
+
         Returns metadata for visible keys, including expired and revoked keys.
         A Bearer key sees itself and its descendants. Secrets are never returned.
       responses:
@@ -59,16 +62,19 @@ paths:
                   summary: No visible keys
                   value: {items: []}
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
     post:
       tags: [API Keys]
       operationId: createApiKey
+      x-broom-permission: api-keys:create
       summary: Issue an API key
       description: |
+        **Required permission:** `api-keys:create`
+
         For the first key, use an Owner session without a Bearer header.
         Replace the example CIDR with the application's source network.
         Supply a name, at least one allowed network and a future expiry or null.
@@ -118,7 +124,7 @@ paths:
                 type: string
                 example: /api/v2/api-keys/87d200fba20540cb955bbaa02336fae4
             Cache-Control:
-              $ref: '#/components/headers/NoStore'
+              $ref: 'common/parameters.yaml#/components/headers/NoStore'
           content:
             application/json:
               schema:
@@ -143,25 +149,28 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidApiKeyRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/ApiKeyWriteConflict'
         '413':
-          $ref: '#/components/responses/TooLarge'
+          $ref: 'common/errors.yaml#/components/responses/TooLarge'
         '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
+          $ref: 'common/errors.yaml#/components/responses/UnsupportedMediaType'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
   /api/v2/api-keys/{keyId}:
     parameters:
-      - $ref: '#/components/parameters/ApiKeyId'
+      - $ref: 'common/parameters.yaml#/components/parameters/ApiKeyId'
     get:
       tags: [API Keys]
       operationId: getApiKey
+      x-broom-permission: api-keys:read
       summary: Read API key metadata
       description: |
+        **Required permission:** `api-keys:read`
+
         Use the public ID from `key.id`. Check `status` for inherited revocation
         or expiry. A revoked ancestor can disable this key even if its own
         `revokedAt` is null. Missing and out-of-scope keys both return 404.
@@ -186,18 +195,21 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidApiKeyRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/ApiKeyResourceNotFound'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
     patch:
       tags: [API Keys]
       operationId: updateApiKey
+      x-broom-permission: api-keys:update
       summary: Update an active API key
       description: |
+        **Required permission:** `api-keys:update`
+
         Omitted fields keep their value. An explicit null expiry removes the
         expiry date. Supplied CIDRs or grants replace the corresponding list.
         Send `{"grants": []}` to clear all permissions. Narrowing permissions,
@@ -232,27 +244,30 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidApiKeyRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/ApiKeyResourceNotFound'
         '409':
           $ref: '#/components/responses/InactiveApiKey'
         '413':
-          $ref: '#/components/responses/TooLarge'
+          $ref: 'common/errors.yaml#/components/responses/TooLarge'
         '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
+          $ref: 'common/errors.yaml#/components/responses/UnsupportedMediaType'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
   /api/v2/api-keys/{keyId}/revoke:
     parameters:
-      - $ref: '#/components/parameters/ApiKeyId'
+      - $ref: 'common/parameters.yaml#/components/parameters/ApiKeyId'
     post:
       tags: [API Keys]
       operationId: revokeApiKey
+      x-broom-permission: api-keys:revoke
       summary: Revoke an API key
       description: |
+        **Required permission:** `api-keys:revoke`
+
         Revokes the key and invalidates its descendants. Metadata stays available.
         To rotate a key, issue its replacement from an Owner session or
         the old key’s parent. Switch the application first, then revoke the old ID.
@@ -264,15 +279,15 @@ paths:
         '400':
           $ref: '#/components/responses/InvalidApiKeyRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/ApiKeyResourceNotFound'
         '409':
           $ref: '#/components/responses/ApiKeyWriteConflict'
         '500':
-          $ref: '#/components/responses/InternalError'
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
 
 components:
   schemas:
@@ -419,7 +434,7 @@ components:
         explains these IDs and lists mounted operations. A caller can delegate
         only permissions it holds.
       items:
-        $ref: '#/components/schemas/Permission'
+        $ref: 'common/permissions.yaml#/components/schemas/Permission'
       example: ['machines:read']
   responses:
     ApiKeyMetadata:
@@ -439,7 +454,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: 'common/errors.yaml#/components/schemas/Error'
           example:
             code: invalid_request
             message: Invalid request body, query or ID
@@ -448,7 +463,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: 'common/errors.yaml#/components/schemas/Error'
           example:
             code: not_found
             message: Resource not found
@@ -457,7 +472,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: 'common/errors.yaml#/components/schemas/Error'
           example:
             code: conflict
             message: Resource conflict
@@ -466,7 +481,7 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/Error'
+            $ref: 'common/errors.yaml#/components/schemas/Error'
           example:
             code: conflict
             message: Resource conflict

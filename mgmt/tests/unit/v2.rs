@@ -360,7 +360,7 @@ async fn persistent_key_and_expiry() {
 
 #[tokio::test]
 async fn permissions_match_contract() {
-    let doc: Value = serde_yaml_ng::from_str(include_str!("../../../api/v2/openapi.yaml")).unwrap();
+    let doc: Value = super::docs::contract();
     let a = app(state());
     let empty = send(&a, "POST", KEYS, "owner", key(json!([])), 201).await;
     for (path, methods) in doc["paths"].as_object().unwrap() {
@@ -635,5 +635,74 @@ async fn key_bearer_and_direct_ipv6_peer() {
             .await
             .unwrap();
         assert_eq!(response.status(), status);
+    }
+}
+
+#[tokio::test]
+async fn swagger_serves_referenced_yaml_only_with_a_session() {
+    let st = state();
+    let _app = app(st.clone());
+    let docs = crate::apidocs::v2_routes(true)
+        .layer(middleware::from_fn_with_state(st.clone(), auth::guard))
+        .with_state(st.clone());
+    let disabled = crate::apidocs::v2_routes(false).with_state(st);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../api/v2");
+    let page = docs
+        .clone()
+        .oneshot(
+            Request::get("/v2/docs")
+                .header("cookie", "broom_session=owner")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let html = to_bytes(page.into_body(), 1 << 20).await.unwrap();
+    assert!(
+        std::str::from_utf8(&html)
+            .unwrap()
+            .contains(r#"data-spec-url="/v2/docs/openapi.yaml""#)
+    );
+
+    // Enumerate the sources independently of the build script and the entry's formatting.
+    let mut files = vec![dir.join("openapi.yaml")];
+    for folder in ["spec", "spec/common"] {
+        for entry in std::fs::read_dir(dir.join(folder)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "yaml") {
+                files.push(path);
+            }
+        }
+    }
+    for file in files {
+        let relative = file
+            .strip_prefix(&dir)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace('\\', "/");
+        let url = format!("/v2/docs/{relative}");
+        for (router, session, status) in [
+            (&disabled, true, 404),
+            (&docs, false, 401),
+            (&docs, true, 200),
+        ] {
+            let mut request = Request::get(&url);
+            if session {
+                request = request.header("cookie", "broom_session=owner");
+            }
+            let response = router
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{url}");
+            if status == 200 {
+                assert_eq!(response.headers()["content-type"], "application/yaml");
+                let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+                assert_eq!(body.as_ref(), std::fs::read(&file).unwrap());
+            }
+        }
     }
 }
