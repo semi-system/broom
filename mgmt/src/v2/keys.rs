@@ -300,7 +300,7 @@ pub(super) async fn issue(
         );
         Ok(metadata(keys, &id, None))
     })?;
-    tracing::info!("{} issued API key {id}", c.name);
+    tracing::info!(actor=%c.name,key_id=%id,"issued API key");
     Ok((
         StatusCode::CREATED,
         [
@@ -347,7 +347,7 @@ pub(super) async fn update(
                 .get_or_insert_with(now);
         }
         Ok(Json(metadata(keys, &id, used)))
-    })
+    }).inspect(|_| tracing::info!(actor=%c.name,key_id=%id,"updated API key"))
 }
 
 pub(super) async fn revoke(
@@ -362,5 +362,5 @@ pub(super) async fn revoke(
             .revoked_at
             .get_or_insert_with(now);
         Ok(StatusCode::NO_CONTENT)
-    })
+    }).inspect(|_| tracing::info!(actor=%c.name,key_id=%id,"revoked API key"))
 }
