@@ -173,8 +173,35 @@ fn render_contract(mut doc: Yaml, routes: &Operations, ids: &BTreeSet<&str>) -> 
     output
 }
 
+fn check_references(doc: &Value, node: &Value) {
+    match node {
+        Value::Array(items) => {
+            for item in items {
+                check_references(doc, item);
+            }
+        }
+        Value::Object(fields) => {
+            if let Some(reference) = fields.get("$ref") {
+                let target = reference
+                    .as_str()
+                    .and_then(|s| s.strip_prefix('#'))
+                    .and_then(|pointer| doc.pointer(pointer));
+                assert!(
+                    target.is_some_and(Value::is_object),
+                    "invalid local reference {reference}"
+                );
+            }
+            for child in fields.values() {
+                check_references(doc, child);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn check_contract(source: &str, routes: &Operations, ids: &BTreeSet<&str>) {
     let doc: Value = serde_yaml_ng::from_str(source).expect("valid generated OpenAPI YAML");
+    check_references(&doc, &doc);
     assert_eq!(doc["security"], json!([{"apiKey":[]}, {"session":[]}]));
     assert_eq!(
         doc["components"]["schemas"]["Permission"]["enum"],
@@ -266,4 +293,44 @@ fn generated_v2_docs_are_current() {
             "stale V2 docs: {stale:?}. Run the update command in api/README.md."
         );
     }
+}
+
+#[test]
+#[should_panic(expected = "duplicate")]
+fn duplicate_paths_fail() {
+    let mut doc = serde_yaml_ng::from_str("paths: {/health: {get: {}}}").unwrap();
+    let module = serde_yaml_ng::from_str("paths: {/health: {post: {}}}").unwrap();
+    merge_module(&mut doc, module, Path::new("another.yaml"));
+}
+
+#[test]
+#[should_panic(expected = "duplicate")]
+fn duplicate_components_fail() {
+    let source = "components: {schemas: {Machine: {type: object}}}";
+    let mut doc = serde_yaml_ng::from_str(source).unwrap();
+    merge_module(
+        &mut doc,
+        serde_yaml_ng::from_str(source).unwrap(),
+        Path::new("another.yaml"),
+    );
+}
+
+#[test]
+#[should_panic(expected = "duplicate operationId")]
+fn duplicate_operation_ids_fail() {
+    let doc = serde_yaml_ng::from_str(
+        "paths: {/a: {get: {operationId: read}}, /b: {get: {operationId: read}}}",
+    )
+    .unwrap();
+    let routes = ["/a", "/b"]
+        .map(|path| ((path.to_owned(), "get".into()), Access::Public))
+        .into();
+    render_contract(doc, &routes, &BTreeSet::new());
+}
+
+#[test]
+#[should_panic(expected = "invalid local reference")]
+fn missing_component_fails() {
+    let doc = json!({"items": [{"$ref": "#/components/schemas/Missing"}]});
+    check_references(&doc, &doc);
 }

@@ -196,6 +196,13 @@ jobs:
         working-directory: mgmt
         run: cargo fmt --check
 
+      - name: Validate v2 contract and examples
+        run: |
+          python3 -m venv "$RUNNER_TEMP/openapi"
+          "$RUNNER_TEMP/openapi/bin/pip" install -r api/v2/requirements.txt
+          "$RUNNER_TEMP/openapi/bin/python" api/v2/validate.py
+          cargo test --locked --manifest-path api/v2/rust/Cargo.toml --test contract
+
       # The browser side of sign-in (static/js/crypto.js) against the vectors the server's tests pin (pwproof.rs).
       - name: crypto.js
         run: node mgmt/tests/crypto.test.js
