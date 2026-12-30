@@ -170,3 +170,26 @@ async fn component_responses_use_their_own_state_and_only_known_paths_are_public
         assert!(!is_request(&Method::GET, &format!("{PATH}/{suffix}")));
     }
 }
+
+#[test]
+fn plain_http_allows_only_registered_health_reads_when_https_is_on() {
+    let policy = |method, path: &str| crate::tls::plain_http(&method, path, "broom", 443);
+    let paths =
+        std::iter::once(PATH.to_owned()).chain(COMPONENTS.map(|name| format!("{PATH}/{name}")));
+    for path in paths {
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(policy(method, &path), None, "{path}");
+        }
+        assert_eq!(policy(Method::POST, &path), Some(Err(())), "{path}");
+    }
+    assert_eq!(policy(Method::GET, "/api/v2/health/https?probe=1"), None);
+    for path in [
+        "/api/v2/health/unknown",
+        "/api/v2/health/dns/extra",
+        "/api/v2/healthcheck",
+        "/api/v2/machines",
+        "/api/v2/api-keys",
+    ] {
+        assert!(policy(Method::GET, path).is_some(), "{path}");
+    }
+}

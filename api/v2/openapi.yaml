@@ -3,7 +3,7 @@ info:
   title: Broom Management API
   version: 2.0.0-draft.6
   description: |
-    All v2 operations require HTTPS, including public health checks.
+    Public health checks support HTTP and HTTPS. All other v2 operations require HTTPS.
     The public Health operations are available on the running management server.
     Machines operations and API key management are design drafts.
     Enable the v2 Swagger UI with BROOM_V2_DOCS=1, restart the management
@@ -14,12 +14,14 @@ info:
     Clients should branch on the error code, not the human-readable message.
 servers:
   - url: /
-    description: Broom server HTTPS origin
+    description: Broom server origin (HTTPS required except for health checks)
 security:
   - session: []
 tags:
   - name: Health
-    description: Public checks share a five-second snapshot.
+    description: |
+      Public, read-only checks over HTTP or HTTPS. No credentials are required.
+      All checks share a five-second snapshot.
     externalDocs:
       url: https://broom.hainth.edu.vn/docs/api/v2/health.html
   - name: Machines
@@ -35,7 +37,7 @@ paths:
       operationId: getHealth
       summary: Check the server and its configured services
       description: |
-        Use this public HTTPS endpoint to monitor the server as a whole.
+        Use this public endpoint to monitor the server as a whole.
         All callers receive the same report. No session or API key is required.
 
         Check the JSON `status` even on HTTP 200. A server can still boot PCs

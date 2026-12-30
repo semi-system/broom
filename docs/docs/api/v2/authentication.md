@@ -26,11 +26,12 @@ The following matrix covers the current OpenAPI draft.
 Use the existing `broom_session` cookie for browser requests. A member is
 a signed-in account without owner privileges. The [API key draft](/docs/api/v2/api-keys.html)
 describes Bearer authentication for the two v2 Machines reads, including
-source restrictions and credential precedence. HTTPS is required for
-session, Bearer, and anonymous requests.
+source restrictions and credential precedence. Send session cookies and Bearer
+tokens only over HTTPS.
 
 ## Health requests
 
+Use HTTP or HTTPS without credentials for public health checks.
 Every caller receives the same report from `GET /api/v2/health`.
 Individual checks such as `GET /api/v2/health/dns` return only the component
 status. Session cookies do not affect either response.

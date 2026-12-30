@@ -11,7 +11,7 @@ last_modified_at: 2026-12-30
 
 **[Browse the API reference in Scalar](/docs/api/v2/reference/)**
 
-Use HTTPS for every API v2 request, including public health checks.
+Public health checks support HTTP and HTTPS. All other v2 requests require HTTPS.
 
 Health is available in the management server. V2 machine management and
 API keys are design drafts. Use [v1](/docs/api/v1.html) for machine requests
@@ -24,6 +24,7 @@ Replace `broom.example` with your server hostname. No sign-in is needed.
 
 ```sh
 curl -i https://broom.example/api/v2/health
+curl -i http://broom.example/api/v2/health/https
 ```
 
 ## Interactive reference

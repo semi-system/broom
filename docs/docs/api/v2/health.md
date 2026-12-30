@@ -20,6 +20,14 @@ A health check observes the server. The process supervisor handles restarts,
 and the HA subsystem decides when to fail over. Keeping those decisions
 separate prevents a persistent dependency failure from causing a restart loop.
 
+## HTTP and HTTPS
+
+The server accepts both HTTP and HTTPS for the aggregate check and every
+individual check. Send no credentials. For example, a monitor can request
+`http://broom.example/api/v2/health/https` even when the HTTPS listener is down.
+The URL scheme controls how the monitor connects. The final `https` selects
+the component to check.
+
 ## Overall health
 
 A dependency is required when losing it prevents this server from supplying

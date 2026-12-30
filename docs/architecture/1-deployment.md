@@ -204,7 +204,7 @@ that belongs to one server only. When the servers meet again, they compare what 
 
 A server can still send a heartbeat when it cannot read its database.
 The [v2 health checks](/docs/api/v2/health.html) let monitors inspect the
-server and its configured services over HTTPS without signing in.
+server and its configured services over HTTP or HTTPS without signing in.
 
 `GET /api/v2/health` reports overall status (`ok`, `degraded` or `unavailable`)
 and component results. Individual checks such as `GET /api/v2/health/dns`
