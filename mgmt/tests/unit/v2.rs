@@ -404,6 +404,7 @@ async fn permissions_match_contract() {
                 ("GET", "/api/v2/machines/{id}") => 404,
                 ("GET", _) => 200,
                 ("POST", s) if s.ends_with("/revoke") => 204,
+                ("POST", s) if s.ends_with("/rotate") => 201,
                 _ => 400,
             };
             send(
@@ -760,4 +761,173 @@ async fn health_tracks_listener_exit_and_replacement() {
             tokio::time::resume();
         }
     }
+}
+
+#[tokio::test]
+async fn rotate_batch_and_audit() {
+    let a = app(state());
+    let old = send(
+        &a,
+        "POST",
+        KEYS,
+        "owner",
+        key(json!([
+            "api-keys:rotate",
+            "api-keys:create",
+            "machines:read"
+        ])),
+        201,
+    )
+    .await;
+    let token = old["apiKey"].as_str().unwrap();
+    let child = send(&a, "POST", KEYS, token, key(json!(["machines:read"])), 201).await;
+    let id = old["key"]["id"].as_str().unwrap();
+    let url = format!("{KEYS}/{id}/rotate");
+    let new = send(&a, "POST", &url, token, Value::Null, 201).await;
+    for field in ["grants", "expiresAt", "allowedCidrs", "name", "parentKeyId"] {
+        assert_eq!(new["key"][field], old["key"][field]);
+    }
+    assert_ne!(new["key"]["id"], old["key"]["id"]);
+    send(&a, "POST", &url, "owner", Value::Null, 409).await;
+    for t in [token, child["apiKey"].as_str().unwrap()] {
+        send(&a, "GET", MACHINES, t, Value::Null, 401).await;
+    }
+    let next = &new["key"]["id"];
+    let batch = format!("{KEYS}/batch-revoke");
+    for ids in [json!([]), json!([next, next]), json!([next, "bad"])] {
+        send(&a, "POST", &batch, "owner", json!({"keyIds":ids}), 400).await;
+    }
+    send(
+        &a,
+        "POST",
+        &batch,
+        "owner",
+        json!({"keyIds":[next,"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
+        404,
+    )
+    .await;
+    send(
+        &a,
+        "GET",
+        MACHINES,
+        new["apiKey"].as_str().unwrap(),
+        Value::Null,
+        200,
+    )
+    .await;
+    for count in [1, 0] {
+        let r = send(
+            &a,
+            "POST",
+            &batch,
+            "owner",
+            json!({"keyIds":[id,next]}),
+            200,
+        )
+        .await;
+        assert_eq!(r, json!({"revoked":count,"alreadyRevoked":2-count}));
+    }
+    let logs = send(
+        &a,
+        "GET",
+        &format!("{KEYS}/audit"),
+        "owner",
+        Value::Null,
+        200,
+    )
+    .await;
+    assert!(!logs.to_string().contains("broom_v2_"));
+    let events = logs["items"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|v| v["statusCode"] == 401 && v["authResult"] == "failed")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|v| v["statusCode"] == 200 && v["apiKeyId"] == *next)
+    );
+    let r = send(
+        &a,
+        "GET",
+        &format!("{KEYS}/audit?limit=1&keyId={id}"),
+        "owner",
+        Value::Null,
+        200,
+    )
+    .await;
+    let page = send(
+        &a,
+        "GET",
+        &format!("{KEYS}/audit?keyId={id}&cursor={}", r["nextCursor"]),
+        "owner",
+        Value::Null,
+        200,
+    )
+    .await;
+    assert!(!page["items"].as_array().unwrap().is_empty());
+    assert_ne!(page["items"][0]["id"], r["items"][0]["id"]);
+}
+
+#[tokio::test]
+async fn audit_failure_rolls_back_management_only() {
+    let path = std::env::temp_dir().join(format!("{}.db", auth::random_token()));
+    let a = app(database(path.to_str().unwrap()));
+    let old = send(
+        &a,
+        "POST",
+        KEYS,
+        "owner",
+        key(json!(["machines:read"])),
+        201,
+    )
+    .await;
+    let id = old["key"]["id"].as_str().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TRIGGER fail_audit BEFORE INSERT ON api_key_audit BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
+    for op in ["rotate", "revoke"] {
+        send(
+            &a,
+            "POST",
+            &format!("{KEYS}/{id}/{op}"),
+            "owner",
+            Value::Null,
+            500,
+        )
+        .await;
+    }
+    send(
+        &a,
+        "PATCH",
+        &format!("{KEYS}/{id}"),
+        "owner",
+        json!({"name":"changed"}),
+        500,
+    )
+    .await;
+    send(&a, "POST", KEYS, "owner", key(json!([])), 500).await;
+    send(
+        &a,
+        "POST",
+        &format!("{KEYS}/batch-revoke"),
+        "owner",
+        json!({"keyIds":[id]}),
+        500,
+    )
+    .await;
+    send(
+        &a,
+        "GET",
+        MACHINES,
+        old["apiKey"].as_str().unwrap(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let list = send(&a, "GET", KEYS, "owner", Value::Null, 200).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["name"], "test");
+    drop((conn, a));
+    std::fs::remove_file(path).unwrap();
 }

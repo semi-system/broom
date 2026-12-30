@@ -246,11 +246,16 @@ fn api_key_management_requires_specific_grants() {
         ("api-keys", &["get", "post"][..]),
         ("api-keys/{keyId}", &["get", "patch"][..]),
         ("api-keys/{keyId}/revoke", &["post"][..]),
+        ("api-keys/audit", &["get"][..]),
+        ("api-keys/batch-revoke", &["post"][..]),
+        ("api-keys/{keyId}/rotate", &["post"][..]),
     ] {
         let path = format!("/api/v2/{suffix}");
         for &method in methods {
             let operation = &doc["paths"][&path][method];
             let action = match method {
+                "get" if suffix.ends_with("audit") => "audit",
+                "post" if suffix.ends_with("rotate") => "rotate",
                 "get" => "read",
                 "patch" => "update",
                 "post" if suffix.ends_with("revoke") => "revoke",

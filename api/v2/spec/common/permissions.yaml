@@ -7,10 +7,10 @@ components:
         A caller can delegate only permissions it holds.
       enum:
         - 'api-keys:audit'
-        - 'api-keys:rotate'
         - 'api-keys:create'
         - 'api-keys:read'
         - 'api-keys:revoke'
+        - 'api-keys:rotate'
         - 'api-keys:update'
         - 'bench:read'
         - 'bench:request'
