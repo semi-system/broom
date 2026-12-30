@@ -6,6 +6,7 @@ components:
         A canonical resource:action ID in the shared account permission catalog.
         A caller can delegate only permissions it holds.
       enum:
+        - 'api-keys:audit'
         - 'api-keys:create'
         - 'api-keys:read'
         - 'api-keys:revoke'

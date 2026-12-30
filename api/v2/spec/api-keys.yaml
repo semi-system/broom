@@ -289,6 +289,52 @@ paths:
         '500':
           $ref: 'common/errors.yaml#/components/responses/InternalError'
 
+  /api/v2/api-keys/audit:
+    get:
+      tags: [API Keys]
+      operationId: listApiKeyAudit
+      x-broom-permission: api-keys:audit
+      summary: View API key audit events
+      description: |
+        **Required permission:** `api-keys:audit`
+
+        Search this server only. Use RFC 3339 timestamps and a limit of 1–200 (default 50).
+      parameters:
+        - {in: query, name: keyId, schema: {type: string}}
+        - {in: query, name: actor, schema: {type: string}}
+        - {in: query, name: action, schema: {type: string}}
+        - {in: query, name: result, schema: {type: string}}
+        - {in: query, name: statusCode, schema: {type: integer}}
+        - {in: query, name: from, schema: {type: string}}
+        - {in: query, name: to, schema: {type: string}}
+        - {in: query, name: limit, schema: {type: integer}}
+        - {in: query, name: cursor, schema: {type: integer}}
+      responses:
+        '200':
+          description: Newest local events first. Pass nextCursor as cursor until null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+                  nextCursor: {type: integer, format: int64, nullable: true}
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/ApiKeyWriteConflict'
+        '500':
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
+
 components:
   schemas:
     ApiKeyIdentifier:

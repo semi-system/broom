@@ -429,3 +429,72 @@ pub(super) async fn revoke(
         Ok(StatusCode::NO_CONTENT)
     })
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Filter {
+    key_id: Option<String>,
+    actor: Option<String>,
+    action: Option<String>,
+    result: Option<String>,
+    status_code: Option<u16>,
+    from: Option<String>,
+    to: Option<String>,
+    limit: Option<usize>,
+    cursor: Option<i64>,
+}
+pub(super) async fn audit(
+    State(st): State<SharedState>,
+    Extension(c): Extension<Caller>,
+    query: Result<axum::extract::Query<Filter>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<Value>, Error> {
+    let axum::extract::Query(q) = query.map_err(|_| Error::InvalidRequest)?;
+    let parse = |s: &str| OffsetDateTime::parse(s, &Rfc3339).map_err(|_| Error::InvalidRequest);
+    let from = q.from.as_deref().map(parse).transpose()?;
+    let to = q.to.as_deref().map(parse).transpose()?;
+    let mut cursor = q.cursor.unwrap_or(i64::MAX);
+    let limit = q.limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) || cursor <= 0 || matches!((from,to),(Some(a),Some(b)) if a>b) {
+        return Err(Error::InvalidRequest);
+    }
+    let keys = load(&st)?;
+    let mut items = Vec::new();
+    loop {
+        let rows = st.db.audit_page(cursor).map_err(|_| Error::InternalError)?;
+        let done = rows.len() < 256;
+        for (id, mut row) in rows {
+            cursor = id;
+            let ids = [row["apiKeyId"].as_str(), row["targetKeyId"].as_str()];
+            if c.key.is_some()
+                && (ids == [None, None] || ids.iter().flatten().any(|i| !visible(&keys, i, &c)))
+            {
+                continue;
+            }
+            if q.key_id
+                .as_ref()
+                .is_some_and(|k| !ids.contains(&Some(k.as_str())))
+                || q.actor.as_ref().is_some_and(|v| row["actor"] != *v)
+                || q.action.as_ref().is_some_and(|v| row["action"] != *v)
+                || q.result.as_ref().is_some_and(|v| row["result"] != *v)
+                || q.status_code.is_some_and(|v| row["statusCode"] != v)
+            {
+                continue;
+            }
+            let at = parse(row["timestamp"].as_str().unwrap_or_default())
+                .map_err(|_| Error::InternalError)?;
+            if from.is_some_and(|v| at < v) || to.is_some_and(|v| at > v) {
+                continue;
+            }
+            row["id"] = id.into();
+            items.push(row);
+            if items.len() == limit {
+                return Ok(Json(json!({"items":items,"nextCursor":cursor})));
+            }
+        }
+        if done {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(Json(json!({"items":items,"nextCursor":null})))
+}

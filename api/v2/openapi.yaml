@@ -41,6 +41,8 @@ paths:
     $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys'
   /api/v2/api-keys/{keyId}:
     $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1{keyId}'
+  /api/v2/api-keys/audit:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1audit'
   /api/v2/api-keys/{keyId}/revoke:
     $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1{keyId}~1revoke'
   /api/v2/health:

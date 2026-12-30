@@ -231,6 +231,7 @@ permission_catalog! {
         Delete => "delete", "Delete account roles";
     }
     ApiKeys(ApiKeyAction) "api-keys" {
+        Audit => "audit", "View API key audit events";
         Read => "read", "View key metadata";
         Create => "create", "Issue keys";
         Update => "update", "Edit keys";

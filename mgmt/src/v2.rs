@@ -208,6 +208,7 @@ fn register_routes(
             keys = keys.route($path, protect($path, &method, $permission, route));
         }};
     }
+    register_key!(GET, "/api/v2/api-keys/audit", "api-keys:audit", audit);
     register_key!(GET, keys::COLLECTION, "api-keys:read", list);
     register_key!(POST, keys::COLLECTION, "api-keys:create", issue);
     register_key!(GET, keys::ITEM, "api-keys:read", read);
