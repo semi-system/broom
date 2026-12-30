@@ -9,9 +9,6 @@ last_modified_at: 2026-12-30
 
 [API v2](/docs/api/v2/) | [Authentication](/docs/api/v2/authentication.html) | [API keys](/docs/api/v2/api-keys.html)
 
-**Design proposal.** The shared catalog exists in `mgmt/src/auth/permissions.rs`.
-The management server still uses v1 access rules for machine operations.
-
 Accounts and API keys share one permission catalog and
 one check for each protected operation. An account inherits permissions from
 its role. Each API key stores its own explicit list in `grants`. Creating a
@@ -50,10 +47,8 @@ operation has one canonical permission. V2 rejects bare names and the
 
 ## Target machine routes
 
-The v2 panel and external applications will use the same routes. The
-initial key permissions proposed here are `machines:read`, `machines:wake`
-and `machines:power`. The current contract documents only the two reads
-for keys and reserves registration for an Owner session.
+The server supports listing, reading and registering machines.
+The remaining routes below are planned. A grant alone does not add an endpoint.
 
 | Method | Target path | Required permission |
 | --- | --- | --- |
@@ -71,8 +66,7 @@ for keys and reserves registration for an Owner session.
 The standard actions are `read` (inspect), `create` (add), `update` (edit),
 `delete` (remove) and `admin` (all actions on that resource). A check succeeds
 with the requested permission or the corresponding resource's `admin`
-permission. All other actions are independent. Credential restrictions
-and Owner-session requirements still apply.
+permission. All other actions are independent. API key source and delegation restrictions still apply.
 
 The table maps the [v1 route catalog](/docs/api/v1.html) to proposed v2 permissions.
 It describes the target design. The [access matrix](/docs/api/v2/authentication.html)
@@ -123,16 +117,15 @@ separate from ordinary reads and edits.
   `StandardAction` where all five apply. Enumerate the supported subset
   and dedicated commands for other resources. A machine action cannot be
   constructed for a game disk. Use `Permissions = BTreeSet<Permission>`.
-- Register each ID once with its description and eligibility for API keys.
+- Register each ID once with its description.
   Use that registry for serialization, input validation, panel selectors,
   schema generation and reference docs. Test uniqueness and round trips.
 - Authenticate the session or Bearer credential, then resolve the caller's
   permissions. Enforce credential restrictions before checking the required
-  permission. Only an Owner account can pass an Owner-session check.
+  permission.
   Key requests must also pass expiry, revocation and source checks.
-- Default to no access. Reject unknown IDs, unsupported combinations and
-  grants outside the key allowlist. Adding an operation or permission never
-  adds grants to stored keys. Recheck eligibility when authorizing requests.
+- Default to no access. Reject unknown IDs, duplicate grants and unsupported combinations.
+  Never add explicit grants to stored keys automatically.
 - Check the actual operation, including request parameters. Validate all
   required permissions before a batch write. For example, a mixed import
   requires both create and update. Keep public health, sign-in and machine

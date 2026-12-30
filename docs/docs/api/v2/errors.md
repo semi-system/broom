@@ -24,6 +24,7 @@ HTTP 409.
 | --- | --- | --- |
 | 400 | `invalid_request` | Check the request fields, ID and pagination bounds. |
 | 401 | `unauthorized` | Sign in or supply a valid API key on an operation that accepts it. |
+| 403 | `https_required` | Use the HTTPS listener for protected operations. |
 | 403 | `forbidden` | Check the session's access or the key's grant and allowed source network. |
 | 404 | `not_found` | Check the machine or key ID. |
 | 409 | `conflict` | Resolve a conflicting registration or lease, or replace an inactive key. |

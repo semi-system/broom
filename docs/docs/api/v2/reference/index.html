@@ -35,6 +35,7 @@ last_modified_at: 2026-12-30
       Scalar.createApiReference('#reference', {
         content: await response.text(),
         layout: 'modern',
+        authentication: { preferredSecurityScheme: 'apiKey' },
         // The contract uses a relative server URL for installed Broom instances.
         servers: [{ url: 'https://broom.example', description: 'Replace with your Broom server' }],
         showDeveloperTools: 'never',

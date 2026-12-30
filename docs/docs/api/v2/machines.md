@@ -1,6 +1,6 @@
 ---
 title: API v2 machines
-description: Review the proposed machine management endpoints and their request and response formats.
+description: Review the machine management endpoints and their request and response formats.
 permalink: /docs/api/v2/machines.html
 redirect_from: /api/v2/machines.html
 date: 2026-12-28
@@ -9,15 +9,13 @@ last_modified_at: 2026-12-30
 
 [API v2](/docs/api/v2/) | [Current v1 routes](/docs/api/v1.html)
 
-The machine API is a draft. Listing and reading registrations support a
-browser session or an [API key](/docs/api/v2/api-keys.html) with `machines:read`
-from an allowed source. Registration requires an Owner session.
+Use [either authentication method](/docs/api/v2/authentication.html) over HTTPS.
 
-| Method | Path | Account | Success |
+| Method | Path | Permission | Success |
 | --- | --- | --- | --- |
-| GET | `/api/v2/machines` | Session or API key with `machines:read` | 200 with a page |
-| GET | `/api/v2/machines/{id}` | Session or API key with `machines:read` | 200 with a machine |
-| POST | `/api/v2/machines` | Owner session | 201 with the created machine |
+| GET | `/api/v2/machines` | `machines:read` | 200 with a page |
+| GET | `/api/v2/machines/{id}` | `machines:read` | 200 with a machine |
+| POST | `/api/v2/machines` | `machines:create` | 201 with the created machine |
 
 ## Register a machine
 

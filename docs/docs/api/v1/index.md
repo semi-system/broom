@@ -27,5 +27,5 @@ release, sign in to the web admin and open either path on the same server.
 
 The server generates the v1 document from Rust handler annotations and
 access rules. [API v2](/docs/api/v2/) uses a separate OpenAPI contract.
-Public health checks are available in v2. Continue using v1 for machine
-management while v2 Machines and API keys are in draft.
+Use the [v2 guide](/docs/api/v2/) for health checks, machine registrations
+and API key management. Existing v1 clients can continue using their current URLs.

@@ -53,13 +53,12 @@ The server can provide DHCP, TFTP and DNS on the client network.
 
 The v1 management API keeps its original `/api/...` URLs and
 serves a generated description at `/api/openapi.json` after sign-in.
-The [v2 contract](api/v2/openapi.yaml) reserves `/api/v2/...` for new
-operations. Its [standalone Rust crate](api/v2/rust/) is tested separately
-and is not mounted in `bootrom-mgmt`. See the [API guide](api/README.md).
-The management server implements public [v2 health checks](docs/docs/api/v2/health.md)
-for the whole server and individual components over HTTP and HTTPS.
-All other v2 operations require HTTPS. Machines and API keys remain
-drafts. The [shared permission catalog](mgmt/src/auth/permissions.rs) defines
+The [v2 router](mgmt/src/v2.rs) mounts public health checks, the
+[Machines adapter](api/v2/rust/) and API key management. The HTTPS listener
+marks requests before routing. Public operations accept either transport.
+Other operations require HTTPS and a valid Bearer token or session.
+The [v2 contract](api/v2/openapi.yaml) records each required permission.
+The [shared permission catalog](mgmt/src/auth/permissions.rs) defines
 resource actions for accounts and keys. V1 handlers retain their existing guards.
 
 ## Process boundary

@@ -12,7 +12,7 @@ last_modified_at: 2026-12-30
 **Use [API v2](/docs/api/v2/) for external integrations.** It provides full
 OpenAPI support. [Browse the v2 reference in Scalar](/docs/api/v2/reference/).
 [Health checks](/docs/api/v2/health.html) are available now.
-Machine management and API key operations are still in draft.
+Check your installed version for machine registration and API key support.
 
 We designed v1 for the Broom web admin panel, not for external services.
 The panel still uses v1, and we're gradually moving it to v2.

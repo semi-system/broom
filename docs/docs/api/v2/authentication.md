@@ -1,6 +1,6 @@
 ---
 title: API v2 authentication
-description: Access public health reports, use browser sessions, and review draft API key access.
+description: Access public health reports, use browser sessions, and authenticate with API keys.
 permalink: /docs/api/v2/authentication.html
 redirect_from: /api/v2/authentication.html
 date: 2026-12-28
@@ -9,31 +9,36 @@ last_modified_at: 2026-12-30
 
 [API v2](/docs/api/v2/) | [Current v1 routes](/docs/api/v1.html)
 
-The [shared permission design](/docs/api/v2/permissions.html) describes how
-accounts inherit permissions from roles and API keys receive grants directly.
-The following matrix covers the current OpenAPI draft.
+## Public requests
 
-## Access matrix
+Health checks accept HTTP and HTTPS and ignore credentials. Send no cookies
+or tokens. All other v2 operations require HTTPS, even if the server has
+no working HTTPS listener. Plain HTTP returns `403 https_required`.
 
-| Request | Anonymous | Member session | Owner session | API key |
-| --- | --- | --- | --- | --- |
-| Component health | Status only | Status only | Status only | Status only |
-| Server health | Full report | Full report | Full report | Full report |
-| List or read machines (draft) | 401 | Allowed | Allowed | Allowed with `machines:read` |
-| Register a machine (draft) | 401 | 403 | Allowed | Owner session required |
-| Manage API keys (draft) | 401 | 403 | Allowed | Owner session required |
+## Authenticated requests
 
-Use the existing `broom_session` cookie for browser requests. A member is
-a signed-in account without owner privileges. The [API key draft](/docs/api/v2/api-keys.html)
-describes Bearer authentication for the two v2 Machines reads, including
-source restrictions and credential precedence. Send session cookies and Bearer
-tokens only over HTTPS.
+Use one of the following headers over HTTPS.
 
-## Health requests
+- API key — `Authorization: Bearer <api-key>`
+- Browser session — `Cookie: broom_session=<session-id>`
 
-Use HTTP or HTTPS without credentials for public health checks.
-Every caller receives the same report from `GET /api/v2/health`.
-Individual checks such as `GET /api/v2/health/dns` return only the component
-status. Session cookies do not affect either response.
+If both are present, Broom uses the Authorization header. Invalid credentials
+return `401` without falling back to the cookie. Do not log either header.
 
-Redact session cookies and Authorization headers from logs and traces.
+## Required permissions
+
+Accounts inherit [permissions](/docs/api/v2/permissions.html) from their roles.
+Keys have explicit grants. Both pass the same permission check.
+Owners have all permissions. A missing permission returns `403 forbidden`.
+
+| Operation | Permission |
+| --- | --- |
+| List or read machines | `machines:read` |
+| Register a machine | `machines:create` |
+| List keys or read metadata | `api-keys:read` |
+| Issue a key | `api-keys:create` |
+| Edit a key | `api-keys:update` |
+| Revoke a key | `api-keys:revoke` |
+
+Keys also require a matching source network and a valid delegation chain.
+See [delegation rules](/docs/api/v2/api-keys.html#delegation).

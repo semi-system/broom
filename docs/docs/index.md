@@ -21,4 +21,4 @@ reference, grouped like the web admin's menu.
 | [Windows](windows.md) | guest user, SSD room, golden downloads, base mode |
 | [Settings](settings.md) | accounts, roles, HTTPS, boot menu, updates, backup |
 | [Troubleshooting](troubleshooting.md) | symptoms and what to check |
-| [API reference](/docs/api/) | v1 routes, v2 health checks, Swagger UI and draft operations |
+| [API reference](/docs/api/) | v1 routes, v2 health checks, machine registration and API keys |
