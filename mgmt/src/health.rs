@@ -142,14 +142,21 @@ impl Cache {
                     let deadline = Instant::now() + ROUND_TIMEOUT;
                     // The server owns this round. Losing an HTTP client does not cancel it.
                     tokio::spawn(async move {
-                        let report =
-                            match tokio::spawn(async move { refresh(deadline).await }).await {
-                                Ok(report) => report,
-                                Err(err) => {
-                                    tracing::warn!(%err, "health probe round failed");
-                                    Report::unavailable()
-                                }
-                            };
+                        let report = match tokio::spawn(async move {
+                            timeout_at(deadline, refresh(deadline)).await
+                        })
+                        .await
+                        {
+                            Ok(Ok(report)) => report,
+                            Ok(Err(_)) => {
+                                tracing::warn!("health probe round timed out");
+                                Report::unavailable()
+                            }
+                            Err(err) => {
+                                tracing::warn!(%err, "health probe round failed");
+                                Report::unavailable()
+                            }
+                        };
                         let snapshot = Arc::new(Snapshot::new(report));
                         *cache.0.lock() = CacheState::Ready(snapshot.clone());
                         sender.send_replace(Some(snapshot));
@@ -406,18 +413,12 @@ async fn configured_probes(
         dns(&settings, probe_deadline),
         https(&settings, probe_deadline),
     );
-    let (dhcp, dhcp_required) = match settings.get("dhcp_mode", "off") {
-        "full" => (listener_status(dhcp_running), true),
-        "off" => (ComponentStatus::Disabled, false),
-        _ => (ComponentStatus::Unavailable, true),
-    };
-    let iscsi_required = (|| {
-        let games = settings.list::<crate::games::Disk>("games_disks")?;
-        let goldens = settings.list::<crate::diskless::Golden>("diskless_goldens")?;
-        Ok(!games.is_empty()
-            || !goldens.is_empty()
-            || settings.images.iter().any(|img| img.os == "linux"))
-    })();
+    let (dhcp, dhcp_required) = dhcp_status(
+        settings.get("dhcp_mode", "off"),
+        crate::cluster::secondary(),
+        dhcp_running,
+    );
+    let iscsi_required = iscsi_required(&settings);
     Ok(ConfiguredProbes {
         iscsi_required,
         storage: observed("storage", storage_result),
@@ -429,6 +430,25 @@ async fn configured_probes(
         https,
         https_required,
     })
+}
+
+fn dhcp_status(mode: &str, secondary: bool, running: bool) -> (ComponentStatus, bool) {
+    if !matches!(mode, "full" | "off") {
+        return (ComponentStatus::Unavailable, true);
+    }
+    if crate::dhcp::needs_listener(secondary, mode) {
+        (listener_status(running), true)
+    } else {
+        (ComponentStatus::Disabled, false)
+    }
+}
+
+fn iscsi_required(settings: &Settings) -> Result<bool, String> {
+    let games = settings.list::<crate::games::Disk>("games_disks")?;
+    let goldens = settings.list::<crate::diskless::Golden>("diskless_goldens")?;
+    Ok(!games.is_empty()
+        || !goldens.is_empty()
+        || settings.images.iter().any(|img| img.os == "linux"))
 }
 
 async fn dns(settings: &Settings, deadline: Instant) -> (ComponentStatus, bool) {

@@ -164,3 +164,53 @@ async fn component_responses_use_their_own_state_and_only_known_paths_are_public
         );
     }
 }
+
+#[test]
+fn dhcp_health_follows_listener_duty() {
+    use ComponentStatus::{Disabled, Ok, Unavailable};
+    for running in [true, false] {
+        let expected = if running { Ok } else { Unavailable };
+        assert_eq!(dhcp_status("off", false, running), (Disabled, false));
+        assert_eq!(dhcp_status("off", true, running), (expected, true));
+        for secondary in [true, false] {
+            assert_eq!(dhcp_status("full", secondary, running), (expected, true));
+            assert_eq!(
+                dhcp_status("invalid", secondary, running),
+                (Unavailable, true)
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn round_timeout_and_panic_are_cached_and_recover() {
+    let cache = Cache::default();
+    let start = Instant::now();
+    let timeout = cache.get(|_| std::future::pending()).await;
+    assert_eq!(Instant::now() - start, ROUND_TIMEOUT);
+    assert_eq!(timeout.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        timeout
+            .components
+            .values()
+            .all(|v| *v == ComponentStatus::Unavailable)
+    );
+    assert!(Arc::ptr_eq(
+        &timeout,
+        &cache.get(|_| async { panic!("early refresh") }).await
+    ));
+    advance(TTL).await;
+    let failed = cache.get(|_| async { panic!("private diagnostic") }).await;
+    assert!(!Arc::ptr_eq(&timeout, &failed));
+    assert_eq!(failed.body, timeout.body);
+    advance(TTL).await;
+    let healthy = cache
+        .get(|_| async { Report::collect(all_ok(), false) })
+        .await;
+    assert_eq!(healthy.status, StatusCode::OK);
+    advance(TTL - Duration::from_millis(1)).await;
+    assert!(Arc::ptr_eq(
+        &healthy,
+        &cache.get(|_| async { Report::unavailable() }).await
+    ));
+}
