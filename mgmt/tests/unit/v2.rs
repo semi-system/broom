@@ -963,3 +963,56 @@ async fn only_one_concurrent_rotation_succeeds() {
     codes.sort();
     assert_eq!(codes, [201, 409]);
 }
+
+#[tokio::test]
+async fn scoped_audit_survives_restart() {
+    let path = std::env::temp_dir().join(format!("{}.db", auth::random_token()));
+    let open = || database(path.to_str().unwrap());
+    let a = app(open());
+    let issued = send(
+        &a,
+        "POST",
+        KEYS,
+        "owner",
+        key(json!(["api-keys:audit"])),
+        201,
+    )
+    .await;
+    let token = issued["apiKey"].as_str().unwrap();
+    let other = send(&a, "POST", KEYS, "owner", key(json!([])), 201).await;
+    let other_id = other["key"]["id"].as_str().unwrap();
+    send(&a, "GET", MACHINES, token, Value::Null, 403).await;
+    send(&a, "GET", MACHINES, "invalid", Value::Null, 401).await;
+    drop(a);
+    let st = open();
+    let a = routes(st.clone()).with_state(st);
+    let get = |query: &'static str| {
+        let url = format!("{KEYS}/audit?{query}");
+        let a = &a;
+        async move { send(a, "GET", &url, token, Value::Null, 200).await }
+    };
+    let failed = get("statusCode=403&result=failure&action=request").await;
+    assert_eq!(failed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(failed["items"][0]["authorizationResult"], "denied");
+    assert_eq!(get("statusCode=401").await["items"], json!([]));
+    assert!(!get("limit=200").await.to_string().contains(other_id));
+    for query in [
+        "limit=0",
+        "limit=201",
+        "cursor=-1",
+        "from=abc",
+        "from=2030-01-01T00:00:00Z&to=2029-01-01T00:00:00Z",
+    ] {
+        send(
+            &a,
+            "GET",
+            &format!("{KEYS}/audit?{query}"),
+            token,
+            Value::Null,
+            400,
+        )
+        .await;
+    }
+    drop(a);
+    std::fs::remove_file(path).unwrap();
+}

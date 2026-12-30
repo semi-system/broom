@@ -12,10 +12,24 @@ const expected = JSON.parse(read(path.join(site, 'openapi.json')))
 
 function checkDocument(doc) {
   assert.equal(doc.paths['/api/v2/api-keys'].post.operationId, 'createApiKey')
+  assert.equal(doc.paths['/api/v2/api-keys/audit'].get.operationId, 'listApiKeyAudit')
+  assert.equal(doc.paths['/api/v2/api-keys/batch-revoke'].post.operationId, 'batchRevokeApiKeys')
+  assert.equal(doc.paths['/api/v2/api-keys/{keyId}/rotate'].post.operationId, 'rotateApiKey')
   for (const match of JSON.stringify(doc).matchAll(/"\$ref":"([^"]+)"/g)) {
     assert.ok(match[1].startsWith('#/'), `External reference: ${match[1]}`)
   }
   assert.deepEqual(doc, expected)
+}
+
+async function checkKeyOperations(page) {
+  await page.getByText('API Keys', { exact: true }).first().click()
+  const operations = Object.entries(expected.paths)
+    .filter(([url]) => url.startsWith('/api/v2/api-keys'))
+    .flatMap(([, item]) => Object.values(item).filter(op => op.operationId))
+  assert.equal(operations.length, 8)
+  for (const op of operations) {
+    await page.getByText(op.summary, { exact: true }).first().waitFor({ state: 'attached' })
+  }
 }
 
 async function test(page) {
@@ -42,6 +56,7 @@ async function test(page) {
   })
 
   await page.goto(origin + '/docs/api/v2/reference/')
+  await checkKeyOperations(page)
   for (const format of ['JSON', 'YAML']) {
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -55,6 +70,7 @@ async function test(page) {
   await page.goto(origin + '/v2/docs')
   const link = page.locator('a[href$="/v2/docs/openapi.yaml"]')
   await link.waitFor()
+  await checkKeyOperations(page)
   const response = await page.evaluate(async href => (await fetch(href)).text(), await link.getAttribute('href'))
   checkDocument(yaml.parse(response))
   console.log('Verified Swagger UI download')
