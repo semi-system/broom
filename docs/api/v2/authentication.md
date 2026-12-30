@@ -3,10 +3,14 @@ title: API v2 authentication
 description: Access public health reports, use browser sessions, and review draft API key access.
 permalink: /api/v2/authentication.html
 date: 2026-12-28
-last_modified_at: 2026-12-29
+last_modified_at: 2026-12-30
 ---
 
 [API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
+
+The [shared permission design](/api/v2/permissions.html) describes how
+accounts inherit permissions from roles and API keys receive grants directly.
+The following matrix covers the current OpenAPI draft.
 
 ## Access matrix
 
@@ -15,7 +19,7 @@ last_modified_at: 2026-12-29
 | Server health | Full report | Full report | Full report | Full report |
 | List or read machines (draft) | 401 | Allowed | Allowed | Allowed with `machines:read` |
 | Register a machine (draft) | 401 | 403 | Allowed | Owner session required |
-| Manage API keys or grant sets (draft) | 401 | 403 | Allowed | Owner session required |
+| Manage API keys (draft) | 401 | 403 | Allowed | Owner session required |
 
 Use the existing `broom_session` cookie for browser requests. A member is
 a signed-in account without owner privileges. The [API key draft](/api/v2/api-keys.html)

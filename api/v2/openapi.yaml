@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Broom Management API
-  version: 2.0.0-draft.4
+  version: 2.0.0-draft.5
   description: |
     All v2 operations require HTTPS, including public health checks.
     The public Health operation is available on the running management server.
@@ -31,8 +31,6 @@ tags:
     description: Draft operations for issuing, inspecting, and revoking API keys. An Owner session is required.
     externalDocs:
       url: https://broom.hainth.edu.vn/api/v2/api-keys.html
-  - name: API Key Grant Sets
-    description: Draft operations for managing reusable API key grants. An Owner session is required.
 paths:
   /api/v2/health:
     get:
@@ -225,7 +223,9 @@ paths:
       tags: [API Keys]
       operationId: createApiKey
       summary: Issue an API key
-      description: The response includes the full key once. Copy it before closing the response.
+      description: |
+        Omitted grants default to an empty list. The response includes the
+        full key once. Copy it before closing the response.
       x-broom-access: owner
       security:
         - session: []
@@ -257,8 +257,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/ApiKeyResourceNotFound'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
@@ -292,7 +290,8 @@ paths:
       summary: Update an active API key
       description: |
         Omitted fields keep their value. An explicit null expiry removes the
-        expiry date. A supplied CIDR list replaces the previous list.
+        expiry date. Supplied CIDRs or grants replace the corresponding list.
+        Send grants: [] to clear all permissions.
       x-broom-access: owner
       security:
         - session: []
@@ -343,142 +342,7 @@ paths:
           $ref: '#/components/responses/ApiKeyResourceNotFound'
         '500':
           $ref: '#/components/responses/InternalError'
-  /api/v2/api-key-grant-sets:
-    get:
-      tags: [API Key Grant Sets]
-      operationId: listApiKeyGrantSets
-      summary: List API key grant sets
-      x-broom-access: owner
-      security:
-        - session: []
-      responses:
-        '200':
-          description: Available grant sets and their active key counts.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiKeyGrantSetList'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '500':
-          $ref: '#/components/responses/InternalError'
-    post:
-      tags: [API Key Grant Sets]
-      operationId: createApiKeyGrantSet
-      summary: Create an API key grant set
-      x-broom-access: owner
-      security:
-        - session: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateApiKeyGrantSet'
-      responses:
-        '201':
-          description: Created API key grant set.
-          headers:
-            Location:
-              required: true
-              description: Relative URL of the created grant set.
-              schema:
-                type: string
-                example: /api/v2/api-key-grant-sets/24a3af0c24f74e84953a7ba789106cdf
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ApiKeyGrantSet'
-        '400':
-          $ref: '#/components/responses/InvalidApiKeyRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '500':
-          $ref: '#/components/responses/InternalError'
-  /api/v2/api-key-grant-sets/{grantSetId}:
-    parameters:
-      - $ref: '#/components/parameters/ApiKeyGrantSetId'
-    get:
-      tags: [API Key Grant Sets]
-      operationId: getApiKeyGrantSet
-      summary: Read an API key grant set
-      x-broom-access: owner
-      security:
-        - session: []
-      responses:
-        '200':
-          $ref: '#/components/responses/ApiKeyGrantSetMetadata'
-        '400':
-          $ref: '#/components/responses/InvalidApiKeyRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/ApiKeyResourceNotFound'
-        '500':
-          $ref: '#/components/responses/InternalError'
-    patch:
-      tags: [API Key Grant Sets]
-      operationId: updateApiKeyGrantSet
-      summary: Update an API key grant set
-      description: |
-        Omitted fields keep their value. A supplied grant list replaces
-        the previous list. Assigned keys use the updated permissions on
-        their next request.
-      x-broom-access: owner
-      security:
-        - session: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UpdateApiKeyGrantSet'
-      responses:
-        '200':
-          $ref: '#/components/responses/ApiKeyGrantSetMetadata'
-        '400':
-          $ref: '#/components/responses/InvalidApiKeyRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/ApiKeyResourceNotFound'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '500':
-          $ref: '#/components/responses/InternalError'
-    delete:
-      tags: [API Key Grant Sets]
-      operationId: deleteApiKeyGrantSet
-      summary: Delete an unused API key grant set
-      description: Expired and revoked keys keep their historical grant set reference.
-      x-broom-access: owner
-      security:
-        - session: []
-      responses:
-        '204':
-          description: Grant set deleted.
-        '400':
-          $ref: '#/components/responses/InvalidApiKeyRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/ApiKeyResourceNotFound'
-        '409':
-          $ref: '#/components/responses/ApiKeyGrantSetInUse'
-        '500':
-          $ref: '#/components/responses/InternalError'
+
 components:
   securitySchemes:
     session:
@@ -502,12 +366,6 @@ components:
   parameters:
     ApiKeyId:
       name: keyId
-      in: path
-      required: true
-      schema:
-        $ref: '#/components/schemas/ApiKeyIdentifier'
-    ApiKeyGrantSetId:
-      name: grantSetId
       in: path
       required: true
       schema:
@@ -661,14 +519,14 @@ components:
     ApiKey:
       type: object
       additionalProperties: false
-      required: [id, name, grantSetId, allowedCidrs, expiresAt, createdAt, createdBy, revokedAt, lastUsedAt, status]
+      required: [id, name, grants, allowedCidrs, expiresAt, createdAt, createdBy, revokedAt, lastUsedAt, status]
       properties:
         id:
           $ref: '#/components/schemas/ApiKeyIdentifier'
         name:
           $ref: '#/components/schemas/ApiKeyName'
-        grantSetId:
-          $ref: '#/components/schemas/ApiKeyIdentifier'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
         allowedCidrs:
           $ref: '#/components/schemas/ApiKeyAllowedCidrs'
         expiresAt:
@@ -695,7 +553,7 @@ components:
       example:
         id: 87d200fba20540cb955bbaa02336fae4
         name: Inventory sync
-        grantSetId: 24a3af0c24f74e84953a7ba789106cdf
+        grants: ['machines:read']
         allowedCidrs: ['192.0.2.0/24']
         expiresAt: null
         createdAt: '2026-12-29T09:00:00Z'
@@ -715,19 +573,19 @@ components:
     CreateApiKey:
       type: object
       additionalProperties: false
-      required: [name, grantSetId, allowedCidrs, expiresAt]
+      required: [name, allowedCidrs, expiresAt]
       properties:
         name:
           $ref: '#/components/schemas/ApiKeyName'
-        grantSetId:
-          $ref: '#/components/schemas/ApiKeyIdentifier'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
         allowedCidrs:
           $ref: '#/components/schemas/ApiKeyAllowedCidrs'
         expiresAt:
           $ref: '#/components/schemas/ApiKeyExpiry'
       example:
         name: Inventory sync
-        grantSetId: 24a3af0c24f74e84953a7ba789106cdf
+        grants: ['machines:read']
         allowedCidrs: ['192.0.2.0/24']
         expiresAt: null
     UpdateApiKey:
@@ -737,8 +595,8 @@ components:
       properties:
         name:
           $ref: '#/components/schemas/ApiKeyName'
-        grantSetId:
-          $ref: '#/components/schemas/ApiKeyIdentifier'
+        grants:
+          $ref: '#/components/schemas/ApiKeyGrants'
         allowedCidrs:
           $ref: '#/components/schemas/ApiKeyAllowedCidrs'
         expiresAt:
@@ -762,69 +620,17 @@ components:
       type: array
       uniqueItems: true
       description: |
-        Each grant is a Perm value from the same permission set (Perms)
-        used by accounts. Only permissions listed here can be assigned to keys.
+        Each key holds its own list of shared account permission IDs.
+        New permissions require explicit grants.
       items:
-        $ref: '#/components/schemas/Perm'
+        $ref: '#/components/schemas/Permission'
       example: ['machines:read']
-    Perm:
+    Permission:
       type: string
       description: |
-        Account permission ID assignable to API keys in this draft.
-        Implement machines:read as the shared Perm::MachinesRead value.
-        It is not yet in the running server's account permission catalog.
+        The subset of resource:action permissions eligible for API keys
+        in this draft. Power commands are planned in the design guide.
       enum: ['machines:read']
-    ApiKeyGrantSet:
-      type: object
-      additionalProperties: false
-      required: [id, name, grants, activeKeyCount]
-      properties:
-        id:
-          $ref: '#/components/schemas/ApiKeyIdentifier'
-        name:
-          $ref: '#/components/schemas/ApiKeyName'
-        grants:
-          $ref: '#/components/schemas/ApiKeyGrants'
-        activeKeyCount:
-          type: integer
-          minimum: 0
-      example:
-        id: 24a3af0c24f74e84953a7ba789106cdf
-        name: Inventory reader
-        grants: ['machines:read']
-        activeKeyCount: 1
-    ApiKeyGrantSetList:
-      type: object
-      additionalProperties: false
-      required: [items]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/ApiKeyGrantSet'
-    CreateApiKeyGrantSet:
-      type: object
-      additionalProperties: false
-      required: [name, grants]
-      properties:
-        name:
-          $ref: '#/components/schemas/ApiKeyName'
-        grants:
-          $ref: '#/components/schemas/ApiKeyGrants'
-      example:
-        name: Inventory reader
-        grants: ['machines:read']
-    UpdateApiKeyGrantSet:
-      type: object
-      additionalProperties: false
-      minProperties: 1
-      properties:
-        name:
-          $ref: '#/components/schemas/ApiKeyName'
-        grants:
-          $ref: '#/components/schemas/ApiKeyGrants'
-      example:
-        grants: []
     Error:
       type: object
       required: [code, message]
@@ -914,12 +720,6 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ApiKey'
-    ApiKeyGrantSetMetadata:
-      description: API key grant set and its active key count.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ApiKeyGrantSet'
     InvalidApiKeyRequest:
       description: Invalid path ID, request fields, or grant.
       content:
@@ -954,14 +754,14 @@ components:
             code: forbidden
             message: Access denied
     ApiKeyResourceNotFound:
-      description: The requested key or grant set does not exist.
+      description: The requested key does not exist.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
             code: not_found
-            message: Key or grant set not found
+            message: Key not found
     InactiveApiKey:
       description: An expired or revoked key cannot be updated.
       content:
@@ -971,12 +771,3 @@ components:
           example:
             code: conflict
             message: Issue a new key to replace an expired or revoked key
-    ApiKeyGrantSetInUse:
-      description: The grant set is assigned to at least one active key.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
-          example:
-            code: conflict
-            message: Revoke or reassign the grant set's active keys before deleting it

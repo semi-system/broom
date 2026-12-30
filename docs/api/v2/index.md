@@ -4,7 +4,7 @@ description: Use the public health check and review draft machine management and
 permalink: /api/v2/
 redirect_from: /api/v2.html
 date: 2026-12-28
-last_modified_at: 2026-12-29
+last_modified_at: 2026-12-30
 ---
 
 [All APIs](/api/) | [Current v1 routes](/api/v1.html)
@@ -31,11 +31,11 @@ enabled. Health is public with either setting.
 | [Read a registration](/api/v2/machines.html) | `GET /api/v2/machines/{id}` | Session or API key with `machines:read` |
 | [Register a machine](/api/v2/machines.html#register-a-machine) | `POST /api/v2/machines` | Owner session |
 | [Manage API keys](/api/v2/api-keys.html#manage-and-rotate-keys) | `/api/v2/api-keys` | Owner session |
-| [Manage API key grant sets](/api/v2/api-keys.html#manage-and-rotate-keys) | `/api/v2/api-key-grant-sets` | Owner session |
 
 ## Design guides
 
 - [Conventions](/api/v2/conventions.html) covers URLs, JSON fields and pagination.
 - [Authentication](/api/v2/authentication.html) explains session and draft Bearer access.
-- [API keys](/api/v2/api-keys.html) covers grant sets, issuance, source networks, and audit records.
+- [Permissions](/api/v2/permissions.html) maps v1 capabilities to shared v2 permissions.
+- [API keys](/api/v2/api-keys.html) covers per-key grants, issuance, source networks, and audit records.
 - [Errors](/api/v2/errors.html) distinguishes failed requests from negative health results.
