@@ -59,7 +59,10 @@ Use a [Bearer token or session cookie](/docs/api/v2/authentication.html).
 | [List keys](/docs/api/v2/api-keys.html#manage-and-rotate-keys) | `GET /api/v2/api-keys` | `api-keys:read` |
 | [Read key metadata](/docs/api/v2/api-keys.html#audit-and-last-use) | `GET /api/v2/api-keys/{keyId}` | `api-keys:read` |
 | [Update a key](/docs/api/v2/api-keys.html#update-an-active-key) | `PATCH /api/v2/api-keys/{keyId}` | `api-keys:update` |
-| [Revoke a key](/docs/api/v2/api-keys.html#rotate-without-disabling-the-replacement) | `POST /api/v2/api-keys/{keyId}/revoke` | `api-keys:revoke` |
+| [Revoke a key](/docs/api/v2/api-keys.html#revoke-one-or-more-keys) | `POST /api/v2/api-keys/{keyId}/revoke` | `api-keys:revoke` |
+| [Search audit history](/docs/api/v2/api-keys.html#find-an-api-call-or-change) | `GET /api/v2/api-keys/audit` | `api-keys:audit` |
+| [Rotate a key](/docs/api/v2/api-keys.html#rotate-an-active-key) | `POST /api/v2/api-keys/{keyId}/rotate` | `api-keys:rotate` |
+| [Revoke multiple keys](/docs/api/v2/api-keys.html#revoke-one-or-more-keys) | `POST /api/v2/api-keys/batch-revoke` | `api-keys:revoke` |
 
 ## Design guides
 

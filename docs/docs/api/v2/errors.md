@@ -28,9 +28,9 @@ HTTP 409.
 | 403 | `forbidden` | Check the session's access or the key's grant and allowed source network. |
 | 404 | `not_found` | Check the ID and whether the key is visible to the caller. |
 | 409 | `conflict` | Check the primary server role, registration conflicts or inactive key status. |
-| 413 | `too_large` | Reduce the request size. Machine registration, key issuance and key updates accept up to 2 MiB. |
+| 413 | `too_large` | Reduce the request size. Machine registration, key issuance, batch revocation and key updates accept up to 2 MiB. |
 | 415 | `unsupported_media_type` | Send a JSON body with the appropriate content type. |
-| 500 | `internal_error` | Inspect protected server logs. Avoid automatic retries of writes. |
+| 500 | `internal_error` | Inspect protected server logs. A failed change audit rolls back the key change. Avoid automatic retries of writes. |
 
 Branch on the status and code. Message wording can change. Never expose
 raw database errors, credentials, host paths or stack traces in an error.

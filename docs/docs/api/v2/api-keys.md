@@ -80,7 +80,7 @@ allow every source in an address family, explicitly enter `0.0.0.0/0` or
 
 Use the [permission catalog](/docs/api/v2/permissions.html#permission-catalog).
 For example, `machines:admin` includes `machines:read` and `machines:create`.
-API key management has four independent grants. There is no `api-keys:admin`.
+API key management has six independent grants. There is no `api-keys:admin`.
 
 ## Delegation
 
@@ -108,6 +108,9 @@ Replace `{keyId}` with the public ID. Send writes to the primary server.
 | GET | `/api/v2/api-keys/{keyId}` | `api-keys:read` | 200 with key metadata. |
 | PATCH | `/api/v2/api-keys/{keyId}` | `api-keys:update` | 200 with updated metadata. |
 | POST | `/api/v2/api-keys/{keyId}/revoke` | `api-keys:revoke` | 204 after revocation, including on repeat requests. |
+| GET | `/api/v2/api-keys/audit` | `api-keys:audit` | 200 with local events and a cursor. |
+| POST | `/api/v2/api-keys/{keyId}/rotate` | `api-keys:rotate` | 201 with a new credential. Old access ends immediately. |
+| POST | `/api/v2/api-keys/batch-revoke` | `api-keys:revoke` | 200 with direct revocation counts. |
 
 ### Update an active key
 
@@ -124,15 +127,46 @@ Use `{"expiresAt": null}` to remove an expiry if the parent policy permits it.
 Broom checks the full update before saving it. Duplicate or unknown grants
 return `400` and leave the key unchanged. Changes apply on the next request.
 
-### Rotate without disabling the replacement
+### Revoke one or more keys
 
-1. Issue the replacement from an Owner session or from the old key's parent.
-   A replacement issued by the old key would be revoked along with it.
-2. Switch the application to the new credential and verify an authorized request.
-3. Using the Owner session or an authorized parent, send
-   `POST /api/v2/api-keys/{keyId}/revoke` with the **old** ID and no body.
-   A successful response is `204 No Content`. Repeating the request with
-   the same authorized session also returns `204`.
+Send `POST /api/v2/api-keys/{keyId}/revoke` with no body. Repeating it
+with a still-authorized caller returns `204` and preserves the original time.
+
+For a batch, send `POST /api/v2/api-keys/batch-revoke` with JSON.
+
+```json
+{
+  "keyIds": [
+    "87d200fba20540cb955bbaa02336fae4",
+    "091b93081ebe42649539b4bf6a845f08"
+  ]
+}
+```
+
+Replace the examples with 1–100 distinct IDs. If any ID is invalid, unknown
+or outside your scope, nothing changes. A response of
+`{"revoked":1,"alreadyRevoked":1}` means one new direct revocation and one
+previous direct revocation. Descendants lose access without being counted
+unless you explicitly included them.
+
+### Rotate an active key
+
+**Plan for an immediate cutover.** Send
+`POST /api/v2/api-keys/{keyId}/rotate` with no body. The caller needs
+`api-keys:rotate` and must be able to grant the existing policy.
+A key can rotate itself. The replacement keeps the same parent, name,
+grants, networks and expiry. Rotation does not extend its lifetime.
+
+On `201`, save the new `key.id` and one-time `apiKey`, update the application
+and repeat an authorized request. The old credential and its descendants
+have already lost access on the issuing server. Reissue any needed children.
+Other nodes receive the change through normal replication.
+
+If you lose the response, use an independent authorized session to inspect
+the audit trail. Match the `rotate` and `issue` events by `requestId`.
+Revoke any replacement you cannot retrieve and issue a fresh key.
+For an overlap period, issue a separate key from the parent or an Owner
+session, switch clients, then revoke the old ID manually.
 
 ### Troubleshoot a request
 
@@ -142,7 +176,7 @@ return `400` and leave the key unchanged. Changes apply on the next request.
 | 401 | Check the full Bearer value and whether the key or an ancestor expired or was revoked. |
 | 403 | For `https_required`, switch to HTTPS. For `forbidden`, check the grant, direct peer IP and delegation limits. |
 | 404 | The ID is unknown or outside the calling key's scope. |
-| 409 | Check that the server accepts writes. Only active keys can be updated. |
+| 409 | Check that the server accepts writes. Only active keys can be updated or rotated. |
 
 See [API errors](/docs/api/v2/errors.html) for size and content-type limits.
 
@@ -153,6 +187,43 @@ Key metadata includes the issuer and `parentKeyId` (null for account-issued
 keys). Use `status` to check whether a key is active. A descendant can
 have `status: revoked` with a null `revokedAt` when an ancestor was revoked.
 Each server records its own `lastUsedAt` after authorization.
+
+
+### Find an API call or change
+
+Use **Logs** to search recent server messages by public key ID. For stored
+history, use an Owner session or a caller with `api-keys:audit`. Query
+the server that handled the request. Each node keeps its own history.
+
+```text
+GET /api/v2/api-keys/audit?keyId=87d200fba20540cb955bbaa02336fae4&limit=50
+```
+
+The ID matches the caller or the target. A Bearer caller sees only records
+within its own branch. Inspect `authResult`, `authorizationResult` and
+`statusCode` to distinguish a failed login from a denied operation or a
+business error. Unverified credentials are never attributed to a caller.
+
+- Filter by `actor`, `action`, `result` (`success` or `failure`) or `statusCode`.
+- Use inclusive RFC 3339 timestamps for `from` and `to`.
+- Read `items` newest first. Keep the filters and pass `nextCursor` as
+  `cursor` until it is null. The default page size is 50, maximum 200.
+- A `request` records a call. Match its `requestId` to any `issue`, `update`,
+  `revoke`, `batchRevoke`, `rotate` or `cascade` changes. A policy update
+  includes the changed fields and their previous and new values.
+
+If recording a request fails, the server logs a warning and keeps the
+ordinary request result. A key change requires its change record to commit
+in the same transaction. If that fails, the server rolls back and returns
+`500`. A failure writing the separate request summary cannot undo a commit.
+
+### Set audit retention
+
+Set `BROOM_V2_AUDIT_RETENTION_DAYS=30` in the management service environment
+on each relevant server and restart to keep 30 days. The default is **90 days**.
+Invalid values, including zero and negative numbers, trigger a warning and
+use the default. Cleanup runs at startup and hourly in batches. Shortening
+the period can permanently remove old history on the next restart.
 
 ## Storage and failover
 

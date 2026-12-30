@@ -42,7 +42,9 @@ Owners have all permissions. A missing permission returns `403 forbidden`.
 | List keys or read metadata | `api-keys:read` |
 | Issue a key | `api-keys:create` |
 | Edit a key | `api-keys:update` |
-| Revoke a key | `api-keys:revoke` |
+| Revoke one or more keys | `api-keys:revoke` |
+| Rotate an active key | `api-keys:rotate` |
+| Search local audit events | `api-keys:audit` |
 
 Keys also require a matching source network and a valid delegation chain.
 See [delegation rules](/docs/api/v2/api-keys.html#delegation).

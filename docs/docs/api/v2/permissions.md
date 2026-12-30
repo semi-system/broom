@@ -70,10 +70,12 @@ satisfy related operation checks through the resource's permission rules.
 
 | Grant | Description | V2 operations requiring this grant |
 | --- | --- | --- |
+| `api-keys:audit` | View API key audit events | `GET /api/v2/api-keys/audit` |
+| `api-keys:rotate` | Rotate an active API key | `POST /api/v2/api-keys/{keyId}/rotate` |
 | `api-keys:read` | View key metadata | `GET /api/v2/api-keys`, `GET /api/v2/api-keys/{keyId}` |
 | `api-keys:create` | Issue keys | `POST /api/v2/api-keys` |
 | `api-keys:update` | Edit keys | `PATCH /api/v2/api-keys/{keyId}` |
-| `api-keys:revoke` | Revoke keys | `POST /api/v2/api-keys/{keyId}/revoke` |
+| `api-keys:revoke` | Revoke keys | `POST /api/v2/api-keys/batch-revoke`, `POST /api/v2/api-keys/{keyId}/revoke` |
 
 ### `bench`
 

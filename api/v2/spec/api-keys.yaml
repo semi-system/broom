@@ -269,8 +269,7 @@ paths:
         **Required permission:** `api-keys:revoke`
 
         Revokes the key and invalidates its descendants. Metadata stays available.
-        To rotate a key, issue its replacement from an Owner session or
-        the old key’s parent. Switch the application first, then revoke the old ID.
+        For an immediate replacement, use Rotate an active API key instead.
         Send no request body. Success returns an empty response.
         Repeating the request with an authorized caller returns 204.
       responses:
@@ -300,15 +299,15 @@ paths:
 
         Search this server only. Use RFC 3339 timestamps and a limit of 1–200 (default 50).
       parameters:
-        - {in: query, name: keyId, schema: {type: string}}
+        - {in: query, name: keyId, description: Match either the caller or the target, schema: {type: string}}
         - {in: query, name: actor, schema: {type: string}}
         - {in: query, name: action, schema: {type: string}}
-        - {in: query, name: result, schema: {type: string}}
+        - {in: query, name: result, schema: {type: string, enum: [success, failure]}}
         - {in: query, name: statusCode, schema: {type: integer}}
         - {in: query, name: from, schema: {type: string}}
         - {in: query, name: to, schema: {type: string}}
-        - {in: query, name: limit, schema: {type: integer}}
-        - {in: query, name: cursor, schema: {type: integer}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+        - {in: query, name: cursor, schema: {type: integer, format: int64, minimum: 1}}
       responses:
         '200':
           description: Newest local events first. Pass nextCursor as cursor until null.
@@ -320,7 +319,28 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: {type: object, additionalProperties: true}
+                    items:
+                      type: object
+                      required: [id, requestId, timestamp, action, result]
+                      properties:
+                        id: {type: integer, format: int64}
+                        requestId: {type: string, description: Links a request to its committed changes.}
+                        timestamp: {type: string, format: date-time}
+                        action: {type: string, enum: [request, issue, update, revoke, batchRevoke, rotate, cascade]}
+                        result: {type: string, enum: [success, failure]}
+                        actor: {type: string}
+                        apiKeyId: {type: string, nullable: true}
+                        targetKeyId: {type: string}
+                        sourceIp: {type: string, nullable: true}
+                        route: {type: string, nullable: true}
+                        method: {type: string}
+                        permission: {type: string, nullable: true}
+                        authResult: {type: string}
+                        authorizationResult: {type: string}
+                        statusCode: {type: integer}
+                        durationMs: {type: integer, format: int64}
+                        reason: {type: string, nullable: true}
+                        changes: {type: object, additionalProperties: true}
                   nextCursor: {type: integer, format: int64, nullable: true}
         '400':
           $ref: '#/components/responses/InvalidApiKeyRequest'
@@ -328,10 +348,6 @@ paths:
           $ref: 'common/errors.yaml#/components/responses/Unauthorized'
         '403':
           $ref: 'common/errors.yaml#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/ApiKeyResourceNotFound'
-        '409':
-          $ref: '#/components/responses/ApiKeyWriteConflict'
         '500':
           $ref: 'common/errors.yaml#/components/responses/InternalError'
 
@@ -356,6 +372,7 @@ paths:
               properties:
                 keyIds:
                   type: array
+                  example: [87d200fba20540cb955bbaa02336fae4, 091b93081ebe42649539b4bf6a845f08]
                   minItems: 1
                   maxItems: 100
                   uniqueItems: true
@@ -367,6 +384,7 @@ paths:
             application/json:
               schema:
                 type: object
+                example: {revoked: 1, alreadyRevoked: 1}
                 required: [revoked, alreadyRevoked]
                 properties:
                   revoked: {type: integer}
@@ -563,7 +581,7 @@ components:
           type: string
           pattern: '^broom_v2_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$'
           description: |
-            Full credential returned only at issuance. The identifier matches
+            Full credential returned once by issuance or rotation. The identifier matches
             key.id and the secret is 32 random bytes encoded in unpadded Base64URL.
     ApiKeyGrants:
       type: array
