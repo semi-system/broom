@@ -215,6 +215,12 @@ fn register_routes(
         "api-keys:revoke",
         batch
     );
+    register_key!(
+        POST,
+        "/api/v2/api-keys/{keyId}/rotate",
+        "api-keys:rotate",
+        rotate
+    );
     register_key!(GET, keys::COLLECTION, "api-keys:read", list);
     register_key!(POST, keys::COLLECTION, "api-keys:create", issue);
     register_key!(GET, keys::ITEM, "api-keys:read", read);

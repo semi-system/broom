@@ -232,6 +232,7 @@ permission_catalog! {
     }
     ApiKeys(ApiKeyAction) "api-keys" {
         Audit => "audit", "View API key audit events";
+        Rotate => "rotate", "Rotate an active API key";
         Read => "read", "View key metadata";
         Create => "create", "Issue keys";
         Update => "update", "Edit keys";

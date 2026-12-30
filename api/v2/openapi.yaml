@@ -45,6 +45,8 @@ paths:
     $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1audit'
   /api/v2/api-keys/batch-revoke:
     $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1batch-revoke'
+  /api/v2/api-keys/{keyId}/rotate:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1{keyId}~1rotate'
   /api/v2/api-keys/{keyId}/revoke:
     $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1{keyId}~1revoke'
   /api/v2/health:

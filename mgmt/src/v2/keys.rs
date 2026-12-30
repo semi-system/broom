@@ -21,7 +21,7 @@ const STORE: &str = "v2_api_keys";
 type Keys = BTreeMap<String, Key>;
 type Input = Result<Json<Value>, JsonRejection>;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Key {
     digest: String,
     created_by: String,
@@ -30,7 +30,7 @@ struct Key {
     revoked_at: Option<String>,
     policy: Policy,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Policy {
     name: String,
@@ -346,12 +346,33 @@ pub(super) async fn issue(
     Extension(c): Extension<Caller>,
     body: Input,
 ) -> Result<Response, Error> {
-    let policy = policy(body, None)?;
+    mint(&st, &c, Ok(policy(body, None)?))
+}
+pub(super) async fn rotate(
+    State(st): State<SharedState>,
+    Extension(c): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    mint(&st, &c, Err(id))
+}
+fn mint(st: &SharedState, c: &Caller, source: Result<Policy, String>) -> Result<Response, Error> {
     let id = auth::random_token();
     let secret = auth::random32();
     let token = format!("broom_v2_{id}.{}", URL_SAFE_NO_PAD.encode(secret));
-    let key = edit(&st, &c, |keys| {
-        authorize_grants(keys, &c, &policy)?;
+    let key = edit(st, c, |keys| {
+        let (policy, parent) = match source {
+            Ok(policy) => (policy, c.key.clone()),
+            Err(old) => {
+                let prev = lookup(keys, &old, c)?;
+                if status(keys, &old) != "active" {
+                    return Err(Error::Conflict);
+                }
+                let copy = (prev.policy.clone(), prev.parent.clone());
+                keys.get_mut(&old).unwrap().revoked_at = Some(now());
+                copy
+            }
+        };
+        authorize_grants(keys, c, &policy)?;
         if keys.contains_key(&id) {
             return Err(Error::Conflict);
         }
@@ -360,7 +381,7 @@ pub(super) async fn issue(
             Key {
                 digest: blake3::hash(&secret).to_hex().to_string(),
                 created_by: c.name.clone(),
-                parent: c.key.clone(),
+                parent,
                 created_at: now(),
                 revoked_at: None,
                 policy,

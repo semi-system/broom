@@ -388,6 +388,47 @@ paths:
         '500':
           $ref: 'common/errors.yaml#/components/responses/InternalError'
 
+  /api/v2/api-keys/{keyId}/rotate:
+    parameters:
+      - $ref: 'common/parameters.yaml#/components/parameters/ApiKeyId'
+    post:
+      tags: [API Keys]
+      operationId: rotateApiKey
+      x-broom-permission: api-keys:rotate
+      summary: Rotate an active API key
+      description: |
+        **Required permission:** `api-keys:rotate`
+
+        Send no body. The new key inherits the same policy and parent. The old key and its descendants stop working immediately. Save the new credential now.
+      responses:
+        '201':
+          description: Issued API key and its metadata.
+          headers:
+            Location:
+              required: true
+              description: Relative URL of the issued key's metadata.
+              schema:
+                type: string
+                example: /api/v2/api-keys/87d200fba20540cb955bbaa02336fae4
+            Cache-Control:
+              $ref: 'common/parameters.yaml#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedApiKey'
+        '400':
+          $ref: '#/components/responses/InvalidApiKeyRequest'
+        '401':
+          $ref: 'common/errors.yaml#/components/responses/Unauthorized'
+        '403':
+          $ref: 'common/errors.yaml#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ApiKeyResourceNotFound'
+        '409':
+          $ref: '#/components/responses/ApiKeyWriteConflict'
+        '500':
+          $ref: 'common/errors.yaml#/components/responses/InternalError'
+
 components:
   schemas:
     ApiKeyIdentifier:
