@@ -1,12 +1,13 @@
 ---
 title: API v2 health checks
 description: Monitor the whole server or check individual components.
-permalink: /api/v2/health.html
+permalink: /docs/api/v2/health.html
+redirect_from: /api/v2/health.html
 date: 2026-12-28
 last_modified_at: 2026-12-30
 ---
 
-[API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
+[API v2](/docs/api/v2/) | [Current v1 routes](/docs/api/v1.html)
 
 ## What health means
 
@@ -45,7 +46,7 @@ HTTP status can miss a degradation.
 The [Health operations in OpenAPI](https://github.com/semi-system/broom/blob/main/api/v2/openapi.yaml)
 describe each probe, its impact on the report, response codes and examples.
 For the interactive reference on an installed server, see the
-[Swagger UI instructions](/api/v2/).
+[Swagger UI instructions](/docs/api/v2/).
 
 ## One snapshot for all monitors
 

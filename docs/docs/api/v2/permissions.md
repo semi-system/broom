@@ -1,14 +1,18 @@
 ---
 title: Shared permissions for accounts and API keys
 description: How Broom maps management operations to permissions and migrates v1 accounts.
-permalink: /api/v2/permissions.html
+permalink: /docs/api/v2/permissions.html
+redirect_from: /api/v2/permissions.html
 date: 2026-12-30
 last_modified_at: 2026-12-30
 ---
 
-[API v2 draft](/api/v2/) | [Authentication](/api/v2/authentication.html) | [API keys](/api/v2/api-keys.html)
+[API v2](/docs/api/v2/) | [Authentication](/docs/api/v2/authentication.html) | [API keys](/docs/api/v2/api-keys.html)
 
-**Design proposal.** Accounts and API keys share one permission catalog and
+**Design proposal.** The shared catalog exists in `mgmt/src/auth/permissions.rs`.
+The management server still uses v1 access rules for machine operations.
+
+Accounts and API keys share one permission catalog and
 one check for each protected operation. An account inherits permissions from
 its role. Each API key stores its own explicit list in `grants`. Creating a
 key as an Owner gives the key only the permissions selected at issuance.
@@ -70,8 +74,8 @@ with the requested permission or the corresponding resource's `admin`
 permission. All other actions are independent. Credential restrictions
 and Owner-session requirements still apply.
 
-The table maps the [v1 route catalog](/api/v1.html) to proposed v2 permissions.
-It describes the target design. The [access matrix](/api/v2/authentication.html)
+The table maps the [v1 route catalog](/docs/api/v1.html) to proposed v2 permissions.
+It describes the target design. The [access matrix](/docs/api/v2/authentication.html)
 describes operations currently specified in OpenAPI. Reserve entries with
 unresolved scope until their operations and authorization checks are defined.
 

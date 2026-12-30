@@ -1,7 +1,7 @@
 # Broom management API
 
-The [API reference](../docs/api/index.md) collects the
-[v1 route catalog](../docs/api/v1.md) and [v2 examples](../docs/api/v2/index.md).
+The [API reference](../docs/docs/api/index.md) collects the
+[v1 route catalog](../docs/docs/api/v1.md) and [v2 examples](../docs/docs/api/v2/index.md).
 After changing v1 route annotations, run `python api/update_v1_catalog.py`
 from the repository root to refresh the tables.
 
@@ -35,31 +35,25 @@ the major version. Reserve a new major version for incompatible changes.
 
 ### Health documentation
 
-Maintain the [Health design](../docs/api/v2/health.md) by hand. Explain
+The contract requires clients to use HTTPS. The current [HTTP middleware](../mgmt/src/tls.rs)
+exempts health requests from the HTTP block. Do not assume the server rejects
+plain HTTP probes.
+
+Maintain the [Health design](../docs/docs/api/v2/health.md) by hand. Explain
 how Broom judges availability, shares probe results and separates monitoring
 from recovery. Keep probe behavior, paths, response codes and examples in
 [v2/openapi.yaml](v2/openapi.yaml), which Swagger UI reads directly.
 
-See also the [shared permissions design](../docs/api/v2/permissions.md)
-and the [API key design](../docs/api/v2/api-keys.md).
+See also the [shared permissions design](../docs/docs/api/v2/permissions.md)
+and the [API key design](../docs/docs/api/v2/api-keys.md).
 
-### Reading a collection
+### Machines and API keys
 
-Start with `GET /api/v2/machines?limit=50`. The default is 50 and the allowed
-range is 1 through 200. Results are ordered by increasing ID. If `nextAfter`
-is 42, request `GET /api/v2/machines?limit=50&after=42`. Stop when
-`nextAfter` is null. A page can be empty. Each request reads current data.
-
-### Registering a machine
-
-Use colon-separated MAC addresses. The API returns lowercase octets. Omit
-`ip` and `hostname` or send null to leave them unassigned. Responses include
-both fields, even when null. The IP is the configured reservation. Live DHCP
-state and license information are outside this resource.
-
-The v1 registration endpoint returns an ID and reports conflicts as 400.
-The v2 draft returns a resource with a Location header and uses 409 for
-conflicts. Branch on the stable JSON error `code`. The `message` is for people.
+Keep pagination and registration examples in the [Machines guide](../docs/docs/api/v2/machines.md).
+The draft key schema accepts only `machines:read`. The
+[permission catalog](../mgmt/src/auth/permissions.rs) also defines
+`machines:wake` and `machines:power` for future commands. Adding a permission
+to the catalog does not expose an endpoint or change the key schema.
 
 ## Check a change
 

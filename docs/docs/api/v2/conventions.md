@@ -1,12 +1,13 @@
 ---
 title: API v2 conventions
 description: Build requests, follow resource URLs and read paginated JSON responses.
-permalink: /api/v2/conventions.html
+permalink: /docs/api/v2/conventions.html
+redirect_from: /api/v2/conventions.html
 date: 2026-12-28
-last_modified_at: 2026-12-28
+last_modified_at: 2026-12-30
 ---
 
-[API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
+[API v2](/docs/api/v2/) | [Current v1 routes](/docs/api/v1.html)
 
 ## URLs and versions
 
@@ -29,7 +30,7 @@ Keep operation IDs stable because generated clients can use them as method names
 - For a successful creation, use the returned resource and the `Location`
   header. Resolve a relative Location against the request URL.
 - Inspect the HTTP status before decoding the body. Health checks use
-  a [health result](/api/v2/health.html) for both 200 and 503.
+  a [health result](/docs/api/v2/health.html) for both 200 and 503.
 
 ## Collections
 

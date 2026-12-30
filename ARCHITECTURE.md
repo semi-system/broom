@@ -56,8 +56,10 @@ serves a generated description at `/api/openapi.json` after sign-in.
 The [v2 contract](api/v2/openapi.yaml) reserves `/api/v2/...` for new
 operations. Its [standalone Rust crate](api/v2/rust/) is tested separately
 and is not mounted in `bootrom-mgmt`. See the [API guide](api/README.md).
-The public [v2 health endpoint](docs/api/v2/health.md) reports management and
-component health to monitoring clients.
+The management server implements public [v2 health checks](docs/docs/api/v2/health.md)
+for the whole server and individual components. Machines and API keys remain
+drafts. The [shared permission catalog](mgmt/src/auth/permissions.rs) defines
+resource actions for accounts and keys. V1 handlers retain their existing guards.
 
 ## Process boundary
 

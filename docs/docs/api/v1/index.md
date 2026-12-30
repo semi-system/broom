@@ -1,12 +1,13 @@
 ---
 title: Broom API v1 overview
 description: Identify the API used by current Broom servers and find the reference for your installed release.
-permalink: /api/v1/
+permalink: /docs/api/v1/
+redirect_from: /api/v1/
 date: 2026-12-28
-last_modified_at: 2026-12-28
+last_modified_at: 2026-12-30
 ---
 
-[All APIs](/api/) | [v1 route catalog](/api/v1.html) | [v2 draft](/api/v2/)
+[All APIs](/docs/api/) | [v1 route catalog](/docs/api/v1.html) | [v2](/docs/api/v2/)
 
 **v1 is the API used by the current Broom web admin.** The name was
 introduced when work began on v2. Existing clients keep their original
@@ -15,7 +16,7 @@ There is no `/api/v1/` prefix on the server.
 
 ## Find the reference for your server
 
-Browse the [route catalog](/api/v1.html) to find an operation by feature.
+Browse the [route catalog](/docs/api/v1.html) to find an operation by feature.
 For the exact request fields, responses and permissions in your installed
 release, sign in to the web admin and open either path on the same server.
 
@@ -25,5 +26,6 @@ release, sign in to the web admin and open either path on the same server.
 | `/api/openapi.json` | OpenAPI document for the running release |
 
 The server generates the v1 document from Rust handler annotations and
-access rules. The [v2 draft](/api/v2/) uses a separate OpenAPI contract.
-Its routes are not available on the current server.
+access rules. [API v2](/docs/api/v2/) uses a separate OpenAPI contract.
+Public health checks are available in v2. Continue using v1 for machine
+management while v2 Machines and API keys are in draft.

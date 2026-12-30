@@ -1,5 +1,6 @@
 ---
 title: Broom deployment architecture
+last_modified_at: 2026-12-30
 description: How Broom runs on one server or as a cluster, what each server does, and what happens when one fails.
 ---
 
@@ -10,7 +11,7 @@ see [High availability and load balancing](../docs/ha_and_lb.md). The reasons be
 | Part | Status |
 |---|---|
 | Sections 1 to 8 | Built in [PR #44](https://github.com/semi-system/broom/pull/44). Clustering is **experimental and not ready for production**: tested on virtual machines only |
-| Section 9, health checks | Planned. The API is designed in [PR #51](https://github.com/semi-system/broom/pull/51) |
+| Section 9, health checks | Public checks available. Health-based failover is planned. |
 | Section 10, PostgreSQL | Agreed as an option, not designed in detail |
 
 ## Rules
@@ -201,18 +202,17 @@ that belongs to one server only. When the servers meet again, they compare what 
 
 ## 9. Health checks
 
-**Planned.** The heartbeat says that a server runs, not that it works. A Broom that cannot read its own database any more
-still sends it.
+A server can still send a heartbeat when it cannot read its database.
+The [v2 health checks](/docs/api/v2/health.html) let monitors inspect the
+server and its configured services over HTTPS without signing in.
 
-Each service has a small check of its own that changes nothing and has a time limit. `/health` puts the results together
-and keeps them for a few seconds.
+`GET /api/v2/health` reports overall status (`ok`, `degraded` or `unavailable`)
+and component results. Individual checks such as `GET /api/v2/health/dns`
+return only that component's status. Both use the same cached snapshot.
+Detailed errors stay in server logs.
 
-| Who asks | What they get |
-|---|---|
-| anyone | one word: `healthy`, `degraded` or `unhealthy` |
-| an owner, or an app with an API key for it | the state of each service |
-
-The cluster uses the same checks:
+**Planned failover behavior.** Reading health does not trigger recovery.
+The diagram shows how the cluster could use local checks in the future.
 
 ```mermaid
 flowchart TB
@@ -226,7 +226,7 @@ flowchart TB
 
 - Broom does not restart itself because of a check. A disk that is full or broken is still so after a restart.
 - Only what is on the server itself counts. When all servers lose the same thing outside, none of them steps down.
-- A tool of the user's choice may call `/health` from outside and act on it.
+- A tool of the user's choice may call `/api/v2/health` from outside and act on it.
 
 ## 10. PostgreSQL as an option
 
@@ -238,7 +238,7 @@ does not install or manage it.
 - A new DHCP address is chosen from the database, not from RAM.
 - Each server also keeps a copy on its disk. While PostgreSQL is away PCs boot from that, for as long as it takes, and
   their reports are kept. Only changes to settings wait.
-- `/health` then says `degraded`, not `unhealthy`.
+- `/api/v2/health` would then report `degraded`.
 
 How the primary is chosen in this case is open. In the code, what is only right for one SQLite copy per server is kept
 apart, in `cluster/copies.rs` and `db/copies.rs`.

@@ -1,12 +1,13 @@
 ---
 title: API v2 errors
 description: Interpret HTTP statuses and stable JSON error codes in the management API.
-permalink: /api/v2/errors.html
+permalink: /docs/api/v2/errors.html
+redirect_from: /api/v2/errors.html
 date: 2026-12-28
 last_modified_at: 2026-12-30
 ---
 
-[API v2 draft](/api/v2/) | [Current v1 routes](/api/v1.html)
+[API v2](/docs/api/v2/) | [Current v1 routes](/docs/api/v1.html)
 
 A rejected request returns a JSON object with a stable `code` and a
 human-readable `message`. For example, a registration conflict returns
@@ -35,7 +36,7 @@ raw database errors, credentials, host paths or stack traces in an error.
 
 ## Health responses
 
-HTTP 503 from an aggregate or individual health check carries a [health result](/api/v2/health.html).
-The server completed the check and reported a problem. HTTP 500 means
-it could not produce a result. A connection failure has no HTTP status.
+HTTP 503 from an aggregate or individual health check carries a [health result](/docs/api/v2/health.html).
+The server completed the check and reported a problem. HTTP 200 also carries
+a health result. A connection failure has no HTTP status.
 Track these outcomes separately.

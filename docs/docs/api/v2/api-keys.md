@@ -1,21 +1,22 @@
 ---
 title: API v2 keys and grants
 description: Draft API key issuance, permissions, source networks, and audit records.
-permalink: /api/v2/api-keys.html
+permalink: /docs/api/v2/api-keys.html
+redirect_from: /api/v2/api-keys.html
 date: 2026-12-29
 last_modified_at: 2026-12-30
 ---
 
-[API v2 draft](/api/v2/) | [Authentication](/api/v2/authentication.html)
+[API v2](/docs/api/v2/) | [Authentication](/docs/api/v2/authentication.html)
 
 **Design draft.** API key management and Bearer access to v2 Machines are
-planned operations. The public health endpoint is available on the running
+planned operations. Public health checks are available on the running
 management server.
 
 ## Issue a key
 
 An Owner signs in to the web admin and sends `POST /api/v2/api-keys`.
-Give each application a key with its own [permissions](/api/v2/permissions.html),
+Give each application a key with its own [permissions](/docs/api/v2/permissions.html),
 source networks and expiry. This example allows machine queries.
 
 ```json
@@ -39,7 +40,7 @@ List and detail responses expose metadata.
 
 Each key stores its own `grants` array using the same `Permissions` type
 as account roles. The current OpenAPI draft accepts only `machines:read`
-for listing and reading registrations. The [shared permission design](/api/v2/permissions.html)
+for listing and reading registrations. The [shared permission design](/docs/api/v2/permissions.html)
 also specifies independent `machines:wake` and `machines:power` permissions
 for planned commands.
 

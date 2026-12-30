@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 root = Path(__file__).resolve().parents[1]
-page = root / "docs/api/v1.md"
+page = root / "docs/docs/api/v1.md"
 marker = "<!-- generated routes -->"
 intro, previous = page.read_text(encoding="utf-8").split(marker)
 groups = defaultdict(list)
