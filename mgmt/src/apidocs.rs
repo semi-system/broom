@@ -17,12 +17,19 @@ pub fn routes() -> Router<SharedState> {
         .route("/api-docs/{file}", get(file))
 }
 
+include!(concat!(env!("OUT_DIR"), "/v2_modules.rs"));
+
 pub(crate) fn v2_routes(enabled: bool) -> Router<SharedState> {
     let router = Router::new();
     if enabled {
+        let mut router = router.route("/v2/docs", get(v2_page)).route(
+            "/v2/docs/openapi.yaml",
+            get(|| yaml(include_str!("../../api/v2/openapi.yaml"))),
+        );
+        for &(name, source) in V2_MODULES {
+            router = router.route(&format!("/v2/docs/spec/{name}"), get(move || yaml(source)));
+        }
         router
-            .route("/v2/docs", get(v2_page))
-            .route("/v2/docs/openapi.yaml", get(v2_spec))
     } else {
         router
     }
@@ -69,13 +76,13 @@ async fn v2_page() -> Html<String> {
     )
 }
 
-async fn v2_spec() -> impl IntoResponse {
+async fn yaml(source: &'static str) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, "application/yaml"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        include_str!("../../api/v2/openapi.yaml"),
+        source,
     )
 }
 

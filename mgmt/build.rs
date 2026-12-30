@@ -19,6 +19,22 @@ fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
 
+    // Embed each OpenAPI source at its own URL so relative references work offline.
+    let spec = root.join("../api/v2/spec");
+    let mut modules = String::from("const V2_MODULES: &[(&str, &str)] = &[\n");
+    for dir in [spec.clone(), spec.join("common")] {
+        for path in files(&dir, "yaml") {
+            let name = path
+                .strip_prefix(&spec)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/");
+            writeln!(modules, "    ({name:?}, include_str!({path:?})),").unwrap();
+        }
+    }
+    std::fs::write(out.join("v2_modules.rs"), modules + "];\n").unwrap();
+
     let mut app = Vec::new();
     for f in files(&root.join("static/js/app"), "js") {
         println!("cargo:rerun-if-changed={}", f.display());

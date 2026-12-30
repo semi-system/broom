@@ -20,7 +20,13 @@ fn v2_docs_when_enabled() {
         let nav = anon.request("GET", "/v2/docs", &[("Accept", "text/html")], b"");
         assert_eq!((nav.status, nav.header("location")), (303, Some("/login")));
         assert_eq!(anon.get("/v2/docs/openapi.yaml").status, 401);
+        let module = "/v2/docs/spec/api-keys.yaml";
+        assert_eq!(anon.get(module).status, 401);
         let owner = admin(&home);
+        assert_eq!(
+            owner.get(module).text(),
+            include_str!("../../api/v2/spec/api-keys.yaml")
+        );
         let page = owner.get("/v2/docs");
         assert_eq!(page.status, 200);
         assert!(
