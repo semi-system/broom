@@ -21,14 +21,18 @@ pub fn exe_id() -> String {
     .clone()
 }
 
+fn request_line(req: &Req) -> Vec<u8> {
+    let mut line = serde_json::to_vec(req).unwrap();
+    line.push(b'\n');
+    line
+}
+
 /// One request to the daemon. Err = not running / unreachable, or its error.
 fn call(req: &Req) -> Result<Resp, String> {
     use std::io::{BufRead, Write};
     let mut s = std::os::unix::net::UnixStream::connect(SOCK)
         .map_err(|e| format!("iSCSI daemon not running ({SOCK}: {e})"))?;
-    let mut line = serde_json::to_vec(req).unwrap();
-    line.push(b'\n');
-    s.write_all(&line)
+    s.write_all(&request_line(req))
         .map_err(|e| format!("iSCSI daemon: {e}"))?;
     let mut out = String::new();
     std::io::BufReader::new(s)
@@ -101,7 +105,7 @@ pub(crate) async fn health() -> Result<(), String> {
 async fn check_version(mut socket: tokio::net::UnixStream) -> Result<(), String> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     socket
-        .write_all(b"\"Version\"\n")
+        .write_all(&request_line(&Req::Version))
         .await
         .map_err(|err| err.to_string())?;
     let mut line = Vec::new();

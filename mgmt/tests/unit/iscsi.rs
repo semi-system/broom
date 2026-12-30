@@ -1,5 +1,5 @@
 use super::*;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[tokio::test]
 async fn health_accepts_only_complete_successful_version_replies() {
@@ -13,9 +13,13 @@ async fn health_accepts_only_complete_successful_version_replies() {
     ] {
         let (client, mut daemon) = tokio::net::UnixStream::pair().unwrap();
         let serve = async {
-            let mut request = [0; 10];
-            daemon.read_exact(&mut request).await.unwrap();
-            assert_eq!(&request, b"\"Version\"\n");
+            let mut request = String::new();
+            BufReader::new(&mut daemon)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            let req: Req = serde_json::from_str(&request).unwrap();
+            assert!(matches!(req, Req::Version), "{request:?}");
             daemon.write_all(response.as_bytes()).await.unwrap();
             daemon.shutdown().await.unwrap();
         };
