@@ -24,7 +24,9 @@ checks. Prefer HTTPS whenever available. Use one of the following headers.
 - API key — `Authorization: Bearer <api-key>`
 - Browser session — `Cookie: broom_session=<session-id>`
 
-If both are present, Broom uses the Authorization header. Invalid credentials
+Use the entire `apiKey` value from [issuance](/docs/api/v2/api-keys.html#issue-a-key)
+as the Bearer token. Send exactly one Authorization header when using a key.
+If both credentials are present, Broom uses the Authorization header. Invalid credentials
 return `401` without falling back to the cookie. Do not log either header.
 
 ## Required permissions

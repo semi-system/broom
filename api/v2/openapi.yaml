@@ -402,9 +402,12 @@ paths:
       # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:read`
+
+        Returns metadata for visible keys, including expired and revoked keys.
+        A Bearer key sees itself and its descendants. Secrets are never returned.
       responses:
         '200':
-          description: API key metadata, including expired and revoked keys.
+          description: Visible API key metadata in the items array.
           content:
             application/json:
               schema:
@@ -425,8 +428,10 @@ paths:
       description: |
         **Required permission:** `api-keys:create`
 
-        Omitted grants default to an empty list. The response includes the
-        full key once. Copy it before closing the response.
+        For the first key, use an Owner session without a Bearer header.
+        Replace the example CIDR with the application's source network.
+        Omitted grants default to an empty list. Save `apiKey` now for Bearer
+        authentication. Only this response includes it. Use `key.id` to manage the key.
       requestBody:
         required: true
         content:
@@ -475,6 +480,9 @@ paths:
       # END GENERATED ACCESS
       description: |
         **Required permission:** `api-keys:read`
+
+        Use the public ID from `key.id`. Check `status` for inherited revocation
+        or expiry. The secret cannot be retrieved.
       responses:
         '200':
           $ref: '#/components/responses/ApiKeyMetadata'
@@ -500,7 +508,9 @@ paths:
 
         Omitted fields keep their value. An explicit null expiry removes the
         expiry date. Supplied CIDRs or grants replace the corresponding list.
-        Send grants: [] to clear all permissions.
+        Send `{"grants": []}` to clear all permissions. Narrowing permissions,
+        source networks or lifetime permanently revokes child branches that
+        no longer fit. Invalid updates leave the original policy intact.
       requestBody:
         required: true
         content:
@@ -539,7 +549,9 @@ paths:
       description: |
         **Required permission:** `api-keys:revoke`
 
-        Subsequent authorization checks reject the key. Its metadata stays available.
+        Revokes the key and invalidates its descendants. Metadata stays available.
+        For rotation, issue the replacement independently of the key being revoked.
+        Repeating the request with an authorized caller returns 204.
       responses:
         '204':
           description: Key revoked or already revoked.
@@ -567,7 +579,7 @@ components:
       scheme: bearer
       bearerFormat: broom_v2
       description: |
-        Use Authorization: Bearer broom_v2_<keyId>.<secret>. Prefer HTTPS.
+        Use `Authorization: Bearer broom_v2_<keyId>.<secret>`. Prefer HTTPS.
         Only operations with this security scheme accept API keys.
   headers:
     NoStore:
@@ -715,7 +727,8 @@ components:
       type: array
       minItems: 1
       description: |
-        Allowed IPv4 or IPv6 source CIDRs. Any matching network permits the
+        Allowed IPv4 or IPv6 source CIDRs. Broom checks the direct peer IP
+        and ignores forwarded IP headers. Any matching network permits the
         source. Use /32 or /128 for a single address. Use 0.0.0.0/0 or ::/0
         to allow all sources of the corresponding address family.
       items:
@@ -726,12 +739,12 @@ components:
       type: string
       format: date-time
       nullable: true
-      description: Expiration date and time with an offset. Null means no expiration.
+      description: Supply a future timestamp with an offset on creation or update. Null means no expiration.
       example: '2027-03-31T16:00:00Z'
     ApiKey:
       type: object
       additionalProperties: false
-      required: [id, name, grants, allowedCidrs, expiresAt, createdAt, createdBy, revokedAt, lastUsedAt, status]
+      required: [id, name, grants, allowedCidrs, expiresAt, createdAt, createdBy, parentKeyId, revokedAt, lastUsedAt, status]
       properties:
         id:
           $ref: '#/components/schemas/ApiKeyIdentifier'
@@ -754,6 +767,7 @@ components:
           nullable: true
           description: Issuing key ID, or null for an account.
         revokedAt:
+          description: May be null when an ancestor was revoked. Check status for effective access.
           type: string
           format: date-time
           nullable: true
@@ -761,7 +775,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: Time of the most recent authorized request, or null before first use.
+          description: Most recent authorized use on this server, or null before first use here.
         status:
           type: string
           enum: [active, expired, revoked]
@@ -774,6 +788,7 @@ components:
         expiresAt: null
         createdAt: '2026-12-29T09:00:00Z'
         createdBy: admin
+        parentKeyId: null
         revokedAt: null
         lastUsedAt: '2026-12-29T09:15:00Z'
         status: active
@@ -1042,7 +1057,7 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             code: unauthorized
-            message: Valid session or API key required
+            message: Valid credentials required
     Forbidden:
       description: HTTPS is active (https_required), or permissions or source restrictions deny the request (forbidden).
       content:
@@ -1069,7 +1084,7 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             code: conflict
-            message: MAC, hostname or IP already in use
+            message: Resource conflict
     TooLarge:
       description: Request body exceeds 2 MiB
       content:
@@ -1111,16 +1126,16 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             code: invalid_request
-            message: Provide at least one valid source CIDR
+            message: Invalid request body, query or ID
     ApiKeyResourceNotFound:
-      description: The requested key does not exist.
+      description: The key does not exist or is outside the calling key’s scope.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
           example:
             code: not_found
-            message: Key not found
+            message: Resource not found
     ApiKeyWriteConflict:
       description: The operation conflicts with the current server role or key state.
       content:
@@ -1138,4 +1153,4 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             code: conflict
-            message: Issue a new key to replace an expired or revoked key
+            message: Resource conflict

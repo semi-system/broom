@@ -16,7 +16,7 @@ HTTP 409.
 ```json
 {
   "code": "conflict",
-  "message": "MAC, hostname or IP already in use"
+  "message": "Resource conflict"
 }
 ```
 
@@ -26,9 +26,9 @@ HTTP 409.
 | 401 | `unauthorized` | Sign in or supply a valid API key on an operation that accepts it. |
 | 403 | `https_required` | Connect over HTTPS when Broom has it enabled and listening. |
 | 403 | `forbidden` | Check the session's access or the key's grant and allowed source network. |
-| 404 | `not_found` | Check the machine or key ID. |
-| 409 | `conflict` | Resolve a conflicting registration or lease, or replace an inactive key. |
-| 413 | `too_large` | Reduce the request size. Machine registration accepts up to 2 MiB. |
+| 404 | `not_found` | Check the ID and whether the key is visible to the caller. |
+| 409 | `conflict` | Check the primary server role, registration conflicts or inactive key status. |
+| 413 | `too_large` | Reduce the request size. Machine registration, key issuance and key updates accept up to 2 MiB. |
 | 415 | `unsupported_media_type` | Send a JSON body with the appropriate content type. |
 | 500 | `internal_error` | Inspect protected server logs. Avoid automatic retries of writes. |
 
