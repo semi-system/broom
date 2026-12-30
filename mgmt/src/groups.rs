@@ -50,6 +50,7 @@ fn rename_everywhere(st: &SharedState, from: &str, to: Option<&str>) -> Result<(
     }
     crate::pins::rename_group(st, from, to)?; // the versions it is held on follow it
     crate::diskless::rename_group_limit(st, from, to).map_err(ise)?; // and its limit on a session's writes
+    crate::cluster::rename_group(st, from, to).map_err(ise)?; // and the server its PCs start from
     rename_new_machines(st, from, to)
 }
 

@@ -1,6 +1,6 @@
 <div dir="rtl">
 
-<p align="center"><img src="docs/images/broom.svg" alt="نشان Broom" width="128"></p>
+<p align="center"><img src="docs/images/og-broom.jpg" alt="Broom: سرور بوت بدون دیسک متن‌باز" width="640"></p>
 
 # ‏Broom — سرور بوت بدون دیسک متن‌باز برای Windows 11 و Linux
 

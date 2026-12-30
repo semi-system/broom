@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 use crate::SharedState;
 use crate::api::{ApiError, bad, ise, ok};
+use crate::cluster::files::{Kind, away, keep_from};
 use crate::iscsid::games::Config;
 use crate::machines::{clean_groups, for_group, machine_at, machine_by_id, who};
 
@@ -89,8 +90,13 @@ pub(crate) fn forget_update(st: &SharedState, id: i64, who: &str) {
     }
 }
 
+/// The folder of disk `name`: its games.img and versions.
+pub(crate) fn folder(name: &str) -> PathBuf {
+    crate::home().join("games").join(name)
+}
+
 fn img(name: &str) -> PathBuf {
-    crate::home().join("games").join(name).join("games.img")
+    folder(name).join("games.img")
 }
 
 /// IP of a machine: its fixed IP, else its DHCP lease.
@@ -114,9 +120,12 @@ fn configs(st: &SharedState) -> Vec<Config> {
 /// machine of those groups its own copy (golden.rs Config.games).
 pub(crate) fn with_groups(st: &SharedState) -> Vec<(Config, Vec<String>)> {
     let base = st.db.get_config("iqn_base", "iqn.2026-01.local.broom");
+    // Only the primary's disks are updated.
+    let maint = !crate::cluster::secondary();
+    let retain = crate::pins::keep(st);
     disks(st)
         .into_iter()
-        .filter(|d| img(&d.name).exists())
+        .filter(|d| img(&d.name).exists() && !away(Kind::Games, &d.name))
         .map(|d| (d.groups.clone(), d))
         .map(|(groups, d)| {
             (
@@ -129,7 +138,7 @@ pub(crate) fn with_groups(st: &SharedState) -> Vec<(Config, Vec<String>)> {
                     update_ip: if crate::vmmaint::owns_games(&d.name) {
                         Some("127.0.0.1".into())
                     } else {
-                        d.update.and_then(|id| ip_of(st, id))
+                        d.update.filter(|_| maint).and_then(|id| ip_of(st, id))
                     },
                     update_mac: d
                         .update
@@ -138,9 +147,15 @@ pub(crate) fn with_groups(st: &SharedState) -> Vec<(Config, Vec<String>)> {
                         .map(|m| m.mac.to_lowercase()),
                     ram: d.ram,
                     reserve: crate::publish::ram_reserve(st),
-                    retain: crate::pins::keep(st),
+                    retain,
                     min_free_pct: crate::pins::min_free_pct(st),
-                    keep_from: crate::pins::keep_from(&d.pins),
+                    keep_from: keep_from(
+                        st,
+                        Kind::Games,
+                        &d.name,
+                        crate::pins::keep_from(&d.pins),
+                        retain,
+                    ),
                     name: d.name,
                 },
                 groups,
@@ -227,7 +242,7 @@ pub(crate) fn clash(a: &Disk, b: &Disk) -> bool {
 /// GET /api/games — the disks with what the daemon reports, the machines (update picker) and their groups.
 #[utoipa::path(get, path = "/api/games", tag = "Games", responses((status = 200, body = serde_json::Value)))]
 async fn status(State(st): State<SharedState>) -> Json<serde_json::Value> {
-    let info = tokio::task::spawn_blocking(crate::iscsi::games_status)
+    let info = tokio::task::spawn_blocking(crate::cluster::pcs::disks)
         .await
         .ok()
         .flatten()
@@ -491,7 +506,7 @@ fn with_update_off<T>(
         return Err(e);
     };
     let who = who(&m);
-    if crate::vnc::connected(&m.mac) {
+    if crate::cluster::pcs::connected(&m.mac) {
         return Err(format!(
             "the update machine {who} is still on (its agent is connected) — shut it down first"
         ));

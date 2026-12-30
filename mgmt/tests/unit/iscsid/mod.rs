@@ -1353,3 +1353,70 @@ async fn ping_data_is_capped() {
         .expect("and the connection is closed");
     assert!(closed.is_ok() && rest.is_empty());
 }
+
+/// A version that was copied here from another server lies in its folder like one that was saved: served at the next
+/// `set`, sessions on the older one stay. One that has no version below it is not.
+#[test]
+fn a_copied_version_is_served() {
+    static REG: games::Registry = games::Registry::new("none.json", "test disk");
+    let d = std::env::temp_dir().join(format!("broom_test_adopt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let img = d.join("games.img");
+    std::fs::write(&img, vec![0x11u8; 1 << 20]).unwrap();
+    let set = || {
+        REG.set(vec![games::Config {
+            name: "k".into(),
+            iqn: "iqn.test:adopt".into(),
+            path: img.to_string_lossy().into(),
+            ..Default::default()
+        }])
+        .unwrap();
+        REG.info().remove(0)
+    };
+    let layer = |v: u64| {
+        let l = d.join(format!("layer-{v}"));
+        std::fs::create_dir(&l).unwrap();
+        let o = overlay::Overlay::open(&l.join("ovl"), &l.join("blocks"), 1 << 20).unwrap();
+        o.write_at(&|_, _| Ok(()), 0, &vec![v as u8; 65536])
+            .unwrap();
+        o.flush().unwrap();
+    };
+    assert_eq!(set().ver, 0);
+    let on0 = REG.attach("iqn.test:adopt.g0", "10.0.0.9").unwrap();
+    layer(1);
+    layer(3);
+    let i = set();
+    assert_eq!((i.ver, i.layers, i.old_sessions), (1, 1, 1));
+    let first = |v: &games::View| {
+        let mut b = [0u8; 1];
+        games::read_chain(&v.layers, &REG.lun("iqn.test:adopt.g1").unwrap(), 0, &mut b).unwrap();
+        b[0]
+    };
+    let on1 = REG.attach("iqn.test:adopt.g1", "10.0.0.9").unwrap();
+    assert_eq!((first(&on0), first(&on1)), (0x11, 1));
+    layer(2);
+    assert_eq!(set().ver, 3);
+    // Another disk took its place: nothing of the old one goes on, neither in what is served nor by a merge into it.
+    drop((on0, on1));
+    std::fs::remove_file(&img).unwrap();
+    std::fs::write(&img, vec![0x77u8; 1 << 20]).unwrap();
+    for v in 1..=3 {
+        std::fs::remove_dir_all(d.join(format!("layer-{v}"))).unwrap();
+    }
+    assert!(REG.drop_oldest("k").is_err());
+    assert_eq!(std::fs::read(&img).unwrap(), vec![0x77u8; 1 << 20]);
+    let i = set();
+    assert_eq!((i.ver, i.layers, i.merging), (0, 0, false));
+    let on0 = REG.attach("iqn.test:adopt.g0", "10.0.0.9").unwrap();
+    let mut b = [0u8; 1];
+    games::read_chain(
+        &on0.layers,
+        &REG.lun("iqn.test:adopt.g0").unwrap(),
+        0,
+        &mut b,
+    )
+    .unwrap();
+    assert_eq!(b[0], 0x77);
+    let _ = std::fs::remove_dir_all(&d);
+}

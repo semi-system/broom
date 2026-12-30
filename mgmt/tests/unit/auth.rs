@@ -34,8 +34,8 @@ fn public_paths() {
     let pub_get = |p| is_public(&Method::GET, p);
     let pub_post = |p| is_public(&Method::POST, p);
     assert!(
-        pub_get("/login") && pub_get("/login.js"),
-        "the standalone sign-in page + its script are public"
+        pub_get("/login") && pub_get("/login.js") && pub_get("/logo.svg"),
+        "the standalone sign-in page + its script and logo are public"
     );
     assert!(
         pub_get("/app.css")
@@ -44,6 +44,7 @@ fn public_paths() {
         "its stylesheets too; the app's scripts are not"
     );
     assert!(pub_get("/boot.ipxe") && pub_get("/tftp/broom/x/vmlinuz") && pub_get("/api/bootlog"));
+    assert!(pub_get("/route.ipxe"));
     assert!(pub_post("/api/license") && pub_post("/api/auth/login") && pub_post("/api/booted"));
     assert!(
         pub_post("/api/diskless/client/boot-cards"),
@@ -564,4 +565,12 @@ fn admin_covers_exactly_one_resource() {
             );
         }
     }
+}
+
+#[test]
+fn a_password_that_was_given_counts_for_a_while() {
+    let all = std::collections::BTreeMap::from([("s".to_string(), 100)]);
+    assert!(super::gave_it(&all, "s", 99));
+    assert!(!super::gave_it(&all, "s", 100));
+    assert!(!super::gave_it(&all, "other", 1));
 }

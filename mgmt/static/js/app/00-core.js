@@ -2,7 +2,8 @@
 const darkQ=matchMedia('(prefers-color-scheme: dark)');
 const setTheme=()=>document.documentElement.dataset.bsTheme=darkQ.matches?'dark':'light';
 setTheme();darkQ.addEventListener('change',setTheme);
-async function j(url,opt){const r=await fetch(url,opt);
+async function j(url,opt){let r=await fetch(url,opt);
+  if(r.status===428){await pwAgain();r=await fetch(url,opt);}
   if(r.status===401){location.replace('/login');throw new Error(_t('login_required','login required'));}
   if(!r.ok)throw new Error(await r.text());return r.json()}
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"'`]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]));
@@ -54,7 +55,7 @@ function grpBoxes(id,on){const e=document.getElementById(id);if(!e)return;on=on|
 const grpTicked=id=>[...document.querySelectorAll('#'+CSS.escape(id)+' input:checked')].map(e=>e.value);
 
 // ---- tabs: load HTML fragments on demand (/ui/<page>) + only load data for the tab being viewed ----
-const loaders={machines:()=>{loadDispLists().catch(()=>{});loadSessionMarks().then(()=>curPage==='machines'&&allMachines.length&&renderMachines());return loadStatus();},remote:loadRemote,server:loadServer,devices:loadDevices,groups:loadGroups,images:loadImages,games:loadGames,diskless:loadDiskless,maintenance:loadMaint,drivers:loadDrivers,network:loadDhcp,windows:loadCafe,system:()=>{loadCafe();loadUsers();loadTls();loadUpdate();},benchmark:loadBench,diagnostics:loadDiag,logs:loadLogs,disks:loadServerDisks};
+const loaders={machines:()=>{loadDispLists().catch(()=>{});loadSessionMarks().then(()=>curPage==='machines'&&allMachines.length&&renderMachines());return loadStatus();},remote:loadRemote,server:loadServer,servers:loadServers,devices:loadDevices,groups:loadGroups,images:loadImages,games:loadGames,diskless:loadDiskless,maintenance:loadMaint,drivers:loadDrivers,network:loadDhcp,windows:loadCafe,system:()=>{loadCafe();loadUsers();loadTls();loadUpdate();},benchmark:loadBench,diagnostics:loadDiag,logs:loadLogs,disks:loadServerDisks};
 const fragCache={};
 let curPage=null;
 async function showPage(p){

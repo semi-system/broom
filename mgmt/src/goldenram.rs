@@ -137,38 +137,39 @@ pub fn restore_all(st: &SharedState) {
         if img.os != "windows" || img.boot_script.is_none() {
             continue;
         }
-        let raw = crate::images_dir().join(&img.name).join("image.img");
-        let Some(id) = crate::hash::stamp(&raw) else {
+        if !crate::cluster::files::usable(st, &img) {
             continue;
-        };
-        if std::fs::read_to_string(dir(&img.name).join("golden.id"))
-            .ok()
-            .as_deref()
-            .map(str::trim)
-            != Some(id.as_str())
-        {
-            continue; // image.img changed since
         }
-        match crate::vhdx::Virtual::open(&raw, &id) {
-            Ok(v) => install(&img.name, &id, v),
-            Err(e) => {
-                tracing::error!("image {}: golden not served: {e}", img.name);
-                continue;
-            }
-        }
-        if img.cache_mode == "zram" {
-            match set_ram(st, &img.name, true) {
-                Ok(()) => tracing::info!("image {}: golden.vhdx in RAM", img.name),
-                Err(e) => {
-                    tracing::warn!(
-                        "image {}: golden not loaded into RAM ({e}) → cache_mode=disk",
-                        img.name
-                    );
-                    let _ = st.db.set_cache_mode(img.id, "disk");
-                }
-            }
+        if let Err(e) = restore(st, &img) {
+            tracing::error!("image {}: golden not served: {e}", img.name);
         }
     }
+}
+
+/// `restore_all` for one image: also one that was just copied from the primary.
+pub fn restore(st: &SharedState, img: &crate::db::Image) -> Result<(), String> {
+    let raw = crate::images_dir().join(&img.name).join("image.img");
+    let Some(id) = crate::hash::stamp(&raw) else {
+        return Ok(());
+    };
+    if std::fs::read_to_string(dir(&img.name).join("golden.id"))
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        != Some(id.as_str())
+    {
+        return Ok(()); // image.img changed since
+    }
+    if served_id(&img.name).as_deref() != Some(id.as_str()) {
+        install(&img.name, &id, crate::vhdx::Virtual::open(&raw, &id)?);
+    }
+    let ram = img.cache_mode == "zram";
+    match set_ram(st, &img.name, ram) {
+        Ok(()) if ram => tracing::info!("image {}: golden.vhdx in RAM", img.name),
+        Ok(()) => {}
+        Err(e) => crate::publish::ram_refused(st, img.id, &img.name, &e),
+    }
+    Ok(())
 }
 
 /// A place granted ("go") and not used yet, or left by a cut download (wget -c resumes it): kept this long.

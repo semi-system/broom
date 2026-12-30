@@ -1283,7 +1283,7 @@ async fn confirm_web(
     .await?
     .map_err(bad)?;
     let keys = follow(&st.db.get_config("dhcp_iface", ""), &w);
-    for (k, v) in &keys {
+    for (k, v) in keys.iter().filter(|(k, _)| st.db.may_set(k)) {
         st.db.set_config(k, v).map_err(ise)?;
     }
     let mut warning = None;
@@ -1433,7 +1433,7 @@ fn follow_cli(w: &Want) -> Result<(), String> {
     if keys.is_empty() || database.get_config("dhcp_server_ip", "").is_empty() {
         return Ok(()); // not set up yet: setup detects the new address itself
     }
-    for (k, v) in &keys {
+    for (k, v) in keys.iter().filter(|(k, _)| database.may_set(k)) {
         database.set_config(k, v)?;
     }
     println!(

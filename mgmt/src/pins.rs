@@ -217,8 +217,8 @@ pub(crate) fn held_note(pins: &BTreeMap<String, u64>, newest: u64) -> String {
 async fn status(State(st): State<SharedState>) -> Json<serde_json::Value> {
     let (dl, gs) = tokio::task::spawn_blocking(|| {
         (
-            crate::iscsi::diskless_status().unwrap_or_default(),
-            crate::iscsi::games_status().unwrap_or_default(),
+            crate::cluster::pcs::goldens().unwrap_or_default(),
+            crate::cluster::pcs::disks().unwrap_or_default(),
         )
     })
     .await

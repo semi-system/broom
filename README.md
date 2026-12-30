@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/broom.svg" alt="Broom logo" width="128"></p>
+<p align="center"><img src="docs/images/og-broom.jpg" alt="Broom: open-source diskless boot server" width="640"></p>
 
 # Broom — open-source diskless boot server for Windows 11 & Linux
 
