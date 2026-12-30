@@ -12,7 +12,7 @@ Source of https://broom.hainth.edu.vn, built with Jekyll by the Pages workflow. 
 ## Pages deployment
 
 Select GitHub Actions under Settings → Pages → Build and deployment → Source.
-The Pages workflow stages the OpenAPI entry, its `spec/` directory and an offline ZIP in the temporary checkout
+The Pages workflow stages self-contained YAML and JSON downloads in the temporary checkout
 before Jekyll runs and verifies the published copy before upload. Keep the source contract in `api/v2/`.
 
 To preview Scalar from the repository root, run the following commands and
@@ -21,13 +21,12 @@ open http://127.0.0.1:4000/docs/api/v2/reference/ in a browser.
 ```sh
 site=$(mktemp -d)
 cp -R docs "$site/source"
-cp -R api/v2/openapi.yaml api/v2/spec "$site/source/docs/api/v2/"
-(cd "$site/source/docs/api/v2" && zip -q -r openapi.zip openapi.yaml spec)
+cargo run --locked --manifest-path api/v2/rust/Cargo.toml --example standalone -- "$site/source/docs/api/v2"
 jekyll serve --source "$site/source" --destination "$site/public" --host 127.0.0.1 --port 4000
 ```
 
 In another terminal, run `bash api/v2/check-site.sh http://127.0.0.1:4000`
 from the repository root. Use the actual preview port. The check compares
-each served YAML file and each ZIP entry with the working tree and checks
+the two standalone files with the working tree and checks
 the Scalar URL and download links. Repeat the staging steps after source
-changes to refresh the preview copy and ZIP.
+changes to refresh the preview copy.

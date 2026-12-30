@@ -24,7 +24,19 @@ pub(crate) fn v2_routes(enabled: bool) -> Router<SharedState> {
     if enabled {
         let mut router = router.route("/v2/docs", get(v2_page)).route(
             "/v2/docs/openapi.yaml",
-            get(|| yaml(include_str!("../../api/v2/openapi.yaml"))),
+            get(|| yaml(include_str!(concat!(env!("OUT_DIR"), "/openapi.yaml")))),
+        );
+        router = router.route(
+            "/v2/docs/openapi.json",
+            get(|| async {
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
+                    include_str!(concat!(env!("OUT_DIR"), "/openapi.json")),
+                )
+            }),
         );
         for &(name, source) in V2_MODULES {
             router = router.route(&format!("/v2/docs/spec/{name}"), get(move || yaml(source)));

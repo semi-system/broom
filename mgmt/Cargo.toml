@@ -47,6 +47,10 @@ parking_lot = "0.12.5"   # Mutex without poisoning: a panicking handler must not
 mimalloc = "0.1.52"   # global allocator: musl's malloc serializes threads (iSCSI daemon QD32 reads: 2× slower with it)
 utoipa = "6.0.0"   # OpenAPI document of the web API (openapi.rs): each module describes its own routes
 
+[build-dependencies]
+serde_yaml_ng = "0.10"
+serde_json = "1"
+
 [dev-dependencies]
 serde_yaml_ng = "0.10"
 tower = { version = "0.5", features = ["util"] }

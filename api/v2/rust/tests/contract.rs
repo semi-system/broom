@@ -58,6 +58,7 @@ impl Machines for Fake {
     }
 }
 
+#[path = "../../contract.rs"]
 mod support;
 
 fn contract() -> Value {
@@ -261,7 +262,7 @@ fn api_key_management_requires_specific_grants() {
     let issue = &doc["paths"]["/api/v2/api-keys"]["post"]["responses"]["201"];
     assert_eq!(
         issue["headers"]["Cache-Control"]["$ref"],
-        "common/parameters.yaml#/components/headers/NoStore"
+        "#/components/headers/NoStore"
     );
     assert_eq!(
         issue["content"]["application/json"]["schema"]["$ref"],
@@ -298,7 +299,7 @@ fn protected_routes_inherit_both_credentials() {
     }
     assert_eq!(
         doc["components"]["schemas"]["ApiKeyGrants"]["items"]["$ref"],
-        "common/permissions.yaml#/components/schemas/Permission"
+        "#/components/schemas/Permission"
     );
     assert_eq!(doc["components"]["schemas"]["Permission"]["type"], "string");
 }
@@ -364,12 +365,49 @@ async fn errors_match_documented_responses() {
         let pointer = response["$ref"]
             .as_str()
             .unwrap()
-            .strip_prefix("common/errors.yaml#")
+            .strip_prefix('#')
             .unwrap();
         let example = &doc.pointer(pointer).unwrap()["content"]["application/json"]["example"];
         assert_eq!(error["code"], example["code"]);
         assert!(!error["message"].as_str().unwrap().is_empty());
     }
+}
+
+#[test]
+fn standalone_contract_resolves_every_reference_offline() {
+    fn check(doc: &Value, node: &Value) {
+        match node {
+            Value::Object(fields) => {
+                if let Some(reference) = fields.get("$ref") {
+                    let pointer = reference
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix('#')
+                        .unwrap_or_else(|| panic!("external reference: {reference}"));
+                    assert!(
+                        doc.pointer(pointer).is_some_and(Value::is_object),
+                        "missing standalone target: {reference}"
+                    );
+                }
+                for child in fields.values() {
+                    check(doc, child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    check(doc, item);
+                }
+            }
+            _ => {}
+        }
+    }
+    let doc = contract();
+    check(&doc, &doc);
+    // A cross-file parameter points back into the API Keys schema.
+    assert_eq!(
+        doc["components"]["parameters"]["ApiKeyId"]["schema"]["$ref"],
+        "#/components/schemas/ApiKeyIdentifier"
+    );
 }
 
 #[test]

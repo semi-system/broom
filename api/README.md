@@ -55,8 +55,7 @@ is checked inside the database update.
 
 ### Add or change a module
 
-[openapi.yaml](v2/openapi.yaml) is the handwritten entry document. Swagger
-UI and Scalar follow its relative references. Editing an existing operation,
+[openapi.yaml](v2/openapi.yaml) is the handwritten entry document. The server build and Pages export follow its relative references. Editing an existing operation,
 schema or example requires only the owning module. No generation step is needed.
 
 1. For a new domain, declare its tag in the entry document. Add a YAML file
@@ -93,9 +92,9 @@ BROOM_UPDATE_V2_DOCS=1 cargo test --locked --manifest-path mgmt/Cargo.toml \
   --bin bootrom-mgmt -- v2::docs::generated_v2_docs_are_current --exact
 ```
 
-The server embeds each YAML file at compile time. Rebuild and restart to
-preview changes there. Pages stages the same file tree plus an offline ZIP.
-Keep the extracted directory layout intact for local SDK generation.
+The server and Pages export standalone `openapi.yaml` and `openapi.json`
+from the same sources. Swagger UI reads the YAML and Scalar reads the JSON.
+Rebuild and restart the server to preview changes.
 
 ## Check a change
 

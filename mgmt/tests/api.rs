@@ -37,7 +37,11 @@ fn v2_docs_when_enabled() {
         let spec = owner.get("/v2/docs/openapi.yaml");
         assert_eq!(spec.status, 200);
         assert_eq!(spec.header("content-type"), Some("application/yaml"));
-        assert_eq!(spec.text(), include_str!("../../api/v2/openapi.yaml"));
+        let doc: serde_json::Value = serde_yaml_ng::from_str(&spec.text()).unwrap();
+        assert_eq!(
+            doc["paths"]["/api/v2/api-keys"]["post"]["operationId"],
+            "createApiKey"
+        );
     });
 }
 

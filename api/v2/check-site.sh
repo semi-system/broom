@@ -16,20 +16,13 @@ fetch() {
 
 fetch reference/index.html reference.html
 fetch index.html index.html
-# Scalar needs the URL as its base for resolving relative references.
-grep -Eq "url: ['\"][^'\"]*/docs/api/v2/openapi.yaml['\"]" "$tmp/reference.html"
-for page in reference.html index.html; do
-    grep -Eq 'href="[^"]*/docs/api/v2/openapi.zip"' "$tmp/$page"
-done
-grep -Eq 'href="[^"]*/docs/api/v2/openapi.yaml"' "$tmp/index.html"
-
-fetch openapi.zip openapi.zip
-unzip -tq "$tmp/openapi.zip"
-shopt -s globstar
-for file in openapi.yaml spec/**/*.yaml; do
-    fetch "$file" source
-    cmp "$file" "$tmp/source"
-    unzip -p "$tmp/openapi.zip" "$file" > "$tmp/archived"
-    cmp "$file" "$tmp/archived"
-    echo "Verified $file on site and in ZIP"
+grep -Fq '/docs/api/v2/openapi.json' "$tmp/reference.html"
+# Compare each standalone download with a fresh export, outside the source tree.
+mkdir "$tmp/expected"
+cargo run --quiet --locked --manifest-path rust/Cargo.toml --example standalone -- "$tmp/expected"
+for file in openapi.json openapi.yaml; do
+    grep -Fq "/docs/api/v2/$file" "$tmp/index.html"
+    fetch "$file" "$file"
+    cmp "$tmp/expected/$file" "$tmp/$file"
+    echo "Verified standalone $file"
 done

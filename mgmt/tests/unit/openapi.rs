@@ -118,6 +118,7 @@ const NOT_API: &[&str] = &[
     "/api-docs/{file}",
     "/v2/docs",
     "/v2/docs/openapi.yaml",
+    "/v2/docs/openapi.json",
 ];
 
 /// Every `.route("…")` of the server's source.

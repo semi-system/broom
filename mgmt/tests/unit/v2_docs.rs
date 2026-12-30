@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-#[path = "../../../api/v2/rust/tests/support/mod.rs"]
+#[path = "../../../api/v2/contract.rs"]
 mod support;
 
 pub(super) fn contract() -> Value {

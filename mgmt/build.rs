@@ -15,12 +15,18 @@ fn files(dir: &Path, ext: &str) -> Vec<PathBuf> {
     v
 }
 
+#[path = "../api/v2/contract.rs"]
+mod contract;
+
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
 
     // Embed each OpenAPI source at its own URL so relative references work offline.
     let spec = root.join("../api/v2/spec");
+    println!("cargo:rerun-if-changed=../api/v2/openapi.yaml");
+    println!("cargo:rerun-if-changed=../api/v2/contract.rs");
+    contract::export(spec.parent().unwrap(), &out);
     let mut modules = String::from("const V2_MODULES: &[(&str, &str)] = &[\n");
     for dir in [spec.clone(), spec.join("common")] {
         for path in files(&dir, "yaml") {

@@ -666,7 +666,7 @@ async fn swagger_serves_referenced_yaml_only_with_a_session() {
     );
 
     // Enumerate the sources independently of the build script and the entry's formatting.
-    let mut files = vec![dir.join("openapi.yaml")];
+    let mut files = vec![dir.join("openapi.yaml"), dir.join("openapi.json")];
     for folder in ["spec", "spec/common"] {
         for entry in std::fs::read_dir(dir.join(folder)).unwrap() {
             let path = entry.unwrap().path();
@@ -699,9 +699,28 @@ async fn swagger_serves_referenced_yaml_only_with_a_session() {
                 .unwrap();
             assert_eq!(response.status(), status, "{url}");
             if status == 200 {
-                assert_eq!(response.headers()["content-type"], "application/yaml");
+                assert_eq!(response.headers()["cache-control"], "no-store", "{url}");
+                let is_json = relative == "openapi.json";
+                assert_eq!(
+                    response.headers()["content-type"],
+                    if is_json {
+                        "application/json"
+                    } else {
+                        "application/yaml"
+                    }
+                );
                 let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-                assert_eq!(body.as_ref(), std::fs::read(&file).unwrap());
+                if is_json {
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&body).unwrap(),
+                        super::docs::contract()
+                    );
+                } else if relative == "openapi.yaml" {
+                    let doc: Value = serde_yaml_ng::from_slice(&body).unwrap();
+                    assert_eq!(doc, super::docs::contract());
+                } else {
+                    assert_eq!(body.as_ref(), std::fs::read(&file).unwrap());
+                }
             }
         }
     }
