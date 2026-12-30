@@ -931,3 +931,35 @@ async fn audit_failure_rolls_back_management_only() {
     drop((conn, a));
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn audit_retention_and_pruning() {
+    for bad in ["", "0", "-1", "bad"] {
+        assert_eq!(retention(bad), 90);
+    }
+    assert_eq!(retention("365"), 365);
+    let st = state();
+    st.db.audit(&json!({"action":"request"})).unwrap();
+    assert_eq!(st.db.prune_audit(0).unwrap(), 0);
+    assert_eq!(st.db.prune_audit(i64::MAX).unwrap(), 1);
+    assert!(st.db.audit_page(i64::MAX).unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_one_concurrent_rotation_succeeds() {
+    let a = app(state());
+    let k = send(&a, "POST", KEYS, "owner", key(json!([])), 201).await;
+    let url = format!("{KEYS}/{}/rotate", k["key"]["id"].as_str().unwrap());
+    let rotate = || {
+        let r = Request::post(&url)
+            .header("cookie", "broom_session=owner")
+            .extension(crate::tls::Https)
+            .body(Body::empty())
+            .unwrap();
+        tokio::spawn(a.clone().oneshot(r))
+    };
+    let (x, y) = tokio::join!(rotate(), rotate());
+    let mut codes = [x, y].map(|r| r.unwrap().unwrap().status().as_u16());
+    codes.sort();
+    assert_eq!(codes, [201, 409]);
+}
