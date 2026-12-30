@@ -245,7 +245,9 @@ impl Sqlite {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(e)?;
         t.execute_batch("CREATE TABLE IF NOT EXISTS api_key_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,event TEXT NOT NULL);
- CREATE INDEX IF NOT EXISTS audit_time ON api_key_audit(at);").map_err(e)?;
+ CREATE INDEX IF NOT EXISTS audit_time ON api_key_audit(at);
+ CREATE INDEX IF NOT EXISTS audit_caller ON api_key_audit(json_extract(event,'$.apiKeyId'),id);
+ CREATE INDEX IF NOT EXISTS audit_target ON api_key_audit(json_extract(event,'$.targetKeyId'),id);").map_err(e)?;
         t.execute_batch(repl::SCHEMA).map_err(e)?;
         // A default this version adds is no administrator's change (a secondary would refuse it).
         repl::quietly(&t, |t| {
@@ -384,22 +386,30 @@ impl Db for Sqlite {
             Ok(())
         })
     }
-    fn audit_page(&self, before: i64) -> DbResult<Vec<(i64, serde_json::Value)>> {
+    fn audit_page(
+        &self,
+        before: i64,
+        key_id: Option<&str>,
+    ) -> DbResult<Vec<(i64, serde_json::Value)>> {
         let c = self.c();
-        let mut stmt = c
-            .prepare_cached(
+        let (sql, args) = if key_id.is_some() {
+            ("SELECT id,event FROM api_key_audit WHERE id<?1 AND json_extract(event,'$.apiKeyId')=?2
+              UNION SELECT id,event FROM api_key_audit WHERE id<?1 AND json_extract(event,'$.targetKeyId')=?2
+              ORDER BY id DESC LIMIT 256", params![before,key_id])
+        } else {
+            (
                 "SELECT id,event FROM api_key_audit WHERE id<? ORDER BY id DESC LIMIT 256",
+                params![before],
             )
-            .map_err(e)?;
-        stmt.query_map([before], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(e)?
-        .map(|row| {
-            let (id, data) = row.map_err(e)?;
-            Ok((id, serde_json::from_str(&data).map_err(|x| x.to_string())?))
-        })
-        .collect()
+        };
+        let mut stmt = c.prepare_cached(sql).map_err(e)?;
+        stmt.query_map(args, |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(e)?
+            .map(|row| {
+                let (id, data) = row.map_err(e)?;
+                Ok((id, serde_json::from_str(&data).map_err(|x| x.to_string())?))
+            })
+            .collect()
     }
     fn prune_audit(&self, cutoff: i64) -> DbResult<usize> {
         self.c().execute("DELETE FROM api_key_audit WHERE id IN (SELECT id FROM api_key_audit WHERE at<? ORDER BY at LIMIT 500)",[cutoff]).map_err(e)

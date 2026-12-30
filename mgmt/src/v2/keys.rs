@@ -228,10 +228,34 @@ fn authorize_grants(keys: &Keys, c: &Caller, p: &Policy) -> Result<(), Error> {
     Ok(())
 }
 
+fn change(c: &Caller, action: &str, id: &str) -> Value {
+    let mut event = c.audit.clone();
+    event["action"] = action.into();
+    event["targetKeyId"] = id.into();
+    event["result"] = "success".into();
+    event
+}
+
+fn invalidate(
+    keys: &mut Keys,
+    c: &Caller,
+    id: &str,
+    events: &mut Vec<Value>,
+    action: &str,
+) -> bool {
+    let key = keys.get_mut(id).unwrap();
+    if key.revoked_at.is_some() {
+        return false;
+    }
+    key.revoked_at = Some(now());
+    events.push(change(c, action, id));
+    true
+}
+
 fn edit<T>(
     st: &SharedState,
     c: &Caller,
-    f: impl FnOnce(&mut Keys) -> Result<T, Error>,
+    f: impl FnOnce(&mut Keys, &mut Vec<Value>) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let mut result = None;
     let mut events = Vec::new();
@@ -239,7 +263,7 @@ fn edit<T>(
     st.db
         .edit_keys(&mut |raw| {
             let mut keys: Keys = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-            let before: Keys = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+
             let changed = (|| {
                 if let Some(id) = &c.key {
                     if status(&keys, id) != "active" {
@@ -251,41 +275,13 @@ fn edit<T>(
                         return Err(Error::Forbidden);
                     }
                 }
-                operation.take().unwrap()(&mut keys)
+                operation.take().unwrap()(&mut keys, &mut events)
             })();
             let ok = changed.is_ok();
             result = Some(changed);
             if !ok {
+                events.clear();
                 return Ok(None);
-            }
-            for (id, key) in &keys {
-                let old = before.get(id);
-                let mut changes = json!({});
-                let action = if let Some(prev) = old {
-                    if prev.revoked_at != key.revoked_at {
-                        "revoke"
-                    } else {
-                        let a = json!(prev.policy);
-                        let b = json!(key.policy);
-                        for (field, value) in b.as_object().unwrap() {
-                            if a[field] != *value {
-                                changes[field] = json!({"from":a[field],"to":value});
-                            }
-                        }
-                        if changes == json!({}) {
-                            continue;
-                        }
-                        "update"
-                    }
-                } else {
-                    "issue"
-                };
-                let mut event = c.audit.clone();
-                event["action"] = action.into();
-                event["targetKeyId"] = id.clone().into();
-                event["changes"] = changes;
-                event["result"] = "success".into();
-                events.push(event);
             }
             if events.is_empty() {
                 return Ok(None);
@@ -346,29 +342,37 @@ pub(super) async fn issue(
     Extension(c): Extension<Caller>,
     body: Input,
 ) -> Result<Response, Error> {
-    mint(&st, &c, Ok(policy(body, None)?))
+    mint(&st, &c, Mint::Issue(policy(body, None)?))
 }
 pub(super) async fn rotate(
     State(st): State<SharedState>,
     Extension(c): Extension<Caller>,
     Path(id): Path<String>,
 ) -> Result<Response, Error> {
-    mint(&st, &c, Err(id))
+    mint(&st, &c, Mint::Rotate(id))
 }
-fn mint(st: &SharedState, c: &Caller, source: Result<Policy, String>) -> Result<Response, Error> {
+enum Mint {
+    Issue(Policy),
+    Rotate(String),
+}
+fn mint(st: &SharedState, c: &Caller, source: Mint) -> Result<Response, Error> {
     let id = auth::random_token();
     let secret = auth::random32();
     let token = format!("broom_v2_{id}.{}", URL_SAFE_NO_PAD.encode(secret));
-    let key = edit(st, c, |keys| {
+    let key = edit(st, c, |keys, events| {
         let (policy, parent) = match source {
-            Ok(policy) => (policy, c.key.clone()),
-            Err(old) => {
+            Mint::Issue(policy) => {
+                events.push(change(c, "issue", &id));
+                (policy, c.key.clone())
+            }
+            Mint::Rotate(old) => {
                 let prev = lookup(keys, &old, c)?;
                 if status(keys, &old) != "active" {
                     return Err(Error::Conflict);
                 }
                 let copy = (prev.policy.clone(), prev.parent.clone());
-                keys.get_mut(&old).unwrap().revoked_at = Some(now());
+                invalidate(keys, c, &old, events, "rotate");
+                events.push(change(c, "issue", &id));
                 copy
             }
         };
@@ -408,7 +412,7 @@ pub(super) async fn update(
     body: Input,
 ) -> Result<Json<Value>, Error> {
     let used = last_use(&st, &id);
-    edit(&st, &c, |keys| {
+    edit(&st, &c, |keys, events| {
         let k = lookup(keys, &id, &c)?;
         if status(keys, &id) != "active" {
             return Err(Error::Conflict);
@@ -420,6 +424,17 @@ pub(super) async fn update(
         {
             return Err(Error::Forbidden);
         }
+        let before = json!(k.policy);
+        let after = json!(p);
+        if before != after {
+            let mut event = change(&c, "update", &id);
+            for (field, value) in after.as_object().unwrap() {
+                if before[field] != *value {
+                    event["changes"][field] = json!({"from":before[field],"to":value});
+                }
+            }
+            events.push(event);
+        }
         keys.get_mut(&id).unwrap().policy = p;
         // Permanently invalidate branches that no longer fit the new policy.
         let invalid: Vec<_> = keys
@@ -430,10 +445,7 @@ pub(super) async fn update(
             .map(|(id, _)| id.clone())
             .collect();
         for child in invalid {
-            keys.get_mut(&child)
-                .unwrap()
-                .revoked_at
-                .get_or_insert_with(now);
+            invalidate(keys, &c, &child, events, "cascade");
         }
         Ok(Json(metadata(keys, &id, used)))
     })
@@ -444,12 +456,9 @@ pub(super) async fn revoke(
     Extension(c): Extension<Caller>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Error> {
-    edit(&st, &c, |keys| {
+    edit(&st, &c, |keys, events| {
         lookup(keys, &id, &c)?;
-        keys.get_mut(&id)
-            .unwrap()
-            .revoked_at
-            .get_or_insert_with(now);
+        invalidate(keys, &c, &id, events, "revoke");
         Ok(StatusCode::NO_CONTENT)
     })
 }
@@ -484,20 +493,22 @@ pub(super) async fn audit(
     let keys = load(&st)?;
     let mut items = Vec::new();
     loop {
-        let rows = st.db.audit_page(cursor).map_err(|_| Error::InternalError)?;
+        let rows = st
+            .db
+            .audit_page(cursor, q.key_id.as_deref())
+            .map_err(|_| Error::InternalError)?;
         let done = rows.len() < 256;
         for (id, mut row) in rows {
             cursor = id;
             let ids = [row["apiKeyId"].as_str(), row["targetKeyId"].as_str()];
             if c.key.is_some()
-                && (ids == [None, None] || ids.iter().flatten().any(|i| !visible(&keys, i, &c)))
+                && (row["authResult"] != "success"
+                    || ids == [None, None]
+                    || ids.iter().flatten().any(|i| !visible(&keys, i, &c)))
             {
                 continue;
             }
-            if q.key_id
-                .as_ref()
-                .is_some_and(|k| !ids.contains(&Some(k.as_str())))
-                || q.actor.as_ref().is_some_and(|v| row["actor"] != *v)
+            if q.actor.as_ref().is_some_and(|v| row["actor"] != *v)
                 || q.action.as_ref().is_some_and(|v| row["action"] != *v)
                 || q.result.as_ref().is_some_and(|v| row["result"] != *v)
                 || q.status_code.is_some_and(|v| row["statusCode"] != v)
@@ -543,15 +554,13 @@ pub(super) async fn batch(
     {
         return Err(Error::InvalidRequest);
     }
-    edit(&st, &c, |keys| {
+    edit(&st, &c, |keys, events| {
         for id in &key_ids {
             lookup(keys, id, &c)?;
         }
         let mut revoked = 0;
         for id in &key_ids {
-            let key = keys.get_mut(id).unwrap();
-            if key.revoked_at.is_none() {
-                key.revoked_at = Some(now());
+            if invalidate(keys, &c, id, events, "batchRevoke") {
                 revoked += 1;
             }
         }

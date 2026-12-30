@@ -116,7 +116,11 @@ pub trait Db: Send + Sync {
     fn audit(&self, event: &serde_json::Value) -> DbResult<()>;
     /// Commit key state and its local audit trail together, or neither.
     fn edit_keys(&self, f: &mut KeyEdit<'_>) -> DbResult<()>;
-    fn audit_page(&self, before: i64) -> DbResult<Vec<(i64, serde_json::Value)>>;
+    fn audit_page(
+        &self,
+        before: i64,
+        key_id: Option<&str>,
+    ) -> DbResult<Vec<(i64, serde_json::Value)>>;
     fn prune_audit(&self, cutoff: i64) -> DbResult<usize>;
     // --- config (key/value) ---
     fn get_config(&self, key: &str, default: &str) -> String;

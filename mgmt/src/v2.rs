@@ -96,6 +96,15 @@ async fn guard(
     let tracked = req.headers().contains_key(header::AUTHORIZATION)
         || req.uri().path().starts_with(keys::COLLECTION);
     let mut event = serde_json::json!({"requestId":auth::random_token(),"timestamp":keys::now(),"sourceIp":peer,"route":route,"method":method.as_str(),"permission":permission,"action":"request","authResult":"failed","authorizationResult":"skipped"});
+    if let Some(id) = req
+        .uri()
+        .path()
+        .strip_prefix("/api/v2/api-keys/")
+        .and_then(|p| p.split('/').next())
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        event["targetKeyId"] = id.into();
+    }
     let outcome = async {
         let mut caller = authenticate(&st, &req, &mut event)?;
         event["actor"] = caller.name.clone().into();
@@ -131,6 +140,9 @@ async fn guard(
         err.into_response()
     });
     if tracked {
+        if !response.status().is_success() {
+            event["reason"] = response.status().canonical_reason().into();
+        }
         event["statusCode"] = response.status().as_u16().into();
         event["durationMs"] = (started.elapsed().as_millis() as u64).into();
         event["result"] = if response.status().is_success() {

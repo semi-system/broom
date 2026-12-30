@@ -942,7 +942,7 @@ fn audit_retention_and_pruning() {
     st.db.audit(&json!({"action":"request"})).unwrap();
     assert_eq!(st.db.prune_audit(0).unwrap(), 0);
     assert_eq!(st.db.prune_audit(i64::MAX).unwrap(), 1);
-    assert!(st.db.audit_page(i64::MAX).unwrap().is_empty());
+    assert!(st.db.audit_page(i64::MAX, None).unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
