@@ -15,6 +15,7 @@ pub(crate) fn state() -> SharedState {
         pxe_ip: Default::default(),
         not_reset: Default::default(),
         ssd_low: Default::default(),
+        health: Default::default(),
     })
 }
 

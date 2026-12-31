@@ -79,8 +79,16 @@ impl<'de> Deserialize<'de> for Role {
     }
 }
 
-/// What a role can be allowed to do beyond looking. Everything not named here (machines, groups, images, disks,
-/// network, settings, accounts, roles…) is the owner's alone and cannot be given away.
+// Shared by V2 sessions and API keys. V1 still uses the legacy role format.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod permissions;
+use permissions::{
+    DisklessAction, GameAction, MachineAction, OnboardAction, Permission, Permissions,
+    RemoteAction, VersionAction, VmAction,
+};
+
+/// V1 capability IDs used by stored roles and the existing panel. Keep the
+/// legacy wire format here, and expand capabilities at the v2 boundary.
 #[derive(
     Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, utoipa::ToSchema,
 )]
@@ -180,6 +188,57 @@ impl Who {
         } else {
             Err((StatusCode::FORBIDDEN, denied(&self.role, &Need::Perm(any))))
         }
+    }
+}
+
+/// Resolve legacy accounts without changing stored roles. Only map signed-in
+/// reads whose v2 scope has been reviewed. Machine registrations are the
+/// first such reads. Never carry this baseline over to a Bearer credential.
+#[cfg_attr(not(test), allow(dead_code))]
+impl From<&Who> for permissions::Principal {
+    fn from(account: &Who) -> Self {
+        if account.role == Role::Owner {
+            return Self::Owner;
+        }
+        let mut permissions = Permissions::from([Permission::MACHINES_READ]);
+        for &perm in &account.perms {
+            permissions.extend(legacy_grants(perm));
+        }
+        Self::Account(permissions)
+    }
+}
+
+// TODO(v1-removal): Remove this mapping once the web panel and
+// stored roles use V2 permissions and V1 is retired.
+fn legacy_grants(perm: Perm) -> &'static [Permission] {
+    use Permission::*;
+    match perm {
+        Perm::Remote => &[Remote(RemoteAction::View)],
+        Perm::Wake => &[Machines(MachineAction::Wake)],
+        Perm::Power => &[Machines(MachineAction::Power)],
+        Perm::Games => &[
+            Games(GameAction::SetUpdateMachine),
+            Games(GameAction::Save),
+            Games(GameAction::Discard),
+        ],
+        Perm::Vm => &[
+            Vm(VmAction::Start),
+            Vm(VmAction::Stop),
+            Vm(VmAction::Console),
+        ],
+        Perm::Maintain => &[
+            Vm(VmAction::Start),
+            Vm(VmAction::Stop),
+            Vm(VmAction::Console),
+            Diskless(DisklessAction::Maint),
+            Diskless(DisklessAction::Save),
+            Diskless(DisklessAction::Discard),
+            Diskless(DisklessAction::Rebuild),
+            Onboard(OnboardAction::Start),
+            Onboard(OnboardAction::Cancel),
+            Onboard(OnboardAction::Retry),
+        ],
+        Perm::Versions => &[Versions(VersionAction::Pin)],
     }
 }
 
@@ -590,7 +649,7 @@ pub(crate) fn is_public(method: &axum::http::Method, path: &str) -> bool {
 /// request always carries the attacker's domain name, so any IP literal is fine (the server IP, a second NIC, after
 /// an IP change), plus localhost and this machine's own hostname (read once: a new hostname counts after a restart).
 /// Port is ignored.
-fn host_ok(req: &Request<Body>) -> bool {
+pub(crate) fn host_ok(req: &Request<Body>) -> bool {
     static OWN: LazyLock<String> = LazyLock::new(|| {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .unwrap_or_default()

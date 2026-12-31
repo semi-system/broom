@@ -422,6 +422,203 @@ fn address_confirm_is_public_the_rest_is_not() {
 }
 
 #[test]
+fn permission_catalog_has_unique_canonical_ids() {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut values = Permissions::new();
+    for entry in permissions::CATALOG {
+        assert!(ids.insert(entry.id), "duplicate ID {}", entry.id);
+        assert!(
+            values.insert(entry.permission),
+            "duplicate permission {}",
+            entry.id
+        );
+        assert!(!entry.description.is_empty());
+        let value = serde_json::to_value(entry.permission).unwrap();
+        assert_eq!(value, entry.id);
+        assert_eq!(
+            serde_json::from_value::<Permission>(value).unwrap(),
+            entry.permission
+        );
+    }
+    for invalid in [
+        "wake",
+        "power",
+        "machines:control",
+        "games:wake",
+        "vm:delete",
+        "machines:*",
+    ] {
+        assert!(serde_json::from_value::<Permission>(serde_json::json!(invalid)).is_err());
+    }
+}
+
+#[test]
+fn v2_key_grants_are_explicit_independent_and_validated() {
+    use permissions::{ApiKeyGrants, Principal};
+    let wake = Permission::Machines(MachineAction::Wake);
+    let power = Permission::Machines(MachineAction::Power);
+    let empty = Principal::ApiKey(ApiKeyGrants::default());
+    assert!(!empty.can(Permission::MACHINES_READ));
+    for (id, allowed, denied) in [
+        ("machines:wake", wake, power),
+        ("machines:power", power, wake),
+    ] {
+        let grants: ApiKeyGrants = serde_json::from_value(serde_json::json!([id])).unwrap();
+        assert_eq!(
+            serde_json::to_value(&grants).unwrap(),
+            serde_json::json!([id])
+        );
+        let key = Principal::ApiKey(grants);
+        assert!(key.can(allowed));
+        assert!(!key.can(denied));
+        assert!(!key.can(Permission::MACHINES_READ));
+    }
+    for invalid in [
+        r#"["machines:read","machines:read"]"#,
+        r#"["wake"]"#,
+        "null",
+    ] {
+        assert!(
+            serde_json::from_str::<ApiKeyGrants>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn built_in_roles_preserve_access() {
+    let account = |role| {
+        permissions::Principal::from(&Who {
+            name: "test".into(),
+            perms: perms_of(&role, &Default::default()),
+            role,
+        })
+    };
+    let staff = account(Role::Staff);
+    let expected = [
+        "machines:read",
+        "remote:view",
+        "machines:wake",
+        "games:set-update-machine",
+        "games:save",
+        "games:discard",
+    ];
+    assert_eq!(effective_grants(&staff), expected.into_iter().collect());
+    let owner = account(Role::Owner);
+    assert!(
+        permissions::CATALOG
+            .iter()
+            .all(|entry| owner.can(entry.permission))
+    );
+}
+
+fn effective_grants(account: &permissions::Principal) -> std::collections::BTreeSet<&'static str> {
+    permissions::CATALOG
+        .iter()
+        .filter(|entry| account.can(entry.permission))
+        .map(|entry| entry.id)
+        .collect()
+}
+
+#[test]
+fn legacy_mapping_matches_v1_for_all_roles() {
+    // Keep the expected IDs independent of the production mapping.
+    let cases: &[(&str, &[&str])] = &[
+        ("remote", &["remote:view"]),
+        ("wake", &["machines:wake"]),
+        ("power", &["machines:power"]),
+        (
+            "games",
+            &["games:set-update-machine", "games:save", "games:discard"],
+        ),
+        ("vm", &["vm:start", "vm:stop", "vm:console"]),
+        (
+            "maintain",
+            &[
+                "vm:start",
+                "vm:stop",
+                "vm:console",
+                "diskless:maint",
+                "diskless:save",
+                "diskless:discard",
+                "diskless:rebuild",
+                "onboard:start",
+                "onboard:cancel",
+                "onboard:retry",
+            ],
+        ),
+        ("versions", &["versions:pin"]),
+    ];
+    assert_eq!(cases.len(), PERMS.len());
+    let all: Perms = serde_json::from_value(serde_json::json!(
+        cases.iter().map(|(id, _)| id).collect::<Vec<_>>()
+    ))
+    .unwrap();
+    assert_eq!(all, PERMS.map(|(perm, _)| perm).into_iter().collect());
+    for mask in 0..(1usize << cases.len()) {
+        let mut stored = Vec::new();
+        let mut expected = std::collections::BTreeSet::from(["machines:read"]);
+        for (bit, &(legacy, grants)) in cases.iter().enumerate() {
+            if mask & (1 << bit) != 0 {
+                stored.push(legacy);
+                expected.extend(grants.iter().copied());
+            }
+        }
+        let account = permissions::Principal::from(&Who {
+            name: "test".into(),
+            role: Role::Custom("operator".into()),
+            perms: serde_json::from_value(serde_json::json!(stored)).unwrap(),
+        });
+        assert_eq!(effective_grants(&account), expected, "role {stored:?}");
+
+        let maintain = stored.contains(&"maintain");
+        let vm = stored.contains(&"vm") || maintain;
+        for action in [VmAction::Start, VmAction::Stop, VmAction::Console] {
+            assert_eq!(
+                account.can_use_vm(action, false),
+                vm,
+                "{stored:?} {action:?} discard"
+            );
+            assert_eq!(
+                account.can_use_vm(action, true),
+                maintain,
+                "{stored:?} {action:?} keep"
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_ids_are_only_accepted_at_the_account_boundary() {
+    for (perm, _) in PERMS {
+        let stored = serde_json::json!([perm]);
+        let perms: Perms = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(perms, Perms::from([perm]));
+        assert!(serde_json::from_value::<permissions::ApiKeyGrants>(stored).is_err());
+    }
+    assert!(serde_json::from_str::<Perms>(r#"["unknown"]"#).is_err());
+}
+
+#[test]
+fn admin_covers_exactly_one_resource() {
+    for admin in permissions::CATALOG {
+        let Some(resource) = admin.id.strip_suffix(":admin") else {
+            continue;
+        };
+        let account = permissions::Principal::Account(Permissions::from([admin.permission]));
+        for entry in permissions::CATALOG {
+            assert_eq!(
+                account.can(entry.permission),
+                entry.id.split_once(':').unwrap().0 == resource,
+                "{} checking {}",
+                admin.id,
+                entry.id
+            );
+        }
+    }
+}
+
+#[test]
 fn a_password_that_was_given_counts_for_a_while() {
     let all = std::collections::BTreeMap::from([("s".to_string(), 100)]);
     assert!(super::gave_it(&all, "s", 99));

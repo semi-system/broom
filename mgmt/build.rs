@@ -15,9 +15,30 @@ fn files(dir: &Path, ext: &str) -> Vec<PathBuf> {
     v
 }
 
+#[path = "../api/v2/contract.rs"]
+mod contract;
+
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("set by cargo"));
+
+    let api = root.join("../api/v2");
+    println!("cargo:rerun-if-changed=../api/v2/openapi.yaml");
+    println!("cargo:rerun-if-changed=../api/v2/contract.rs");
+    contract::export(&api, &out);
+
+    // Keep the original module URLs available alongside the two standalone downloads.
+    let mut docs = String::from("const V2_FILES: &[(&str, &str)] = &[\n");
+    for name in ["openapi.yaml", "openapi.json"] {
+        writeln!(docs, "    ({name:?}, include_str!({:?})),", out.join(name)).unwrap();
+    }
+    for folder in ["spec", "spec/common"] {
+        for path in files(&api.join(folder), "yaml") {
+            let name = format!("{folder}/{}", path.file_name().unwrap().to_str().unwrap());
+            writeln!(docs, "    ({name:?}, include_str!({path:?})),").unwrap();
+        }
+    }
+    std::fs::write(out.join("v2_files.rs"), docs + "];\n").unwrap();
 
     let mut app = Vec::new();
     for f in files(&root.join("static/js/app"), "js") {

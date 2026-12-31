@@ -123,6 +123,7 @@ fn first_disk_of_the_list_with_room_is_picked() {
 fn state() -> crate::SharedState {
     std::sync::Arc::new(crate::AppState {
         db: crate::db::open(":memory:").unwrap(),
+        health: Default::default(),
         jobs: Default::default(),
         job_tx: tokio::sync::broadcast::channel(8).0,
         versions_lock: Default::default(),

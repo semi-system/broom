@@ -10,8 +10,8 @@
 name: build
 
 # Docs, Markdown and screenshots only → no build, no release. A pull request with only those still starts this workflow,
-# and its jobs are skipped (job docs-only): main takes a pull request only with a passed "test", GitHub counts a skipped job
-# as passed, and one that never started as still to come.
+# and its jobs are skipped (job docs-only), except that the test job checks generated V2 permissions.
+# Main requires a passed "test". GitHub treats a skipped job as passed.
 on:
   push:
     branches: [main]
@@ -35,6 +35,7 @@ jobs:
       pull-requests: read
     outputs:
       only: ${{ steps.files.outputs.only }}
+      v2_permissions: ${{ steps.files.outputs.v2_permissions }}
     steps:
       - id: files
         if: github.event_name == 'pull_request'
@@ -45,6 +46,9 @@ jobs:
           files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
             --jq '.[] | .filename, (.previous_filename // empty)')
           printf '%s\n' "$files"
+          if grep -Fxq 'docs/docs/api/v2/permissions.md' <<< "$files"; then
+            echo v2_permissions=true >> "$GITHUB_OUTPUT"
+          fi
           if [ -n "$files" ] && ! grep -qvE '^docs/|\.md$' <<< "$files"; then echo only=true >> "$GITHUB_OUTPUT"; fi
 
   # RustSec advisories for the locked dependencies. Its own job: a new advisory turns the run red without holding back
@@ -159,7 +163,7 @@ jobs:
   # package jobs).
   test:
     needs: docs-only
-    if: ${{ !cancelled() && needs.docs-only.outputs.only != 'true' }}
+    if: ${{ !cancelled() && (needs.docs-only.outputs.only != 'true' || needs.docs-only.outputs.v2_permissions == 'true') }}
     runs-on: ubuntu-24.04
     env:
       # build.sh defaults to ~/broom-target; keep it inside the workspace so rust-cache can restore it.
@@ -192,6 +196,11 @@ jobs:
         working-directory: mgmt
         run: cargo fmt --check
 
+      - name: Validate v2 contract and examples
+        run: |
+          npx --yes @redocly/cli@1.34.5 lint --config api/v2/redocly.yaml api/v2/openapi.yaml
+          cargo test --locked --manifest-path api/v2/rust/Cargo.toml --test contract
+
       # The browser side of sign-in (static/js/crypto.js) against the vectors the server's tests pin (pwproof.rs).
       - name: crypto.js
         run: node mgmt/tests/crypto.test.js
@@ -215,6 +224,10 @@ jobs:
         run: |
           touch mgmt/ipxe/snponly.efi mgmt/ipxe/undionly.kpxe
           bash build.sh --dev
+
+      # The full cargo test above includes round one, including isolated fault injection.
+      - name: Repeat health checks twice
+        run: bash api/v2/check-health.sh 2
 
       # No clippy warning, tests included. After the build: the embedded snponly.efi only exists once iPXE is built.
       - name: clippy
@@ -256,7 +269,8 @@ jobs:
   # Kept between runs while nothing it is made of changes: the runner image, the versions apt would install, the stage
   # scripts and the code that builds it. Same bundle = same sha256 → servers don't fetch it again either.
   stage:
-    needs: test
+    needs: [test, docs-only]
+    if: needs.docs-only.outputs.only != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

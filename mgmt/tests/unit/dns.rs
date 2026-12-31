@@ -136,3 +136,36 @@ async fn a_slow_question_over_tcp_is_given_up() {
     assert_eq!(tcp_question(&mut srv, wait).await, Some(vec![1, 2, 3]));
     assert_eq!(tcp_question(&mut srv, wait).await, None);
 }
+
+#[tokio::test]
+async fn health_requires_both_local_dns_replies() {
+    use tokio::net::{TcpListener, UdpSocket};
+    for (udp_code, tcp_code, healthy) in [(3, 5, true), (2, 3, false), (5, 2, false), (5, 3, true)]
+    {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr().unwrap().port());
+        let socket = UdpSocket::bind(addr).await.unwrap();
+        let serve = async {
+            // Wait for both queries before replying to either one.
+            let mut buf = [0; 512];
+            let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let query = tcp_question(&mut stream, TCP_WAIT).await.unwrap();
+            assert_eq!(query, &buf[..n]);
+            assert_eq!(qname(&query).as_deref(), Some(FIREFOX_CANARY));
+            let reply = answer(&query, tcp_code).unwrap();
+            stream.write_u16(reply.len() as u16).await.unwrap();
+            stream.write_all(&reply).await.unwrap();
+            socket
+                .send_to(&answer(&query, udp_code).unwrap(), peer)
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(health_at(addr), serve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.is_ok(), healthy);
+    }
+}

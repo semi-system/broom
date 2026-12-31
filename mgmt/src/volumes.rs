@@ -220,7 +220,7 @@ fn is_mountpoint(p: &Path) -> bool {
     mounts().values().any(|(mp, _)| Path::new(mp) == c)
 }
 
-fn mounted_or_folder(v: &Volume) -> bool {
+pub(crate) fn mounted_or_folder(v: &Volume) -> bool {
     if v.uuid.is_some() {
         is_mountpoint(&v.path)
     } else {

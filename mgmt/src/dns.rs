@@ -205,6 +205,61 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
+/// Exercise both local listeners without depending on an upstream resolver.
+/// The caller applies one deadline to the pair.
+pub(crate) async fn health(server: Ipv4Addr) -> Result<(), String> {
+    health_at(SocketAddrV4::new(server, 53))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn health_at(addr: SocketAddrV4) -> std::io::Result<()> {
+    let mut query = vec![0x42, 0x52, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    for label in FIREFOX_CANARY.split('.') {
+        query.push(label.len() as u8);
+        query.extend_from_slice(label.as_bytes());
+    }
+    query.extend_from_slice(&[0, 0, 1, 0, 1]); // root label, A, IN
+    let check = |response: &[u8]| {
+        // Approved clients receive NXDOMAIN for the canary, other clients REFUSED.
+        if [3, 5]
+            .into_iter()
+            .any(|code| answer(&query, code).as_deref() == Some(response))
+        {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid DNS health response",
+            ))
+        }
+    };
+    let udp = async {
+        let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        socket.connect(addr).await?;
+        socket.send(&query).await?;
+        let mut response = [0; 512];
+        let n = socket.recv(&mut response).await?;
+        check(&response[..n])
+    };
+    let tcp = async {
+        let mut stream = tokio::net::TcpStream::connect(addr).await?;
+        stream.write_u16(query.len() as u16).await?;
+        stream.write_all(&query).await?;
+        if usize::from(stream.read_u16().await?) != query.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid DNS health frame",
+            ));
+        }
+        let mut response = vec![0; query.len()];
+        stream.read_exact(&mut response).await?;
+        check(&response)
+    };
+    tokio::try_join!(udp, tcp)?;
+    Ok(())
+}
+
 pub fn allowed_count() -> usize {
     ALLOWED.lock().ips.len()
 }

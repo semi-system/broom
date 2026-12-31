@@ -293,11 +293,21 @@ async fn add(
     State(st): State<SharedState>,
     Json(b): Json<NewMachine>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let id = register(&st, b.mac, b.ip, b.hostname)?;
+    Ok(Json(serde_json::json!({"ok": true, "id": id})))
+}
+
+pub(crate) fn register(
+    st: &SharedState,
+    mac: String,
+    ip: Option<String>,
+    hostname: Option<String>,
+) -> Result<i64, (StatusCode, String)> {
     // Same checks as the Devices page: MAC normalized, hostname rule, MAC / hostname / IP unique.
     let mut m = Machine {
-        mac: b.mac,
-        ip: b.ip,
-        hostname: b.hostname,
+        mac,
+        ip,
+        hostname,
         ..Default::default()
     };
     let all = st.db.machines().map_err(ise)?;
@@ -319,7 +329,7 @@ async fn add(
         m.ip.as_deref().unwrap_or("-"),
         m.hostname.as_deref().unwrap_or("-")
     );
-    Ok(Json(serde_json::json!({"ok": true, "id": id})))
+    Ok(id)
 }
 
 /// This module's routes for the OpenAPI document (openapi.rs).

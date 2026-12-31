@@ -1,0 +1,79 @@
+name: Documentation
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'api/v2/openapi.yaml'
+      - 'api/v2/spec/**'
+      - 'api/v2/check-site.sh'
+      - 'api/v2/downloads.test.cjs'
+      - 'mgmt/static/swagger/**'
+      - 'api/v2/contract.rs'
+      - 'api/v2/rust/**'
+      - '.github/workflows/pages.yml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'api/v2/openapi.yaml'
+      - 'api/v2/spec/**'
+      - 'api/v2/check-site.sh'
+      - 'api/v2/downloads.test.cjs'
+      - 'mgmt/static/swagger/**'
+      - 'api/v2/contract.rs'
+      - 'api/v2/rust/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
+      - name: Stage the v2 contract in the temporary checkout
+        run: |
+          cargo run --locked --manifest-path api/v2/rust/Cargo.toml --example standalone -- docs/docs/api/v2
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_site
+      - name: Verify the published reference
+        run: bash api/v2/check-site.sh "file://$PWD/_site"
+      - name: Check Scalar and Swagger downloads in Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1 yaml@2.8.2
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node api/v2/downloads.test.cjs _site
+      - name: Generate TypeScript types from the published download
+        run: |
+          for format in json yaml; do
+            npx --yes openapi-typescript@7.13.0 "_site/docs/api/v2/openapi.$format" -o "$RUNNER_TEMP/broom-$format.d.ts"
+            npx --yes --package typescript@5.9.3 tsc --strict --noEmit "$RUNNER_TEMP/broom-$format.d.ts"
+          done
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          path: ./_site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4

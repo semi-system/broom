@@ -135,7 +135,9 @@ name = "bootrom-mgmt"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "blake3",
+ "broom-api-v2",
  "cab",
  "crc32fast",
  "ext4-view",
@@ -143,6 +145,7 @@ dependencies = [
  "futures-util",
  "hmac",
  "http-body-util",
+ "ipnet",
  "libc",
  "mimalloc",
  "ntfs",
@@ -153,11 +156,13 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2",
  "socket2",
  "time",
  "tokio",
  "tokio-rustls",
+ "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
@@ -165,6 +170,14 @@ dependencies = [
  "utoipa",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "broom-api-v2"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "serde",
 ]
 
 [[package]]
@@ -713,6 +726,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ipnet"
+version = "2.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1242,6 +1264,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_yaml_ng"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1656,6 +1691,12 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"

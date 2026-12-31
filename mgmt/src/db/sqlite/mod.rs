@@ -3,6 +3,8 @@
 // (r2d2) only if there are ever many concurrent writers.
 use parking_lot::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use std::collections::HashMap;
+use std::time::Duration;
 
 mod repl;
 
@@ -242,6 +244,10 @@ impl Sqlite {
         let t = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(e)?;
+        t.execute_batch("CREATE TABLE IF NOT EXISTS api_key_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,event TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS audit_time ON api_key_audit(at);
+ CREATE INDEX IF NOT EXISTS audit_caller ON api_key_audit(json_extract(event,'$.apiKeyId'),id);
+ CREATE INDEX IF NOT EXISTS audit_target ON api_key_audit(json_extract(event,'$.targetKeyId'),id);").map_err(e)?;
         t.execute_batch(repl::SCHEMA).map_err(e)?;
         // A default this version adds is no administrator's change (a secondary would refuse it).
         repl::quietly(&t, |t| {
@@ -355,7 +361,60 @@ impl Sqlite {
     }
 }
 
+fn insert_audit(c: &Connection, event: &serde_json::Value) -> DbResult<()> {
+    c.execute(
+        "INSERT INTO api_key_audit(at,event) VALUES(unixepoch(),?)",
+        [event.to_string()],
+    )
+    .map_err(e)?;
+    Ok(())
+}
+
 impl Db for Sqlite {
+    fn audit(&self, event: &serde_json::Value) -> DbResult<()> {
+        insert_audit(&self.c(), event)
+    }
+    fn edit_keys(&self, f: &mut super::KeyEdit<'_>) -> DbResult<()> {
+        self.tx(|t| {
+            let old = repl::config(t, "v2_api_keys")?;
+            if let Some((data, events)) = f(old.as_deref().unwrap_or("{}"))? {
+                repl::set(t, "v2_api_keys", &data)?;
+                for event in events {
+                    insert_audit(t, &event)?;
+                }
+            }
+            Ok(())
+        })
+    }
+    fn audit_page(
+        &self,
+        before: i64,
+        key_id: Option<&str>,
+    ) -> DbResult<Vec<(i64, serde_json::Value)>> {
+        let c = self.c();
+        let (sql, args) = if key_id.is_some() {
+            ("SELECT id,event FROM api_key_audit WHERE id<?1 AND json_extract(event,'$.apiKeyId')=?2
+              UNION SELECT id,event FROM api_key_audit WHERE id<?1 AND json_extract(event,'$.targetKeyId')=?2
+              ORDER BY id DESC LIMIT 256", params![before,key_id])
+        } else {
+            (
+                "SELECT id,event FROM api_key_audit WHERE id<? ORDER BY id DESC LIMIT 256",
+                params![before],
+            )
+        };
+        let mut stmt = c.prepare_cached(sql).map_err(e)?;
+        stmt.query_map(args, |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(e)?
+            .map(|row| {
+                let (id, data) = row.map_err(e)?;
+                Ok((id, serde_json::from_str(&data).map_err(|x| x.to_string())?))
+            })
+            .collect()
+    }
+    fn prune_audit(&self, cutoff: i64) -> DbResult<usize> {
+        self.c().execute("DELETE FROM api_key_audit WHERE id IN (SELECT id FROM api_key_audit WHERE at<? ORDER BY at LIMIT 500)",[cutoff]).map_err(e)
+    }
+
     fn get_config(&self, key: &str, default: &str) -> String {
         super::keys::check(key);
         // Cached statement: DHCP reads ~17 keys per packet.
@@ -363,6 +422,37 @@ impl Db for Sqlite {
             .prepare_cached("SELECT value FROM config WHERE key=?1")
             .and_then(|mut s| s.query_row([key], |r| r.get(0)))
             .unwrap_or_else(|_| default.to_string())
+    }
+
+    fn health_inputs(&self, keys: &[&str]) -> DbResult<(HashMap<String, String>, Vec<Image>)> {
+        let c = self
+            .c
+            .try_lock_for(Duration::from_millis(100))
+            .ok_or("database connection busy")?;
+        let mut query = c
+            .prepare_cached("SELECT value FROM config WHERE key=?1")
+            .map_err(e)?;
+        let mut settings = HashMap::new();
+        for &key in keys {
+            if let Some(value) = query
+                .query_row([key], |row| row.get(0))
+                .optional()
+                .map_err(e)?
+            {
+                settings.insert(key.to_owned(), value);
+            }
+        }
+        let mut query = c
+            .prepare(&format!(
+                "SELECT {IMAGE_COLS} FROM images WHERE boot_script IS NOT NULL"
+            ))
+            .map_err(e)?;
+        let images = query
+            .query_map([], image_row)
+            .map_err(e)?
+            .collect::<Result<_, _>>()
+            .map_err(e)?;
+        Ok((settings, images))
     }
 
     fn update_config(

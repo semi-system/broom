@@ -116,6 +116,7 @@ const NOT_API: &[&str] = &[
     "/novnc/{*path}",
     "/api-docs",
     "/api-docs/{file}",
+    "/v2/docs",
 ];
 
 /// Every `.route("…")` of the server's source.

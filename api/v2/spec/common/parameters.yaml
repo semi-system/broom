@@ -1,0 +1,15 @@
+components:
+  headers:
+    NoStore:
+      required: true
+      description: Clients and intermediaries must not store the response.
+      schema:
+        type: string
+        enum: [no-store]
+  parameters:
+    ApiKeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        $ref: '../api-keys.yaml#/components/schemas/ApiKeyIdentifier'

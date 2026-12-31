@@ -31,7 +31,9 @@ fn the_page_loads_only_files_it_serves_and_runs_no_inline_script() {
 #[test]
 fn the_init_script_reads_the_servers_own_document() {
     let init = crate::assets::text("static/swagger/init.js");
-    assert!(init.contains("'/api/openapi.json'"));
+    assert!(init.contains("dataset.specUrl"));
+    let html = crate::assets::text("static/swagger/index.html");
+    assert!(html.contains("data-spec-url=\"/api/openapi.json\""));
     // The page needs a session like every page, and so does the document it reads.
     assert!(!crate::auth::is_public(
         &axum::http::Method::GET,
@@ -41,6 +43,9 @@ fn the_init_script_reads_the_servers_own_document() {
         &axum::http::Method::GET,
         "/api/openapi.json"
     ));
+    for path in ["/v2/docs", "/v2/docs/openapi.yaml"] {
+        assert!(!crate::auth::is_public(&axum::http::Method::GET, path));
+    }
 }
 
 #[test]

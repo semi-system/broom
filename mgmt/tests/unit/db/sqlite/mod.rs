@@ -558,3 +558,19 @@ fn a_server_in_a_cluster_waits_for_its_disk() {
     drop(d);
     gone();
 }
+
+#[test]
+fn health_read_recovers_after_contention_and_sql_errors() {
+    let db = Sqlite::open(":memory:").unwrap();
+    db.set_config("dhcp_mode", "full").unwrap();
+    let read = || db.health_inputs(&["dhcp_mode"]);
+    assert_eq!(read().unwrap().0["dhcp_mode"], "full");
+    let lock = db.c.lock();
+    assert!(read().is_err());
+    lock.execute_batch("BEGIN; ALTER TABLE images RENAME TO missing")
+        .unwrap();
+    drop(lock);
+    assert!(read().is_err());
+    db.c.lock().execute_batch("ROLLBACK").unwrap();
+    assert_eq!(read().unwrap().0["dhcp_mode"], "full");
+}

@@ -3,6 +3,7 @@
 // Adding MySQL/Postgres = a new file implementing `Db` + one branch in `open()`. For one server: several need a
 // counterpart of cluster/copies.rs too, which is right only where each server has a copy of its own (copies.rs).
 use serde::Serialize;
+use std::collections::HashMap;
 
 pub mod copies;
 pub mod keys;
@@ -107,11 +108,24 @@ pub struct BenchRow {
     pub detail: String,
 }
 
+pub type KeyEdit<'a> = dyn FnMut(&str) -> DbResult<Option<(String, Vec<serde_json::Value>)>> + 'a;
+
 /// Everything the app stores. Implementations must be usable from many threads (axum handlers,
 /// DHCP listeners, blocking publish jobs).
 pub trait Db: Send + Sync {
+    fn audit(&self, event: &serde_json::Value) -> DbResult<()>;
+    /// Commit key state and its local audit trail together, or neither.
+    fn edit_keys(&self, f: &mut KeyEdit<'_>) -> DbResult<()>;
+    fn audit_page(
+        &self,
+        before: i64,
+        key_id: Option<&str>,
+    ) -> DbResult<Vec<(i64, serde_json::Value)>>;
+    fn prune_audit(&self, cutoff: i64) -> DbResult<usize>;
     // --- config (key/value) ---
     fn get_config(&self, key: &str, default: &str) -> String;
+    /// Read settings and images for a health round. Missing settings are omitted.
+    fn health_inputs(&self, keys: &[&str]) -> DbResult<(HashMap<String, String>, Vec<Image>)>;
     fn set_config(&self, key: &str, value: &str) -> DbResult<()>;
     /// Gone (a deleted machine's settings).
     fn delete_config(&self, key: &str) -> DbResult<()>;

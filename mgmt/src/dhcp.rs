@@ -850,6 +850,18 @@ pub(crate) fn router_boot_file(secure_boot_clients: bool) -> &'static str {
     }
 }
 
+/// Whether the current TFTP and DHCP listener tasks are running.
+pub(crate) fn listeners(st: &SharedState) -> (bool, bool) {
+    let net = st.net.lock();
+    let running = |index: usize| net.get(index).is_some_and(|task| !task.is_finished());
+    (running(0), running(1))
+}
+
+/// A secondary waits on the socket even when it is not answering leases.
+pub(crate) fn needs_listener(secondary: bool, mode: &str) -> bool {
+    secondary || mode == "full"
+}
+
 /// (Re)start the network boot services: TFTP (:69, iPXE) always, the DHCP server (:67) only when it is on
 /// (`dhcp_mode` = "full"). With the DHCP server off, the LAN's own DHCP (a router) points PXE clients here with
 /// next-server/option 66 + boot file/option 67, and tftp.rs's autoexec.ipxe sends iPXE on to the boot menu.
@@ -858,7 +870,7 @@ pub async fn start(st: &SharedState) -> Result<String, String> {
     let cfg = Cfg::load(&*st.db)?;
     // A secondary listens too, whatever the setting says: it answers once the primary is gone (serve).
     let secondary = crate::cluster::secondary();
-    let full = secondary || st.db.get_config("dhcp_mode", "off") == "full";
+    let full = needs_listener(secondary, &st.db.get_config("dhcp_mode", "off"));
     let bind = |port: u16, bcast: bool| {
         udp(
             SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port),

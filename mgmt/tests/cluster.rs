@@ -3035,3 +3035,26 @@ fn a_pcs_firmware_starts_from_the_server_that_is_left() {
         },
     );
 }
+
+#[test]
+fn health_standby_and_peer_recovery() {
+    sandbox("health_standby_and_peer_recovery", || {
+        let mut t = two("health-peers");
+        let a = Http::new();
+        let b = Http::at(SRV2);
+        await_health(&b, "ok", &[("dhcp", "disabled"), ("cluster", "disabled")]);
+        t.join();
+        let both = [("dhcp", "ok"), ("cluster", "ok")];
+        await_health(&a, "ok", &both);
+        await_health(&b, "ok", &both);
+        t.srv_b.take().unwrap().crash();
+        await_health(
+            &a,
+            "degraded",
+            &[("dhcp", "ok"), ("cluster", "unavailable")],
+        );
+        t.srv_b = Some(Server::start_second(&t.home_b));
+        await_health(&a, "ok", &both);
+        await_health(&b, "ok", &both);
+    });
+}

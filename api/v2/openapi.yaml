@@ -1,0 +1,163 @@
+openapi: 3.0.3
+info:
+  title: Broom Management API
+  version: 2.0.0-draft.7
+  description: |
+    Public health checks support HTTP and HTTPS. Protected operations require
+    HTTPS while Broom has it enabled and listening. Otherwise HTTP is accepted
+    with the same authentication and permission checks. Use HTTPS when available.
+    The public Health operations are available on the running management server.
+    Enable the v2 Swagger UI with `BROOM_API_DOCS=1`, restart the management
+    service, and sign in to open /v2/docs.
+    Existing v1 clients keep their original unversioned URLs.
+    Use either `Authorization: Bearer <api-key>` or `Cookie: broom_session=<session-id>`.
+    Bearer takes precedence. An invalid Bearer never falls back to a session.
+    Each protected operation declares its required permission in x-broom-permission.
+    Clients should branch on the error code, not the human-readable message.
+servers:
+  - url: /
+    description: Broom server origin (protected operations use HTTPS when enabled and listening)
+security:
+  - apiKey: []
+  - session: []
+tags:
+  - name: Health
+    description: |
+      Public, read-only checks over HTTP or HTTPS. No credentials are required.
+      All checks share a five-second snapshot.
+    externalDocs:
+      url: https://broom.hainth.edu.vn/docs/api/v2/health.html
+  - name: Machines
+    description: Operations for managing registered machines and their configured network identity.
+  - name: API Keys
+    description: |
+      A key can manage itself and its descendants only. Issuance and updates
+      cannot exceed the caller's permissions, source networks or lifetime.
+      Revocation and expiry also invalidate descendants.
+    externalDocs:
+      url: https://broom.hainth.edu.vn/docs/api/v2/api-keys.html
+paths:
+  /api/v2/api-keys:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys'
+  /api/v2/api-keys/{keyId}:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1{keyId}'
+  /api/v2/api-keys/audit:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1audit'
+  /api/v2/api-keys/batch-revoke:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1batch-revoke'
+  /api/v2/api-keys/{keyId}/rotate:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1{keyId}~1rotate'
+  /api/v2/api-keys/{keyId}/revoke:
+    $ref: './spec/api-keys.yaml#/paths/~1api~1v2~1api-keys~1{keyId}~1revoke'
+  /api/v2/health:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health'
+  /api/v2/health/database:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1database'
+  /api/v2/health/storage:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1storage'
+  /api/v2/health/boot-assets:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1boot-assets'
+  /api/v2/health/tftp:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1tftp'
+  /api/v2/health/iscsi:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1iscsi'
+  /api/v2/health/dhcp:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1dhcp'
+  /api/v2/health/dns:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1dns'
+  /api/v2/health/https:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1https'
+  /api/v2/health/cluster:
+    $ref: './spec/health.yaml#/paths/~1api~1v2~1health~1cluster'
+  /api/v2/machines:
+    $ref: './spec/machines.yaml#/paths/~1api~1v2~1machines'
+  /api/v2/machines/{id}:
+    $ref: './spec/machines.yaml#/paths/~1api~1v2~1machines~1{id}'
+components:
+  schemas:
+    ApiKeyIdentifier:
+      $ref: './spec/api-keys.yaml#/components/schemas/ApiKeyIdentifier'
+    ApiKeyName:
+      $ref: './spec/api-keys.yaml#/components/schemas/ApiKeyName'
+    ApiKeyAllowedCidrs:
+      $ref: './spec/api-keys.yaml#/components/schemas/ApiKeyAllowedCidrs'
+    ApiKeyExpiry:
+      $ref: './spec/api-keys.yaml#/components/schemas/ApiKeyExpiry'
+    ApiKey:
+      $ref: './spec/api-keys.yaml#/components/schemas/ApiKey'
+    ApiKeyList:
+      $ref: './spec/api-keys.yaml#/components/schemas/ApiKeyList'
+    CreateApiKey:
+      $ref: './spec/api-keys.yaml#/components/schemas/CreateApiKey'
+    UpdateApiKey:
+      $ref: './spec/api-keys.yaml#/components/schemas/UpdateApiKey'
+    IssuedApiKey:
+      $ref: './spec/api-keys.yaml#/components/schemas/IssuedApiKey'
+    ApiKeyGrants:
+      $ref: './spec/api-keys.yaml#/components/schemas/ApiKeyGrants'
+    ComponentStatus:
+      $ref: './spec/health.yaml#/components/schemas/ComponentStatus'
+    HealthReport:
+      $ref: './spec/health.yaml#/components/schemas/HealthReport'
+    HealthComponents:
+      $ref: './spec/health.yaml#/components/schemas/HealthComponents'
+    MachineId:
+      $ref: './spec/machines.yaml#/components/schemas/MachineId'
+    MacAddress:
+      $ref: './spec/machines.yaml#/components/schemas/MacAddress'
+    Hostname:
+      $ref: './spec/machines.yaml#/components/schemas/Hostname'
+    MachineIp:
+      $ref: './spec/machines.yaml#/components/schemas/MachineIp'
+    CreateMachine:
+      $ref: './spec/machines.yaml#/components/schemas/CreateMachine'
+    Machine:
+      $ref: './spec/machines.yaml#/components/schemas/Machine'
+    MachineList:
+      $ref: './spec/machines.yaml#/components/schemas/MachineList'
+    Error:
+      $ref: './spec/common/errors.yaml#/components/schemas/Error'
+    Permission:
+      $ref: './spec/common/permissions.yaml#/components/schemas/Permission'
+  responses:
+    ApiKeyMetadata:
+      $ref: './spec/api-keys.yaml#/components/responses/ApiKeyMetadata'
+    InvalidApiKeyRequest:
+      $ref: './spec/api-keys.yaml#/components/responses/InvalidApiKeyRequest'
+    ApiKeyResourceNotFound:
+      $ref: './spec/api-keys.yaml#/components/responses/ApiKeyResourceNotFound'
+    ApiKeyWriteConflict:
+      $ref: './spec/api-keys.yaml#/components/responses/ApiKeyWriteConflict'
+    InactiveApiKey:
+      $ref: './spec/api-keys.yaml#/components/responses/InactiveApiKey'
+    ComponentUnavailable:
+      $ref: './spec/health.yaml#/components/responses/ComponentUnavailable'
+    ComponentAvailable:
+      $ref: './spec/health.yaml#/components/responses/ComponentAvailable'
+    InvalidRequest:
+      $ref: './spec/common/errors.yaml#/components/responses/InvalidRequest'
+    Unauthorized:
+      $ref: './spec/common/errors.yaml#/components/responses/Unauthorized'
+    Forbidden:
+      $ref: './spec/common/errors.yaml#/components/responses/Forbidden'
+    NotFound:
+      $ref: './spec/common/errors.yaml#/components/responses/NotFound'
+    Conflict:
+      $ref: './spec/common/errors.yaml#/components/responses/Conflict'
+    TooLarge:
+      $ref: './spec/common/errors.yaml#/components/responses/TooLarge'
+    UnsupportedMediaType:
+      $ref: './spec/common/errors.yaml#/components/responses/UnsupportedMediaType'
+    InternalError:
+      $ref: './spec/common/errors.yaml#/components/responses/InternalError'
+  headers:
+    NoStore:
+      $ref: './spec/common/parameters.yaml#/components/headers/NoStore'
+  parameters:
+    ApiKeyId:
+      $ref: './spec/common/parameters.yaml#/components/parameters/ApiKeyId'
+  securitySchemes:
+    session:
+      $ref: './spec/common/security.yaml#/components/securitySchemes/session'
+    apiKey:
+      $ref: './spec/common/security.yaml#/components/securitySchemes/apiKey'

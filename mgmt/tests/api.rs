@@ -7,6 +7,49 @@ use common::*;
 use serde_json::json;
 
 #[test]
+fn v2_docs_when_enabled() {
+    sandbox("v2_docs_when_enabled", || {
+        let home = Home::new("v2-docs");
+        let _srv = Server::start_bin(
+            &home,
+            std::path::Path::new(env!("CARGO_BIN_EXE_bootrom-mgmt")),
+            &[],
+            &[("BROOM_API_DOCS", "1")],
+        );
+        let anon = Http::new();
+        assert_eq!(
+            anon.get("/api/v2/health/database").json(),
+            json!({"status":"ok"})
+        );
+        let nav = anon.request("GET", "/v2/docs", &[("Accept", "text/html")], b"");
+        assert_eq!((nav.status, nav.header("location")), (303, Some("/login")));
+        assert_eq!(anon.get("/v2/docs/openapi.yaml").status, 401);
+        let module = "/v2/docs/spec/api-keys.yaml";
+        assert_eq!(anon.get(module).status, 401);
+        let owner = admin(&home);
+        assert_eq!(
+            owner.get(module).text(),
+            include_str!("../../api/v2/spec/api-keys.yaml")
+        );
+        let page = owner.get("/v2/docs");
+        assert_eq!(page.status, 200);
+        assert!(
+            page.text()
+                .contains("data-spec-url=\"/v2/docs/openapi.yaml\"")
+        );
+        assert_eq!(owner.get("/api-docs/init.js").status, 200);
+        let spec = owner.get("/v2/docs/openapi.yaml");
+        assert_eq!(spec.status, 200);
+        assert_eq!(spec.header("content-type"), Some("application/yaml"));
+        let doc: serde_json::Value = serde_yaml_ng::from_str(&spec.text()).unwrap();
+        assert_eq!(
+            doc["paths"]["/api/v2/api-keys"]["post"]["operationId"],
+            "createApiKey"
+        );
+    });
+}
+
+#[test]
 fn api_contract() {
     sandbox("api_contract", || {
         let home = Home::new("api");
@@ -72,6 +115,9 @@ fn api_contract() {
             "public"
         );
         assert_eq!(doc["paths"]["/api/users"]["get"]["x-broom-access"], "owner");
+        assert!(doc["paths"].get("/api/v2/health").is_none());
+        assert_eq!(h.get("/v2/docs").status, 404);
+        assert_eq!(h.get("/v2/docs/openapi.yaml").status, 404);
         let nav = anon.request("GET", "/api-docs", &[("Accept", "text/html")], b"");
         assert_eq!((nav.status, nav.header("location")), (303, Some("/login")));
         let page = h.get("/api-docs");
@@ -96,6 +142,30 @@ fn api_contract() {
             cookie: Some("broom_session=99999999999.00ff".into()),
             ..Http::new()
         };
+        let health = anon.get("/api/v2/health");
+        assert_eq!(health.header("cache-control"), Some("no-store"));
+        let report = health.json();
+        match report["status"].as_str() {
+            Some("ok" | "degraded") => assert_eq!(health.status, 200),
+            Some("unavailable") => assert_eq!(health.status, 503),
+            _ => panic!("invalid health report: {report}"),
+        }
+        let components = report["components"].as_object().unwrap();
+        assert_eq!(components.len(), 9);
+        assert_eq!(components["cluster"], "disabled");
+        for (name, status) in components {
+            let part = anon.get(&format!("/api/v2/health/{name}"));
+            assert_eq!(part.header("cache-control"), Some("no-store"));
+            assert_eq!(part.status, if status == "unavailable" { 503 } else { 200 });
+            assert_eq!(part.json(), json!({"status": status}));
+        }
+        assert_eq!(report["components"]["database"], "ok");
+        assert_eq!(report["components"]["https"], "disabled");
+        let forged_health = forged.get("/api/v2/health");
+        assert_eq!(forged_health.status, health.status);
+        assert_eq!(forged_health.json(), report);
+        let wrong_host = anon.request("GET", "/api/v2/health", &[("Host", "other.example")], b"");
+        assert_eq!(wrong_host.status, 421);
         assert_eq!(
             forged.get("/api/status").status,
             401,
@@ -651,6 +721,38 @@ fn https_admin() {
         );
         assert_eq!(tool.status, 403);
 
+        let v2_machines = "/api/v2/machines";
+        let issue_key = |grants: serde_json::Value| {
+            let r = h.post(
+                "/api/v2/api-keys",
+                &json!({
+                    "name": "transport test",
+                    "grants": grants,
+                    "allowedCidrs": [format!("{CLI}/32")],
+                    "expiresAt": null
+                }),
+            );
+            assert_eq!(r.status, 201, "{}", r.text());
+            r.json()["apiKey"].as_str().unwrap().to_owned()
+        };
+        let token = issue_key(json!(["machines:read"]));
+        let limited_token = issue_key(json!([]));
+        let key_request = |client: &Http, token: &str| {
+            client.request(
+                "GET",
+                v2_machines,
+                &[("Authorization", &format!("Bearer {token}"))],
+                b"",
+            )
+        };
+        assert_eq!(h.get(v2_machines).status, 200);
+        assert_eq!(key_request(&tls, &token).status, 200);
+        assert_eq!(key_request(&anon, &token).json()["code"], "https_required");
+        let spoofed = leaked.request("GET", v2_machines, &[("X-Forwarded-Proto", "https")], b"");
+        assert_eq!(spoofed.status, 403);
+        assert_eq!(spoofed.json()["code"], "https_required");
+        assert!(matches!(anon.get("/api/v2/health").status, 200 | 503));
+
         // The System page's view: a self-signed certificate, its fingerprint, its end (≤ 825 days away).
         let c = h.get("/api/config/tls").json();
         assert_eq!(
@@ -750,6 +852,14 @@ fn https_admin() {
             200
         );
         assert_eq!(leaked.get("/api/status").status, 200);
+        assert_eq!(leaked.get(v2_machines).status, 200);
+        assert_eq!(key_request(&anon, &token).status, 200);
+        assert_eq!(anon.get(v2_machines).status, 401);
+        assert_eq!(
+            key_request(&anon, &limited_token).json()["code"],
+            "forbidden"
+        );
+        assert!(matches!(anon.get("/api/v2/health").status, 200 | 503));
         assert_eq!(anon.get("/api/tls/port").json()["port"], 0);
         assert_eq!(
             leaked
@@ -758,6 +868,8 @@ fn https_admin() {
             200
         );
         assert_eq!(leaked.get("/api/status").status, 308);
+
+        assert_eq!(leaked.get(v2_machines).json()["code"], "https_required");
 
         // Signing out over HTTPS clears a Secure cookie.
         let out = h3.post("/api/auth/logout", &json!({}));
@@ -1040,5 +1152,165 @@ fn diskless_golden_from_an_upload() {
                 .status,
             400
         );
+    });
+}
+
+fn public_health(h: &Http, report: &serde_json::Value) {
+    let components = report["components"].as_object().unwrap();
+    assert_eq!(components.len(), 9);
+    assert_eq!(report.as_object().unwrap().len(), 2);
+    let mut checks = vec![("/api/v2/health".to_owned(), report.clone())];
+    for (name, status) in components {
+        checks.push((format!("/api/v2/health/{name}"), json!({"status":status})));
+    }
+    for (path, body) in checks {
+        for method in ["GET", "HEAD"] {
+            for headers in [&[][..], &[("Authorization", "Bearer invalid")][..]] {
+                let r = h.request(method, &path, headers, b"");
+                let expected = if body["status"] == "unavailable" {
+                    503
+                } else {
+                    200
+                };
+                assert_eq!(r.status, expected, "{method} {path}");
+                assert_eq!(r.header("cache-control"), Some("no-store"));
+                assert_eq!(r.header("content-type"), Some("application/json"));
+                if method == "HEAD" {
+                    assert!(r.body.is_empty());
+                } else {
+                    assert_eq!(r.json(), body);
+                }
+            }
+        }
+        assert_eq!(h.post(&path, &json!({})).status, 405);
+    }
+    assert_eq!(h.get("/api/v2/health/unknown").status, 404);
+}
+
+#[test]
+fn health_transports() {
+    sandbox("health_transports", || {
+        let home = Home::new("health-transports");
+        let _server = Server::start_with(&home, &["--https-port", "443"]);
+        let http = Http::new();
+        let tls = Http::tls(&std::fs::read_to_string(home.0.join("tls/cert.pem")).unwrap());
+        configure_network(&admin_via(&home, &tls));
+        let report = await_health(
+            &http,
+            "ok",
+            &[
+                ("https", "ok"),
+                ("dhcp", "ok"),
+                ("cluster", "disabled"),
+                ("iscsi", "disabled"),
+            ],
+        );
+        public_health(&http, &report);
+        public_health(&tls, &report);
+
+        // Break a read in the sandbox database without stopping the HTTP
+        // listeners. Independent checks must survive the failed settings read.
+        let db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        db.execute_batch("ALTER TABLE images RENAME TO missing_images")
+            .unwrap();
+        let failed = await_health(
+            &http,
+            "unavailable",
+            &[
+                ("database", "unavailable"),
+                ("storage", "unavailable"),
+                ("boot-assets", "unavailable"),
+                ("dhcp", "unavailable"),
+                ("dns", "unavailable"),
+                ("https", "unavailable"),
+                ("tftp", "ok"),
+                ("iscsi", "ok"),
+                ("cluster", "disabled"),
+            ],
+        );
+        public_health(&http, &failed);
+        public_health(&tls, &failed);
+        db.execute_batch("ALTER TABLE missing_images RENAME TO images")
+            .unwrap();
+        assert_eq!(await_health(&tls, "ok", &[("database", "ok")]), report);
+    });
+}
+
+#[test]
+fn health_fault_recovery() {
+    sandbox("health_fault_recovery", || {
+        use std::fs;
+        let home = Home::new("health-faults");
+        let _server = Server::start(&home);
+        let owner = admin(&home);
+        configure_network(&owner);
+        let dns = owner.post(
+            "/api/dns",
+            &json!({"mode":"on","resolve":"recursive","upstream":[CLI],"grace_min":0}),
+        );
+        assert_eq!(dns.status, 200, "{}", dns.text());
+        let h = Http::new();
+        let healthy = |iscsi| {
+            [
+                ("dns", "ok"),
+                ("storage", "ok"),
+                ("boot-assets", "ok"),
+                ("iscsi", iscsi),
+            ]
+        };
+        await_health(&h, "ok", &healthy("disabled"));
+        let db = rusqlite::Connection::open(home.0.join("bootrom.db")).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        // Point the probe at an unused loopback address in this private network.
+        let set_ip = |ip: &str| {
+            assert_eq!(
+                db.execute(
+                    "UPDATE config SET value=?1 WHERE key='dhcp_server_ip'",
+                    [ip]
+                )
+                .unwrap(),
+                1
+            );
+        };
+        set_ip("127.0.0.2");
+        await_health(&h, "degraded", &[("dns", "unavailable")]);
+        let images = home.0.join("images");
+        let offline = home.0.join("offline");
+        fs::rename(&images, &offline).unwrap();
+        await_health(
+            &h,
+            "unavailable",
+            &[("dns", "unavailable"), ("storage", "unavailable")],
+        );
+        fs::rename(&offline, &images).unwrap();
+        await_health(&h, "degraded", &[("dns", "unavailable"), ("storage", "ok")]);
+        // The sandbox gives the server and test a private /run. Disconnect
+        // the unused daemon before restoring DNS. DNS recovery guarantees
+        // the next healthy snapshot was taken with the socket disconnected.
+        let socket = "/run/broom-iscsid.sock";
+        let away = "/run/broom-iscsid.sock.away";
+        fs::rename(socket, away).unwrap();
+        set_ip(SRV);
+        await_health(&h, "ok", &healthy("disabled"));
+        let boot = home.0.join("tftp/broom/health-test");
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("vmlinuz"), [1]).unwrap();
+        fs::write(boot.join("initrd.img"), [1]).unwrap();
+        db.execute_batch(
+            "INSERT INTO images(name,os,boot_script) VALUES('health-test','linux','boot')",
+        )
+        .unwrap();
+        await_health(
+            &h,
+            "unavailable",
+            &[("iscsi", "unavailable"), ("boot-assets", "ok")],
+        );
+        fs::rename(away, socket).unwrap();
+        await_health(&h, "ok", &healthy("ok"));
+        fs::write(boot.join("vmlinuz"), []).unwrap();
+        await_health(&h, "unavailable", &[("boot-assets", "unavailable")]);
+        fs::write(boot.join("vmlinuz"), [1]).unwrap();
+        await_health(&h, "ok", &healthy("ok"));
     });
 }

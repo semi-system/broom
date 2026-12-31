@@ -21,14 +21,18 @@ pub fn exe_id() -> String {
     .clone()
 }
 
+fn request_line(req: &Req) -> Vec<u8> {
+    let mut line = serde_json::to_vec(req).unwrap();
+    line.push(b'\n');
+    line
+}
+
 /// One request to the daemon. Err = not running / unreachable, or its error.
 fn call(req: &Req) -> Result<Resp, String> {
     use std::io::{BufRead, Write};
     let mut s = std::os::unix::net::UnixStream::connect(SOCK)
         .map_err(|e| format!("iSCSI daemon not running ({SOCK}: {e})"))?;
-    let mut line = serde_json::to_vec(req).unwrap();
-    line.push(b'\n');
-    s.write_all(&line)
+    s.write_all(&request_line(req))
         .map_err(|e| format!("iSCSI daemon: {e}"))?;
     let mut out = String::new();
     std::io::BufReader::new(s)
@@ -88,6 +92,38 @@ pub fn list() -> Option<Vec<TargetInfo>> {
 /// The daemon's state: the goldens' targets, the games disks, bytes read per client IP. None = no daemon.
 pub fn stats() -> Option<crate::iscsid::Resp> {
     call(&Req::List).ok()
+}
+
+/// Check the existing control socket without starting the daemon.
+pub(crate) async fn health() -> Result<(), String> {
+    let socket = tokio::net::UnixStream::connect(SOCK)
+        .await
+        .map_err(|err| err.to_string())?;
+    check_version(socket).await
+}
+
+async fn check_version(mut socket: tokio::net::UnixStream) -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    socket
+        .write_all(&request_line(&Req::Version))
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut line = Vec::new();
+    BufReader::new(socket.take(4096))
+        .read_until(b'\n', &mut line)
+        .await
+        .map_err(|err| err.to_string())?;
+    if !line.ends_with(b"\n") {
+        return Err("incomplete iSCSI response".into());
+    }
+    let response: Resp = serde_json::from_slice(&line).map_err(|err| err.to_string())?;
+    if let Some(err) = response.err {
+        return Err(err);
+    }
+    if response.version.is_empty() {
+        return Err("missing iSCSI daemon version".into());
+    }
+    Ok(())
 }
 
 /// Serve exactly these games disks.
@@ -383,3 +419,7 @@ fn start_daemon() -> Result<(), String> {
         daemon_log_tail()
     ))
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/iscsi.rs"]
+mod tests;

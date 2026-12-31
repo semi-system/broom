@@ -1,0 +1,91 @@
+components:
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [invalid_request, unauthorized, https_required, forbidden, not_found, conflict, too_large, unsupported_media_type, internal_error]
+        message:
+          type: string
+          minLength: 1
+  responses:
+    InvalidRequest:
+      description: Invalid request body, query or machine ID
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: invalid_request
+            message: Invalid request body, query or machine ID
+    Unauthorized:
+      description: Valid session or API key required
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema:
+            type: string
+            example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: unauthorized
+            message: Valid credentials required
+    Forbidden:
+      description: HTTPS is active (https_required), or permissions or source restrictions deny the request (forbidden).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: forbidden
+            message: Access denied
+    NotFound:
+      description: Machine not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: Machine not found
+    Conflict:
+      description: MAC, hostname or IP already in use
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: conflict
+            message: Resource conflict
+    TooLarge:
+      description: Request body exceeds 2 MiB
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: too_large
+            message: Request body exceeds 2 MiB
+    UnsupportedMediaType:
+      description: Expected a JSON content type
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: unsupported_media_type
+            message: Expected a JSON content type
+    InternalError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: internal_error
+            message: Internal server error

@@ -683,3 +683,31 @@ pub fn pids_of(needle: &str) -> Vec<i32> {
         })
         .collect()
 }
+
+/// Poll through the five-second snapshot TTL. A fault is observed only once
+/// both the component and the aggregate have reached their expected states.
+pub fn await_health(h: &Http, overall: &str, expected: &[(&str, &str)]) -> serde_json::Value {
+    let start = Instant::now();
+    loop {
+        let r = h.get("/api/v2/health");
+        let report = r.json();
+        if report["status"] == overall
+            && expected
+                .iter()
+                .all(|(name, status)| report["components"][*name] == *status)
+        {
+            assert_eq!(r.status, if overall == "unavailable" { 503 } else { 200 });
+            for &(name, status) in expected {
+                let part = h.get(&format!("/api/v2/health/{name}"));
+                assert_eq!(part.status, if status == "unavailable" { 503 } else { 200 });
+                assert_eq!(part.json(), serde_json::json!({"status":status}));
+            }
+            return report;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "expected {overall} {expected:?}, got {report}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}

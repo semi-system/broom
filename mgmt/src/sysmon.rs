@@ -87,12 +87,7 @@ async fn services(
     axum::extract::State(st): axum::extract::State<SharedState>,
 ) -> axum::Json<serde_json::Value> {
     let full = st.db.get_config("dhcp_mode", "off") == "full";
-    // net[0] = TFTP, net[1] = DHCP (only in full mode, and only if it could bind): dhcp::start().
-    let (tftp, dhcp) = {
-        let net = st.net.lock();
-        let up = |i: usize| net.get(i).is_some_and(|h| !h.is_finished());
-        (up(0), full && up(1))
-    };
+    let (tftp, dhcp) = crate::dhcp::listeners(&st);
     let iscsi = tokio::task::spawn_blocking(crate::iscsi::stats)
         .await
         .ok()
@@ -102,7 +97,7 @@ async fn services(
         .ok()
         .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
     axum::Json(serde_json::json!({
-        "dhcp": {"mode": if full { "full" } else { "off" }, "running": dhcp,
+        "dhcp": {"mode": if full { "full" } else { "off" }, "running": full && dhcp,
                  "iface": st.db.get_config("dhcp_iface", "")},
         "tftp": {"running": tftp},
         "iscsi": iscsi.map(|s| serde_json::json!({
